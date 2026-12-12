@@ -1,0 +1,8 @@
+build/
+managed_components/
+components/
+dependencies.lock
+sdkconfig
+sdkconfig.old
+*.bin
+build.log
