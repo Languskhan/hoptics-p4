@@ -1,0 +1,1 @@
+rweather/arduinolibs commit 37a76b8f7516568e1c575b6dc9268da1ccaac6b6, libraries/Crypto (subset), MIT (see each file's header). RNG.cpp/NoiseSource removed; RNG comes from esp_fill_random via components/compat.

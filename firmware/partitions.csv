@@ -1,0 +1,7 @@
+# Name,   Type, SubType, Offset,   Size
+nvs,      data, nvs,     0x9000,   0x40000
+phy_init, data, phy,     0x49000,  0x1000
+otadata,  data, ota,     0x4A000,  0x2000
+ota_0,    app,  ota_0,   0x50000,  0x500000
+ota_1,    app,  ota_1,   0x550000, 0x500000
+storage,  data, spiffs,  0xA50000, 0x5B0000

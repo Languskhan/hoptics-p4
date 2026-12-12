@@ -1,0 +1,22 @@
+cmake_minimum_required(VERSION 3.16)
+# Offline/dev builds: vendored third-party components live in deps/ (not committed; see README).
+if(EXISTS ${CMAKE_CURRENT_LIST_DIR}/deps)
+  set(EXTRA_COMPONENT_DIRS ${CMAKE_CURRENT_LIST_DIR}/deps)
+endif()
+include($ENV{IDF_PATH}/tools/cmake/project.cmake)
+# Must be identical in every translation unit (they change MeshCore/RadioLib class layouts).
+idf_build_set_property(COMPILE_DEFINITIONS "RADIOLIB_STATIC_ONLY=1" APPEND)
+idf_build_set_property(COMPILE_DEFINITIONS "RADIOLIB_GODMODE=1" APPEND)
+idf_build_set_property(COMPILE_DEFINITIONS "MAX_CONTACTS=350" APPEND)
+idf_build_set_property(COMPILE_DEFINITIONS "MAX_GROUP_CHANNELS=40" APPEND)
+# SX1262 module (Elecrow DAC0010) + SMF defaults used by MeshCore's CustomSX1262::std_init
+idf_build_set_property(COMPILE_DEFINITIONS "LORA_FREQ=909.875" APPEND)
+idf_build_set_property(COMPILE_DEFINITIONS "LORA_BW=62.5" APPEND)
+idf_build_set_property(COMPILE_DEFINITIONS "LORA_SF=9" APPEND)
+idf_build_set_property(COMPILE_DEFINITIONS "LORA_CR=5" APPEND)
+idf_build_set_property(COMPILE_DEFINITIONS "LORA_TX_POWER=22" APPEND)
+idf_build_set_property(COMPILE_DEFINITIONS "SX126X_DIO3_TCXO_VOLTAGE=1.6f" APPEND)
+idf_build_set_property(COMPILE_DEFINITIONS "SX126X_DIO2_AS_RF_SWITCH=true" APPEND)
+idf_build_set_property(COMPILE_DEFINITIONS "SX126X_CURRENT_LIMIT=140" APPEND)
+idf_build_set_property(COMPILE_DEFINITIONS "SX126X_RX_BOOSTED_GAIN=1" APPEND)
+project(hoptics_p4)

@@ -1,8 +1,11 @@
 build/
 managed_components/
-components/
+deps/
 dependencies.lock
 sdkconfig
 sdkconfig.old
 *.bin
 build.log
+firmware/test/host_test
+/bench/components/
+/components/

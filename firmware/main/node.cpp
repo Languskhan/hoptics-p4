@@ -1,0 +1,592 @@
+// Hoptics P4 node engine. MeshCore BaseChatMesh on core 1; NVS persistence; command queue from the UI.
+// Security: every byte from the air is parsed by MeshCore (signatures verified before a contact is trusted);
+// everything this file copies out is length-bounded, and text is sanitised before the UI sees it.
+#include <string.h>
+#include <stdio.h>
+#include <math.h>
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "freertos/queue.h"
+#include "freertos/semphr.h"
+#include "driver/gpio.h"
+#include "driver/spi_master.h"
+#include "esp_timer.h"
+#include "esp_log.h"
+#include "esp_rom_sys.h"
+#include "esp_system.h"
+#include "esp_random.h"
+#include "nvs_flash.h"
+#include "nvs.h"
+#include "esp_attr.h"
+#include "esp_heap_caps.h"
+
+#include <RadioLib.h>
+#include <Mesh.h>
+#include <helpers/BaseChatMesh.h>
+#include <helpers/ArduinoHelpers.h>
+#include <helpers/StaticPoolPacketManager.h>
+#include <helpers/SimpleMeshTables.h>
+#include <helpers/radiolib/CustomSX1262Wrapper.h>
+#include <helpers/TxtDataHelpers.h>
+#include <SHA256.h>
+
+#include "board.h"
+#include "node.h"
+
+static const char *TAG = "NODE";
+
+// SMF preset (sacmesh.org, same as Hoptics-MC's SMF preset)
+#define HX_FREQ 909.875f
+#define HX_BW 62.5f
+#define HX_SF 9
+#define HX_CR 5
+#define HX_TX_DBM 22
+#define HX_PATH_HASH 2              // SMF uses 2-byte path hashes
+#define PUBLIC_GROUP_PSK "izOH6cXN6mrJ5e26oRXNcg=="
+
+// MeshCore companion timing (examples/companion_radio)
+#define SEND_TIMEOUT_BASE_MILLIS 500
+#define FLOOD_SEND_TIMEOUT_FACTOR 16.0f
+#define DIRECT_SEND_PERHOP_FACTOR 6.0f
+#define DIRECT_SEND_PERHOP_EXTRA_MILLIS 250
+
+// ---------------- RadioLib HAL on ESP-IDF (same as Hoptics Bench, verified on this board) ----------------
+static void (*s_isr_cb)(void) = nullptr;
+static void IRAM_ATTR isr_tramp(void *) { if (s_isr_cb) s_isr_cb(); }
+
+class P4Hal : public RadioLibHal {
+public:
+    P4Hal() : RadioLibHal(GPIO_MODE_INPUT, GPIO_MODE_OUTPUT, 0, 1, GPIO_INTR_POSEDGE, GPIO_INTR_NEGEDGE) {}
+    void init() override { spiBegin(); }
+    void term() override { spiEnd(); }
+    void pinMode(uint32_t pin, uint32_t mode) override {
+        if (pin == RADIOLIB_NC) return;
+        gpio_config_t c = {}; c.pin_bit_mask = 1ULL << pin; c.mode = (gpio_mode_t)mode; gpio_config(&c);
+    }
+    void digitalWrite(uint32_t pin, uint32_t v) override { if (pin != RADIOLIB_NC) gpio_set_level((gpio_num_t)pin, v); }
+    uint32_t digitalRead(uint32_t pin) override { return pin == RADIOLIB_NC ? 0 : gpio_get_level((gpio_num_t)pin); }
+    void attachInterrupt(uint32_t pin, void (*cb)(void), uint32_t mode) override {
+        if (pin == RADIOLIB_NC) return;
+        s_isr_cb = cb;
+        esp_log_level_t lv = esp_log_level_get("gpio");
+        esp_log_level_set("gpio", ESP_LOG_NONE);          // ESP-Hosted already installed it; that is fine
+        esp_err_t e = gpio_install_isr_service(0);
+        esp_log_level_set("gpio", lv);
+        if (e != ESP_OK && e != ESP_ERR_INVALID_STATE) return;
+        gpio_set_intr_type((gpio_num_t)pin, (gpio_int_type_t)(mode & 0x7));
+        gpio_isr_handler_add((gpio_num_t)pin, isr_tramp, nullptr);
+        gpio_intr_enable((gpio_num_t)pin);
+    }
+    void detachInterrupt(uint32_t pin) override {
+        if (pin == RADIOLIB_NC) return;
+        gpio_isr_handler_remove((gpio_num_t)pin);
+        gpio_set_intr_type((gpio_num_t)pin, GPIO_INTR_DISABLE);
+    }
+    void delay(RadioLibTime_t ms) override { vTaskDelay(pdMS_TO_TICKS(ms) ? pdMS_TO_TICKS(ms) : 1); }
+    void delayMicroseconds(RadioLibTime_t us) override { esp_rom_delay_us(us); }
+    RadioLibTime_t millis() override { return (RadioLibTime_t)(esp_timer_get_time() / 1000ULL); }
+    RadioLibTime_t micros() override { return (RadioLibTime_t)esp_timer_get_time(); }
+    long pulseIn(uint32_t pin, uint32_t state, RadioLibTime_t timeout) override {
+        RadioLibTime_t t0 = micros();
+        while (digitalRead(pin) == state) if (micros() - t0 > timeout) return 0;
+        return micros() - t0;
+    }
+    void spiBegin() override {
+        if (dev) return;
+        spi_bus_config_t b = {};
+        b.mosi_io_num = HX_PIN_LORA_MOSI; b.miso_io_num = HX_PIN_LORA_MISO; b.sclk_io_num = HX_PIN_LORA_SCK;
+        b.quadwp_io_num = -1; b.quadhd_io_num = -1; b.max_transfer_sz = 512;
+        ESP_ERROR_CHECK(spi_bus_initialize(SPI2_HOST, &b, SPI_DMA_CH_AUTO));
+        spi_device_interface_config_t d = {};
+        d.clock_speed_hz = 8 * 1000 * 1000; d.mode = 0; d.spics_io_num = -1; d.queue_size = 1;
+        ESP_ERROR_CHECK(spi_bus_add_device(SPI2_HOST, &d, &dev));
+    }
+    void spiBeginTransaction() override {}
+    void spiTransfer(uint8_t *out, size_t len, uint8_t *in) override {
+        spi_transaction_t t = {};
+        t.length = len * 8; t.tx_buffer = out; t.rx_buffer = in; t.rxlength = in ? len * 8 : 0;
+        spi_device_polling_transmit(dev, &t);
+    }
+    void spiEndTransaction() override {}
+    void spiEnd() override {
+        if (!dev) return;
+        spi_bus_remove_device(dev); dev = nullptr; spi_bus_free(SPI2_HOST);
+    }
+private:
+    spi_device_handle_t dev = nullptr;
+};
+
+class HxBoard : public mesh::MainBoard {
+public:
+    uint16_t getBattMilliVolts() override { return 0; }              // battery via STC8: protocol unknown yet
+    const char *getManufacturerName() const override { return "Elecrow CrowPanel 10.1 (Hoptics P4)"; }
+    void reboot() override { esp_restart(); }
+    uint8_t getStartupReason() const override { return 0; }
+};
+
+// ---------------- byte stream over a fixed buffer (identity load/save) ----------------
+class MemStream : public Stream {
+public:
+    MemStream(uint8_t *b, size_t cap, size_t len) : buf(b), cap(cap), len(len) {}
+    size_t write(uint8_t c) override { if (len >= cap) return 0; buf[len++] = c; return 1; }
+    int available() override { return (int)(len - pos); }
+    int read() override { return pos < len ? buf[pos++] : -1; }
+    int peek() override { return pos < len ? buf[pos] : -1; }
+    size_t used() const { return len; }
+private:
+    uint8_t *buf; size_t cap, len, pos = 0;
+};
+
+// ---------------- shared state for the UI ----------------
+static SemaphoreHandle_t s_lock;
+static hx_status_t s_st;
+EXT_RAM_BSS_ATTR static hx_msg_t s_msgs[HX_MSG_HIST]; static uint32_t s_msg_next_id = 1; static int s_msg_head = 0, s_msg_count = 0;
+static hx_pkt_t s_pkts[HX_PKT_HIST]; static int s_pkt_head = 0, s_pkt_count = 0;
+static uint32_t s_changes = 0;                        // bumped atomically, read by the UI
+static inline void bump(void) { __atomic_add_fetch(&s_changes, 1, __ATOMIC_RELAXED); }
+
+static void clean_text(char *dst, size_t cap, const char *src) {
+    // keep printable ASCII and UTF-8 bytes (>=0x80, the font shows what it has); drop control chars
+    size_t o = 0;
+    for (size_t i = 0; src && src[i] && o + 1 < cap; i++) {
+        unsigned char c = (unsigned char)src[i];
+        if (c >= 0x20 && c != 0x7F) dst[o++] = (char)c;
+        else if (c == '\n' || c == '\t') dst[o++] = ' ';
+    }
+    dst[o] = 0;
+}
+
+// base64 for 16/32-byte channel keys (MeshCore's addChannel takes base64). Output is NUL-terminated.
+static void b64(const uint8_t *in, size_t n, char *out, size_t cap) {
+    static const char T[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    size_t o = 0;
+    for (size_t i = 0; i < n && o + 5 <= cap; i += 3) {
+        uint32_t v = (uint32_t)in[i] << 16 | (i + 1 < n ? in[i + 1] << 8 : 0) | (i + 2 < n ? in[i + 2] : 0);
+        out[o++] = T[v >> 18 & 63]; out[o++] = T[v >> 12 & 63];
+        out[o++] = i + 1 < n ? T[v >> 6 & 63] : '='; out[o++] = i + 2 < n ? T[v & 63] : '=';
+    }
+    out[o] = 0;
+}
+
+static hx_msg_t *msg_push_locked(void) {
+    hx_msg_t *m = &s_msgs[s_msg_head];
+    memset(m, 0, sizeof *m);
+    m->id = s_msg_next_id++;
+    s_msg_head = (s_msg_head + 1) % HX_MSG_HIST;
+    if (s_msg_count < HX_MSG_HIST) s_msg_count++;
+    return m;
+}
+
+// ---------------- the mesh ----------------
+class HxMesh : public BaseChatMesh {
+public:
+    HxMesh(mesh::Radio &radio, mesh::MillisecondClock &ms, mesh::RNG &rng, mesh::RTCClock &rtc,
+           mesh::PacketManager &mgr, mesh::MeshTables &tables)
+        : BaseChatMesh(radio, ms, rng, rtc, mgr, tables) {}
+
+    char node_name[HX_NAME_MAX] = "";
+    bool contacts_dirty = false, channels_dirty = false;
+
+    void beginNode() {
+        BaseChatMesh::begin();
+        if (!loadIdentity()) {
+            int tries = 0;
+            do { self_id = mesh::LocalIdentity(getRNG()); }
+            while (++tries < 10 && (self_id.pub_key[0] == 0x00 || self_id.pub_key[0] == 0xFF));   // reserved hashes
+            saveIdentity();
+        }
+        loadName();
+        loadContacts();
+        if (!loadChannels()) { addChannel("Public", PUBLIC_GROUP_PSK); addHashtag("#test"); saveChannels(); }
+    }
+
+    // ---- NVS persistence (namespace "hx") ----
+    bool loadIdentity() {
+        nvs_handle_t h; if (nvs_open("hx", NVS_READONLY, &h) != ESP_OK) return false;
+        uint8_t b[160]; size_t n = sizeof b;
+        bool ok = nvs_get_blob(h, "id", b, &n) == ESP_OK && n <= sizeof b;
+        nvs_close(h);
+        if (!ok) return false;
+        MemStream ms(b, sizeof b, n);
+        return self_id.readFrom(ms);
+    }
+    void saveIdentity() {
+        uint8_t b[160]; MemStream ms(b, sizeof b, 0);
+        if (!self_id.writeTo(ms)) return;
+        nvs_handle_t h; if (nvs_open("hx", NVS_READWRITE, &h) != ESP_OK) return;
+        nvs_set_blob(h, "id", b, ms.used()); nvs_commit(h); nvs_close(h);
+        memset(b, 0, sizeof b);
+    }
+    void loadName() {
+        nvs_handle_t h; size_t n = sizeof node_name;
+        if (nvs_open("hx", NVS_READONLY, &h) == ESP_OK) {
+            if (nvs_get_str(h, "name", node_name, &n) != ESP_OK) node_name[0] = 0;
+            nvs_close(h);
+        }
+        node_name[sizeof node_name - 1] = 0;
+    }
+    void setName(const char *name) {
+        char tmp[HX_NAME_MAX]; clean_text(tmp, sizeof tmp, name);
+        if (!tmp[0]) return;
+        memcpy(node_name, tmp, sizeof tmp);
+        nvs_handle_t h; if (nvs_open("hx", NVS_READWRITE, &h) != ESP_OK) return;
+        nvs_set_str(h, "name", node_name); nvs_commit(h); nvs_close(h);
+    }
+
+    // contacts: version byte + fixed records (no secrets stored: shared secrets are recomputed)
+    struct __attribute__((packed)) CRec {
+        uint8_t pub[PUB_KEY_SIZE]; char name[32]; uint8_t type, flags, out_path_len;
+        uint8_t out_path[MAX_PATH_SIZE]; uint32_t last_adv, lastmod; int32_t lat, lon; uint32_t sync_since;
+    };
+    void saveContacts() {
+        int n = getNumContacts(); if (n < 0) n = 0;
+        size_t sz = 1 + (size_t)n * sizeof(CRec);
+        uint8_t *b = (uint8_t *)heap_caps_malloc(sz, MALLOC_CAP_SPIRAM);
+        if (!b) return;
+        b[0] = 1; size_t o = 1; ContactInfo c;
+        for (int i = MAX_ANON_CONTACTS; i < getTotalContactSlots() && o + sizeof(CRec) <= sz; i++) {
+            if (!getContactByIdx(i, c)) continue;
+            CRec r = {}; memcpy(r.pub, c.id.pub_key, PUB_KEY_SIZE); memcpy(r.name, c.name, 32); r.name[31] = 0;
+            r.type = c.type; r.flags = c.flags; r.out_path_len = c.out_path_len; memcpy(r.out_path, c.out_path, MAX_PATH_SIZE);
+            r.last_adv = c.last_advert_timestamp; r.lastmod = c.lastmod; r.lat = c.gps_lat; r.lon = c.gps_lon; r.sync_since = c.sync_since;
+            memcpy(b + o, &r, sizeof r); o += sizeof r;
+        }
+        nvs_handle_t h;
+        if (nvs_open("hx", NVS_READWRITE, &h) == ESP_OK) { nvs_set_blob(h, "contacts", b, o); nvs_commit(h); nvs_close(h); }
+        heap_caps_free(b);
+        contacts_dirty = false;
+    }
+    void loadContacts() {
+        nvs_handle_t h; if (nvs_open("hx", NVS_READONLY, &h) != ESP_OK) return;
+        size_t n = 0;
+        if (nvs_get_blob(h, "contacts", NULL, &n) != ESP_OK || n < 1 || n > 1 + (size_t)MAX_CONTACTS * sizeof(CRec)) { nvs_close(h); return; }
+        uint8_t *b = (uint8_t *)heap_caps_malloc(n, MALLOC_CAP_SPIRAM);
+        if (b && nvs_get_blob(h, "contacts", b, &n) == ESP_OK && b[0] == 1) {
+            for (size_t o = 1; o + sizeof(CRec) <= n; o += sizeof(CRec)) {
+                CRec r; memcpy(&r, b + o, sizeof r);
+                ContactInfo c{};
+                c.id = mesh::Identity(r.pub); memcpy(c.name, r.name, 32); c.name[31] = 0;
+                c.type = r.type; c.flags = r.flags;
+                c.out_path_len = r.out_path_len; memcpy(c.out_path, r.out_path, MAX_PATH_SIZE);
+                c.last_advert_timestamp = r.last_adv; c.lastmod = r.lastmod; c.gps_lat = r.lat; c.gps_lon = r.lon; c.sync_since = r.sync_since;
+                c.shared_secret_valid = false;
+                if (!addContact(c)) break;
+            }
+        }
+        heap_caps_free(b); nvs_close(h);
+    }
+    struct __attribute__((packed)) ChRec { char name[32]; uint8_t secret[32]; };
+    void saveChannels() {
+        ChRec recs[HX_UI_CHANNELS]; int n = 0; ChannelDetails d;
+        for (int i = 0; i < MAX_GROUP_CHANNELS && n < HX_UI_CHANNELS; i++)
+            if (getChannel(i, d) && d.name[0]) { memcpy(recs[n].name, d.name, 32); recs[n].name[31] = 0; memcpy(recs[n].secret, d.channel.secret, 32); n++; }
+        nvs_handle_t h; if (nvs_open("hx", NVS_READWRITE, &h) != ESP_OK) return;
+        nvs_set_blob(h, "chans", recs, n * sizeof(ChRec)); nvs_commit(h); nvs_close(h);
+        memset(recs, 0, sizeof recs);
+        channels_dirty = false;
+    }
+    bool loadChannels() {
+        ChRec recs[HX_UI_CHANNELS]; size_t n = sizeof recs;
+        nvs_handle_t h; if (nvs_open("hx", NVS_READONLY, &h) != ESP_OK) return false;
+        bool ok = nvs_get_blob(h, "chans", recs, &n) == ESP_OK && n > 0 && n % sizeof(ChRec) == 0;
+        nvs_close(h);
+        if (!ok) return false;
+        for (size_t i = 0; i < n / sizeof(ChRec); i++) {
+            recs[i].name[31] = 0;
+            bool k256 = false; for (int b = 16; b < 32; b++) if (recs[i].secret[b]) k256 = true;
+            char k[48]; b64(recs[i].secret, k256 ? 32 : 16, k, sizeof k);
+            addChannel(recs[i].name, k);
+        }
+        memset(recs, 0, sizeof recs);
+        return true;
+    }
+    bool addHashtag(const char *tag) {
+        char name[32]; clean_text(name, sizeof name, tag);
+        if (name[0] != '#' || strlen(name) < 2) return false;
+        for (char *p = name; *p; p++) if (*p >= 'A' && *p <= 'Z') *p = *p - 'A' + 'a';   // MeshCore apps use lower case
+        ChannelDetails d;
+        for (int i = 0; i < MAX_GROUP_CHANNELS; i++) if (getChannel(i, d) && !strcmp(d.name, name)) return true;
+        uint8_t h[32]; SHA256 sha; sha.update(name, strlen(name)); sha.finalize(h, sizeof h);
+        char k[32]; b64(h, 16, k, sizeof k);
+        bool ok = addChannel(name, k) != NULL;
+        memset(h, 0, sizeof h);
+        channels_dirty |= ok;
+        return ok;
+    }
+
+    // ---- sending ----
+    void sendFloodScoped(const ContactInfo &, mesh::Packet *pkt, uint32_t delay_millis) override { sendFlood(pkt, delay_millis, HX_PATH_HASH); }
+    void sendFloodScoped(const mesh::GroupChannel &, mesh::Packet *pkt, uint32_t delay_millis) override { sendFlood(pkt, delay_millis, HX_PATH_HASH); }
+
+    void advert(bool flood, bool have_pos, double lat, double lon) {
+        if (!node_name[0]) return;                          // never advertise before the owner names the node
+        mesh::Packet *pkt = have_pos ? createSelfAdvert(node_name, lat, lon) : createSelfAdvert(node_name);
+        if (!pkt) return;
+        if (flood) sendFlood(pkt, (uint32_t)1200, (uint8_t)HX_PATH_HASH); else sendZeroHop(pkt, (uint32_t)0);
+    }
+
+    // ---- MeshCore callbacks ----
+protected:
+    float getAirtimeBudgetFactor() const override { return 1.0f; }
+    uint32_t getRetransmitDelay(const mesh::Packet *p) override {
+        uint32_t t = (uint32_t)(_radio->getEstAirtimeFor(p->getPathByteLen() + p->payload_len + 2) * 0.5f);
+        return getRNG()->nextInt(0, 5 * t + 1);
+    }
+    uint32_t getDirectRetransmitDelay(const mesh::Packet *p) override {
+        uint32_t t = (uint32_t)(_radio->getEstAirtimeFor(p->getPathByteLen() + p->payload_len + 2) * 0.2f);
+        return getRNG()->nextInt(0, 5 * t + 1);
+    }
+    bool allowPacketForward(const mesh::Packet *) override { return false; }   // Console is a companion, not a repeater
+
+    void logRx(mesh::Packet *pkt, int len, float score) override { logPkt(pkt, len, false); }
+    void logTx(mesh::Packet *pkt, int len) override { logPkt(pkt, len, true); }
+
+    void onDiscoveredContact(ContactInfo &, bool is_new, uint8_t, const uint8_t *) override { contacts_dirty = true; bump(); }
+    void onContactPathUpdated(const ContactInfo &) override { contacts_dirty = true; bump(); }
+    ContactInfo *processAck(const uint8_t *data) override {
+        uint32_t ack; memcpy(&ack, data, 4);
+        xSemaphoreTake(s_lock, portMAX_DELAY);
+        for (int i = 0; i < s_msg_count; i++) {
+            hx_msg_t *m = &s_msgs[(s_msg_head + HX_MSG_HIST - 1 - i) % HX_MSG_HIST];
+            if (m->outgoing && m->ack == ack && m->state == HX_ST_SENT) { m->state = HX_ST_ACKED; bump(); break; }
+        }
+        xSemaphoreGive(s_lock);
+        return checkConnectionsAck(data);
+    }
+    void onMessageRecv(const ContactInfo &from, mesh::Packet *pkt, uint32_t ts, const char *text) override { storeDm(from, pkt, text); }
+    void onSignedMessageRecv(const ContactInfo &from, mesh::Packet *pkt, uint32_t ts, const uint8_t *, const char *text) override { storeDm(from, pkt, text); }
+    void onCommandDataRecv(const ContactInfo &, mesh::Packet *, uint32_t, const char *) override {}
+    void onCLICommandRecv(const ContactInfo &, mesh::Packet *, uint32_t, const char *, char *reply) override { reply[0] = 0; }
+    void onChannelMessageRecv(const mesh::GroupChannel &ch, mesh::Packet *pkt, uint32_t ts, const char *text) override {
+        int idx = findChannelIdx(ch);
+        xSemaphoreTake(s_lock, portMAX_DELAY);
+        hx_msg_t *m = msg_push_locked();
+        m->kind = HX_MSG_CHAN; m->chan = (int8_t)idx; m->t = getRTCClock()->getCurrentTime();
+        m->hops = pkt->isRouteFlood() ? pkt->getPathHashCount() : 0; m->snr = pkt->getSNR();
+        // channel text is "sender: message"
+        const char *sep = strstr(text, ": ");
+        if (sep && sep - text < HX_NAME_MAX) {
+            char who[HX_NAME_MAX] = {0}; memcpy(who, text, sep - text);
+            clean_text(m->from, sizeof m->from, who); clean_text(m->text, sizeof m->text, sep + 2);
+        } else clean_text(m->text, sizeof m->text, text);
+        bump();
+        xSemaphoreGive(s_lock);
+    }
+    void onChannelDataRecv(const mesh::GroupChannel &, mesh::Packet *, uint16_t, const uint8_t *, size_t) override {}
+    uint8_t onContactRequest(const ContactInfo &, uint32_t, const uint8_t *, uint8_t, uint8_t *) override { return 0; }
+    void onContactResponse(const ContactInfo &, const uint8_t *, uint8_t) override {}
+    uint32_t calcFloodTimeoutMillisFor(uint32_t air) const override { return SEND_TIMEOUT_BASE_MILLIS + (uint32_t)(FLOOD_SEND_TIMEOUT_FACTOR * air); }
+    uint32_t calcDirectTimeoutMillisFor(uint32_t air, uint8_t path_len) const override {
+        uint8_t hops = path_len & 63;
+        return SEND_TIMEOUT_BASE_MILLIS + (uint32_t)((air * DIRECT_SEND_PERHOP_FACTOR + DIRECT_SEND_PERHOP_EXTRA_MILLIS) * (hops + 1));
+    }
+    void onSendTimeout() override {}
+
+private:
+    void storeDm(const ContactInfo &from, mesh::Packet *pkt, const char *text) {
+        xSemaphoreTake(s_lock, portMAX_DELAY);
+        hx_msg_t *m = msg_push_locked();
+        m->kind = HX_MSG_DM; memcpy(m->peer, from.id.pub_key, 6); m->t = getRTCClock()->getCurrentTime();
+        m->hops = pkt->isRouteFlood() ? pkt->getPathHashCount() : 0; m->snr = pkt->getSNR();
+        clean_text(m->from, sizeof m->from, from.name); clean_text(m->text, sizeof m->text, text);
+        bump();
+        xSemaphoreGive(s_lock);
+    }
+    void logPkt(mesh::Packet *pkt, int len, bool tx) {
+        hx_pkt_t p = {};
+        p.t_ms = (uint32_t)(esp_timer_get_time() / 1000); p.len = (uint16_t)len; p.tx = tx;
+        p.route = pkt->getRouteType(); p.ptype = pkt->getPayloadType();
+        p.hash_size = pkt->getPathHashSize(); p.hops = pkt->getPathHashCount();
+        if (!tx) { p.rssi = _radio->getLastRSSI(); p.snr = _radio->getLastSNR(); }
+        if (p.hops > 0 && p.hash_size >= 1 && p.hash_size <= 3) {
+            const uint8_t *last = pkt->path + (p.hops - 1) * p.hash_size;
+            for (int k = 0; k < p.hash_size; k++) snprintf(p.via + 2 * k, 3, "%02X", last[k]);
+        }
+        xSemaphoreTake(s_lock, portMAX_DELAY);
+        s_pkts[s_pkt_head] = p; s_pkt_head = (s_pkt_head + 1) % HX_PKT_HIST; if (s_pkt_count < HX_PKT_HIST) s_pkt_count++;
+        bump();
+        xSemaphoreGive(s_lock);
+    }
+
+public:
+    int sendDm(const uint8_t pub6[6], const char *text, uint32_t &ack) {
+        ContactInfo *c = lookupContactByPubKey(pub6, 6);
+        if (!c) return MSG_SEND_FAILED;
+        uint32_t est;
+        return sendMessage(*c, getRTCClock()->getCurrentTime(), 0, text, ack, est);
+    }
+    bool sendChan(int idx, const char *text) {
+        ChannelDetails d;
+        if (!getChannel(idx, d) || !d.name[0] || !node_name[0]) return false;
+        return sendGroupMessage(getRTCClock()->getCurrentTime(), d.channel, node_name, text, (int)strlen(text));
+    }
+};
+
+// ---------------- objects ----------------
+static P4Hal s_hal;
+static Module s_mod(&s_hal, HX_PIN_LORA_NSS, HX_PIN_LORA_DIO1, HX_PIN_LORA_RST, HX_PIN_LORA_BUSY);
+static CustomSX1262 s_radio(&s_mod);
+static HxBoard s_board;
+static CustomSX1262Wrapper s_radio_drv(s_radio, s_board);
+static ArduinoMillis s_ms;
+static VolatileRTCClock s_rtc;
+static RadioNoiseListener s_rng(s_radio);
+static StaticPoolPacketManager s_pool(32);
+static SimpleMeshTables s_tables;
+static HxMesh *s_mesh;
+
+// ---------------- commands from the UI ----------------
+enum { C_ADVERT, C_NAME, C_CHAN, C_DM, C_TAG };
+typedef struct { uint8_t op; int8_t chan; bool flag; uint8_t pub[6]; char text[HX_TEXT_MAX]; } cmd_t;
+static QueueHandle_t s_q;
+
+static void post(const cmd_t &c) { if (s_q) xQueueSend(s_q, &c, 0); }
+extern "C" void hx_cmd_advert(bool flood) { cmd_t c = {}; c.op = C_ADVERT; c.flag = flood; post(c); }
+extern "C" void hx_cmd_set_name(const char *n) { cmd_t c = {}; c.op = C_NAME; clean_text(c.text, HX_NAME_MAX, n); post(c); }
+extern "C" void hx_cmd_send_chan(int ch, const char *t) { cmd_t c = {}; c.op = C_CHAN; c.chan = (int8_t)ch; clean_text(c.text, sizeof c.text, t); post(c); }
+extern "C" void hx_cmd_send_dm(const uint8_t p[6], const char *t) { cmd_t c = {}; c.op = C_DM; memcpy(c.pub, p, 6); clean_text(c.text, sizeof c.text, t); post(c); }
+extern "C" void hx_cmd_add_hashtag(const char *t) { cmd_t c = {}; c.op = C_TAG; clean_text(c.text, HX_NAME_MAX, t); post(c); }
+
+static volatile bool s_have_pos; static double s_lat, s_lon;
+extern "C" void hx_node_set_position(bool fix, double lat, double lon, uint8_t sats, float hdop) {
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    s_st.gps_fix = fix; s_st.sats = sats; s_st.hdop = hdop;
+    if (fix && lat >= -90 && lat <= 90 && lon >= -180 && lon <= 180) { s_st.lat = lat; s_st.lon = lon; s_lat = lat; s_lon = lon; s_have_pos = true; }
+    xSemaphoreGive(s_lock);
+}
+static volatile uint32_t s_gps_time;
+extern "C" void hx_node_set_time(uint32_t t) { if (t > 1700000000u && t < 4000000000u) s_gps_time = t; }
+
+static void handle(const cmd_t &c) {
+    char text[HX_TEXT_MAX]; memcpy(text, c.text, sizeof text); text[sizeof text - 1] = 0;
+    switch (c.op) {
+    case C_ADVERT: s_mesh->advert(c.flag, s_have_pos, s_lat, s_lon); break;
+    case C_NAME: s_mesh->setName(text); break;
+    case C_TAG: s_mesh->addHashtag(text); if (s_mesh->channels_dirty) s_mesh->saveChannels(); break;
+    case C_CHAN: {
+        if (!text[0]) break;
+        bool ok = s_mesh->sendChan(c.chan, text);
+        xSemaphoreTake(s_lock, portMAX_DELAY);
+        hx_msg_t *m = msg_push_locked();
+        m->kind = HX_MSG_CHAN; m->chan = c.chan; m->outgoing = true; m->t = s_rtc.getCurrentTime();
+        m->state = ok ? HX_ST_SENT : HX_ST_FAILED;
+        memcpy(m->from, s_mesh->node_name, HX_NAME_MAX); memcpy(m->text, text, sizeof m->text);
+        bump();
+        xSemaphoreGive(s_lock);
+        break;
+    }
+    case C_DM: {
+        if (!text[0]) break;
+        uint32_t ack = 0;
+        int r = s_mesh->sendDm(c.pub, text, ack);
+        xSemaphoreTake(s_lock, portMAX_DELAY);
+        hx_msg_t *m = msg_push_locked();
+        m->kind = HX_MSG_DM; memcpy(m->peer, c.pub, 6); m->outgoing = true; m->t = s_rtc.getCurrentTime(); m->ack = ack;
+        m->state = r == MSG_SEND_FAILED ? HX_ST_FAILED : HX_ST_SENT;
+        memcpy(m->from, s_mesh->node_name, HX_NAME_MAX); memcpy(m->text, text, sizeof m->text);
+        bump();
+        xSemaphoreGive(s_lock);
+        break;
+    }
+    }
+}
+
+void hx_contacts_refresh(void);
+static void mesh_task(void *) {
+    int64_t t_save = esp_timer_get_time(), t_ref = 0;
+    uint32_t seen = (uint32_t)-1;
+    hx_contacts_refresh();
+    for (;;) {
+        cmd_t c;
+        while (xQueueReceive(s_q, &c, 0) == pdTRUE) handle(c);
+        if (s_gps_time) { s_rtc.setCurrentTime(s_gps_time); s_gps_time = 0; xSemaphoreTake(s_lock, portMAX_DELAY); s_st.clock_set = true; xSemaphoreGive(s_lock); }
+        s_mesh->loop();
+        s_rtc.tick();
+        int64_t now = esp_timer_get_time();
+        uint32_t chg = hx_change_counter();
+        if (now - t_ref > 1000000 && seen != chg) { t_ref = now; seen = chg; hx_contacts_refresh(); }
+        if (now - t_save > 30000000) {                  // persist at most every 30 s (flash wear)
+            t_save = now;
+            if (s_mesh->contacts_dirty) s_mesh->saveContacts();
+            if (s_mesh->channels_dirty) s_mesh->saveChannels();
+        }
+        xSemaphoreTake(s_lock, portMAX_DELAY);
+        memcpy(s_st.name, s_mesh->node_name, HX_NAME_MAX); s_st.named = s_mesh->node_name[0] != 0;
+        s_st.rx = s_radio_drv.getPacketsRecv(); s_st.tx = s_radio_drv.getPacketsSent(); s_st.rx_err = s_radio_drv.getPacketsRecvErrors();
+        s_st.noise_floor = (int16_t)s_radio_drv.getNoiseFloor(); s_st.airtime_ms = (uint32_t)s_mesh->getTotalAirTime();
+        s_st.uptime_s = (uint32_t)(now / 1000000); s_st.clock = s_rtc.getCurrentTime();
+        xSemaphoreGive(s_lock);
+        vTaskDelay(pdMS_TO_TICKS(2));
+    }
+}
+
+extern "C" bool hx_node_start(void) {
+    s_lock = xSemaphoreCreateMutex();
+    s_q = xQueueCreate(16, sizeof(cmd_t));
+    s_st.freq = HX_FREQ; s_st.bw = HX_BW; s_st.sf = HX_SF; s_st.cr = HX_CR; s_st.tx_power = HX_TX_DBM; s_st.path_hash = HX_PATH_HASH;
+    if (!s_radio.std_init(NULL)) { ESP_LOGE(TAG, "SX1262 init failed"); return false; }
+    s_st.radio_ok = true;
+    s_mesh = new HxMesh(s_radio_drv, s_ms, s_rng, s_rtc, s_pool, s_tables);
+    s_mesh->beginNode();                                  // Dispatcher::begin() starts the radio driver
+    mesh::Utils::toHex(s_st.pub_hex, s_mesh->self_id.pub_key, 8);
+    ESP_LOGI(TAG, "node %s ready, id %s, SMF %.3f/%.1f/SF%d/CR%d, %d dBm, %d-byte path hashes",
+             s_mesh->node_name[0] ? s_mesh->node_name : "(unnamed)", s_st.pub_hex, HX_FREQ, HX_BW, HX_SF, HX_CR, HX_TX_DBM, HX_PATH_HASH);
+    xTaskCreatePinnedToCore(mesh_task, "mesh", 12288, NULL, 6, NULL, 1);
+    return true;
+}
+
+// ---------------- snapshot reads ----------------
+extern "C" void hx_get_status(hx_status_t *o) { xSemaphoreTake(s_lock, portMAX_DELAY); *o = s_st; xSemaphoreGive(s_lock); }
+extern "C" uint32_t hx_change_counter(void) { return __atomic_load_n(&s_changes, __ATOMIC_RELAXED); }
+
+extern "C" int hx_get_messages(hx_msg_t *out, int max, uint32_t since) {
+    int n = 0;
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    for (int i = s_msg_count - 1; i >= 0 && n < max; i--) {                 // oldest first
+        const hx_msg_t *m = &s_msgs[(s_msg_head + HX_MSG_HIST - 1 - i) % HX_MSG_HIST];
+        if (m->id > since) out[n++] = *m;
+    }
+    xSemaphoreGive(s_lock);
+    return n;
+}
+extern "C" int hx_get_packets(hx_pkt_t *out, int max) {
+    int n = 0;
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    for (int i = 0; i < s_pkt_count && n < max; i++) out[n++] = s_pkts[(s_pkt_head + HX_PKT_HIST - 1 - i) % HX_PKT_HIST];
+    xSemaphoreGive(s_lock);
+    return n;
+}
+// Contacts and channels live in MeshCore's tables, which the mesh task owns. Reading them from the UI task
+// races with the mesh task, so the UI gets a copy refreshed on the mesh task (see hx_contacts_refresh below).
+EXT_RAM_BSS_ATTR static hx_contact_t s_cc[HX_UI_CONTACTS]; static int s_cc_n;
+static char s_ch[HX_UI_CHANNELS][HX_NAME_MAX]; static int s_ch_n;
+extern "C" int hx_get_contacts(hx_contact_t *out, int max) {
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    int n = s_cc_n < max ? s_cc_n : max; memcpy(out, s_cc, n * sizeof(hx_contact_t));
+    xSemaphoreGive(s_lock);
+    return n;
+}
+extern "C" int hx_get_channels(char names[][HX_NAME_MAX], int max) {
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    int n = s_ch_n < max ? s_ch_n : max; memcpy(names, s_ch, n * HX_NAME_MAX);
+    xSemaphoreGive(s_lock);
+    return n;
+}
+// called from mesh_task context only
+void hx_contacts_refresh(void) {
+    EXT_RAM_BSS_ATTR static hx_contact_t tmp[HX_UI_CONTACTS]; int n = 0; ContactInfo c;
+    for (int i = MAX_ANON_CONTACTS; i < s_mesh->getTotalContactSlots() && n < HX_UI_CONTACTS; i++) {
+        if (!s_mesh->getContactByIdx(i, c)) continue;
+        hx_contact_t *o = &tmp[n++];
+        memcpy(o->pub, c.id.pub_key, 6); clean_text(o->name, sizeof o->name, c.name);
+        o->type = c.type; o->path_len = c.out_path_len; o->last_heard = c.lastmod; o->lat = c.gps_lat; o->lon = c.gps_lon;
+    }
+    // newest first
+    for (int a = 1; a < n; a++) { hx_contact_t k = tmp[a]; int b = a - 1; while (b >= 0 && tmp[b].last_heard < k.last_heard) { tmp[b + 1] = tmp[b]; b--; } tmp[b + 1] = k; }
+    char ch[HX_UI_CHANNELS][HX_NAME_MAX]; int cn = 0; ChannelDetails d;
+    for (int i = 0; i < MAX_GROUP_CHANNELS && cn < HX_UI_CHANNELS; i++) if (s_mesh->getChannel(i, d) && d.name[0]) clean_text(ch[cn++], HX_NAME_MAX, d.name);
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    memcpy(s_cc, tmp, n * sizeof(hx_contact_t)); s_cc_n = n;
+    memcpy(s_ch, ch, sizeof ch); s_ch_n = cn;
+    xSemaphoreGive(s_lock);
+}

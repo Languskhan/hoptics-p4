@@ -1,0 +1,253 @@
+// Hoptics P4 hardware layer. Display/touch/audio settings are the ones verified on board V1.3 with Hoptics Bench:
+// EK79007 RGB565 no byte swap, GT911 read before LVGL polls it, amp active low, GPS auto-baud with checksums.
+#include <string.h>
+#include <stdlib.h>
+#include <stdio.h>
+#include <math.h>
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "freertos/queue.h"
+#include "esp_log.h"
+#include "esp_check.h"
+#include "esp_timer.h"
+#include "esp_ldo_regulator.h"
+#include "driver/gpio.h"
+#include "driver/ledc.h"
+#include "driver/i2c_master.h"
+#include "driver/i2s_std.h"
+#include "driver/uart.h"
+#include "esp_lcd_mipi_dsi.h"
+#include "esp_lcd_panel_ops.h"
+#include "esp_lcd_panel_io.h"
+#include "esp_lcd_ek79007.h"
+#include "esp_lcd_touch_gt911.h"
+#include "esp_lvgl_port.h"
+#include "board.h"
+#include "hw.h"
+#include "node.h"
+
+static const char *TAG = "HW";
+
+// ---------------- display ----------------
+static lv_display_t *s_disp;
+static i2c_master_bus_handle_t s_i2c;
+
+void hw_backlight(uint8_t pct) {
+    if (pct > 100) pct = 100;
+    ledc_set_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0, pct ? pct * 18 + 200 : 0);
+    ledc_update_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0);
+}
+
+esp_err_t hw_display_init(void) {
+    static esp_ldo_channel_handle_t ldo3, ldo4;                  // 2.5 V MIPI PHY, 3.3 V
+    esp_ldo_channel_config_t l3 = {}; l3.chan_id = 3; l3.voltage_mv = 2500; esp_ldo_acquire_channel(&l3, &ldo3);
+    esp_ldo_channel_config_t l4 = {}; l4.chan_id = 4; l4.voltage_mv = 3300; esp_ldo_acquire_channel(&l4, &ldo4);
+
+    ledc_timer_config_t tc = {};
+    tc.speed_mode = LEDC_LOW_SPEED_MODE; tc.duty_resolution = LEDC_TIMER_11_BIT; tc.timer_num = LEDC_TIMER_0;
+    tc.freq_hz = 30000; tc.clk_cfg = LEDC_USE_PLL_DIV_CLK;
+    ESP_RETURN_ON_ERROR(ledc_timer_config(&tc), TAG, "ledc");
+    ledc_channel_config_t cc = {};
+    cc.gpio_num = HX_PIN_BL_PWM; cc.speed_mode = LEDC_LOW_SPEED_MODE; cc.channel = LEDC_CHANNEL_0; cc.timer_sel = LEDC_TIMER_0;
+    ESP_RETURN_ON_ERROR(ledc_channel_config(&cc), TAG, "ledc ch");
+
+    esp_lcd_dsi_bus_handle_t bus;
+    esp_lcd_dsi_bus_config_t bc = {};
+    bc.bus_id = 0; bc.num_data_lanes = 2; bc.phy_clk_src = MIPI_DSI_PHY_CLK_SRC_DEFAULT; bc.lane_bit_rate_mbps = 900;
+    ESP_RETURN_ON_ERROR(esp_lcd_new_dsi_bus(&bc, &bus), TAG, "dsi");
+    esp_lcd_panel_io_handle_t dbi;
+    esp_lcd_dbi_io_config_t dc = {}; dc.virtual_channel = 0; dc.lcd_cmd_bits = 8; dc.lcd_param_bits = 8;
+    ESP_RETURN_ON_ERROR(esp_lcd_new_panel_io_dbi(bus, &dc, &dbi), TAG, "dbi");
+    esp_lcd_dpi_panel_config_t dpi = {};
+    dpi.dpi_clk_src = MIPI_DSI_DPI_CLK_SRC_DEFAULT; dpi.dpi_clock_freq_mhz = 51; dpi.virtual_channel = 0;
+    dpi.pixel_format = LCD_COLOR_PIXEL_FORMAT_RGB565; dpi.num_fbs = 1;
+    dpi.video_timing.h_size = HX_LCD_H; dpi.video_timing.v_size = HX_LCD_V;
+    dpi.video_timing.hsync_back_porch = 160; dpi.video_timing.hsync_pulse_width = 70; dpi.video_timing.hsync_front_porch = 160;
+    dpi.video_timing.vsync_back_porch = 23; dpi.video_timing.vsync_pulse_width = 10; dpi.video_timing.vsync_front_porch = 12;
+    dpi.flags.use_dma2d = true;                                   // P4 2D-DMA moves frames, not the CPU
+    ek79007_vendor_config_t vc = {}; vc.mipi_config.dsi_bus = bus; vc.mipi_config.dpi_config = &dpi;
+    esp_lcd_panel_dev_config_t pc = {};
+    pc.reset_gpio_num = -1; pc.rgb_ele_order = LCD_RGB_ELEMENT_ORDER_RGB; pc.bits_per_pixel = 16; pc.vendor_config = &vc;
+    esp_lcd_panel_handle_t panel;
+    ESP_RETURN_ON_ERROR(esp_lcd_new_panel_ek79007(dbi, &pc, &panel), TAG, "panel");
+    ESP_RETURN_ON_ERROR(esp_lcd_panel_reset(panel), TAG, "reset");
+    ESP_RETURN_ON_ERROR(esp_lcd_panel_init(panel), TAG, "init");
+
+    lvgl_port_cfg_t lc = ESP_LVGL_PORT_INIT_CONFIG();
+    lc.task_priority = 4; lc.task_stack = 16384; lc.task_affinity = 0;   // UI on core 0, mesh on core 1
+    lc.task_max_sleep_ms = 10; lc.timer_period_ms = 5;
+    ESP_RETURN_ON_ERROR(lvgl_port_init(&lc), TAG, "lvgl");
+    lvgl_port_display_cfg_t d = {};
+    d.io_handle = dbi; d.panel_handle = panel; d.control_handle = panel;
+    d.buffer_size = HX_LCD_H * 100; d.double_buffer = true; d.hres = HX_LCD_H; d.vres = HX_LCD_V;
+    d.color_format = LV_COLOR_FORMAT_RGB565;
+    d.flags.buff_spiram = true; d.flags.swap_bytes = false;
+    lvgl_port_display_dsi_cfg_t ddsi = {};
+    esp_log_level_set("lcd_panel", ESP_LOG_NONE);   // the port asks for swap_xy, which this panel lacks: harmless
+    s_disp = lvgl_port_add_disp_dsi(&d, &ddsi);
+    esp_log_level_set("lcd_panel", ESP_LOG_WARN);
+    if (!s_disp) return ESP_FAIL;
+
+    // touch (GT911 on the P4-side I2C bus)
+    i2c_master_bus_config_t ib = {};
+    ib.i2c_port = I2C_NUM_0; ib.sda_io_num = (gpio_num_t)HX_PIN_I2C_SDA; ib.scl_io_num = (gpio_num_t)HX_PIN_I2C_SCL;
+    ib.clk_source = I2C_CLK_SRC_DEFAULT; ib.glitch_ignore_cnt = 7; ib.flags.enable_internal_pullup = true;
+    ESP_RETURN_ON_ERROR(i2c_new_master_bus(&ib, &s_i2c), TAG, "i2c");
+    esp_lcd_panel_io_i2c_config_t io = ESP_LCD_TOUCH_IO_I2C_GT911_CONFIG();
+    io.dev_addr = ESP_LCD_TOUCH_IO_I2C_GT911_ADDRESS_BACKUP;   // this board answers at 0x14; 0x5D is the fallback
+    io.scl_speed_hz = 400000;
+    esp_lcd_touch_config_t tcfg = {};
+    tcfg.x_max = HX_LCD_H; tcfg.y_max = HX_LCD_V; tcfg.rst_gpio_num = (gpio_num_t)HX_PIN_TP_RST; tcfg.int_gpio_num = (gpio_num_t)HX_PIN_TP_INT;
+    esp_lcd_panel_io_handle_t tio = NULL; esp_lcd_touch_handle_t tp = NULL;
+    esp_err_t e = esp_lcd_new_panel_io_i2c(s_i2c, &io, &tio);
+    if (e == ESP_OK) e = esp_lcd_touch_new_i2c_gt911(tio, &tcfg, &tp);
+    if (e != ESP_OK) {
+        if (tio) esp_lcd_panel_io_del(tio);
+        tio = NULL;
+        io.dev_addr = ESP_LCD_TOUCH_IO_I2C_GT911_ADDRESS;
+        e = esp_lcd_new_panel_io_i2c(s_i2c, &io, &tio);
+        if (e == ESP_OK) e = esp_lcd_touch_new_i2c_gt911(tio, &tcfg, &tp);
+    }
+    if (e == ESP_OK) { lvgl_port_touch_cfg_t t = {}; t.disp = s_disp; t.handle = tp; lvgl_port_add_touch(&t); }
+    else ESP_LOGE(TAG, "touch init failed: %s", esp_err_to_name(e));
+    return ESP_OK;
+}
+
+// ---------------- sound ----------------
+static i2s_chan_handle_t s_spk;
+typedef struct { uint16_t hz, ms; } beep_t;
+static QueueHandle_t s_beep_q;
+
+static void beep_task(void *) {
+    const int SR = 16000;
+    static int16_t buf[SR / 10 * 2];                                    // 100 ms stereo chunk
+    beep_t b;
+    for (;;) {
+        if (xQueueReceive(s_beep_q, &b, portMAX_DELAY) != pdTRUE || !s_spk) continue;
+        gpio_set_level((gpio_num_t)HX_PIN_AMP_EN, 0);
+        vTaskDelay(pdMS_TO_TICKS(15));
+        int total = SR * b.ms / 1000, done = 0;
+        while (done < total) {
+            int n = total - done; if (n > SR / 10) n = SR / 10;
+            for (int i = 0; i < n; i++) {
+                int k = done + i;
+                float env = k < 80 ? k / 80.0f : (total - k < 80 ? (total - k) / 80.0f : 1.0f);
+                int16_t s = (int16_t)(5000 * env * sinf(2 * (float)M_PI * b.hz * k / SR));
+                buf[2 * i] = s; buf[2 * i + 1] = s;
+            }
+            size_t w; i2s_channel_write(s_spk, buf, n * 4, &w, pdMS_TO_TICKS(500));
+            done += n;
+        }
+        memset(buf, 0, sizeof buf); size_t w; i2s_channel_write(s_spk, buf, 1024, &w, pdMS_TO_TICKS(100));
+        vTaskDelay(pdMS_TO_TICKS(40));
+        if (uxQueueMessagesWaiting(s_beep_q) == 0) gpio_set_level((gpio_num_t)HX_PIN_AMP_EN, 1);
+    }
+}
+
+void hw_sound_init(void) {
+    gpio_config_t g = {}; g.pin_bit_mask = 1ULL << HX_PIN_AMP_EN; g.mode = GPIO_MODE_OUTPUT;
+    gpio_config(&g); gpio_set_level((gpio_num_t)HX_PIN_AMP_EN, 1);          // amp off
+    i2s_chan_config_t cc = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_1, I2S_ROLE_MASTER);
+    if (i2s_new_channel(&cc, &s_spk, NULL) != ESP_OK) { s_spk = NULL; return; }
+    i2s_std_config_t sc = {};
+    sc.clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(16000);
+    sc.slot_cfg = I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_16BIT, I2S_SLOT_MODE_STEREO);
+    sc.gpio_cfg.mclk = I2S_GPIO_UNUSED; sc.gpio_cfg.bclk = (gpio_num_t)HX_PIN_I2S_BCLK; sc.gpio_cfg.ws = (gpio_num_t)HX_PIN_I2S_WS;
+    sc.gpio_cfg.dout = (gpio_num_t)HX_PIN_I2S_DOUT; sc.gpio_cfg.din = I2S_GPIO_UNUSED;
+    if (i2s_channel_init_std_mode(s_spk, &sc) != ESP_OK || i2s_channel_enable(s_spk) != ESP_OK) { s_spk = NULL; return; }
+    s_beep_q = xQueueCreate(8, sizeof(beep_t));
+    xTaskCreate(beep_task, "beep", 4096, NULL, 2, NULL);
+}
+
+void hw_beep(uint16_t hz, uint16_t ms) {
+    if (!s_beep_q || hz < 100 || hz > 8000 || ms > 2000) return;
+    beep_t b = {hz, ms}; xQueueSend(s_beep_q, &b, 0);
+}
+
+// ---------------- GPS (UART1 header) ----------------
+static bool nmea_ok(const char *s) {
+    const char *star = strchr(s, '*');
+    if (!star || star - s < 2 || strlen(star) < 3) return false;
+    uint8_t c = 0; for (const char *p = s + 1; p < star; p++) c ^= (uint8_t)*p;
+    char hx[3] = {star[1], star[2], 0}; char *end = NULL; long v = strtol(hx, &end, 16);
+    return end == hx + 2 && v == c;
+}
+static int split(char *s, char **f, int max) {
+    int n = 0; char *star = strchr(s, '*'); if (star) *star = 0;
+    f[n++] = s;
+    for (char *p = s; *p && n < max; p++) if (*p == ',') { *p = 0; f[n++] = p + 1; }
+    return n;
+}
+static double nmea_deg(const char *v, const char *h) {
+    if (!v || strlen(v) < 4) return NAN;
+    double raw = atof(v); int deg = (int)(raw / 100);
+    double d = deg + (raw - deg * 100) / 60.0;
+    return (h && (*h == 'S' || *h == 'W')) ? -d : d;
+}
+static int dig2(const char *p) { return (p[0] >= '0' && p[0] <= '9' && p[1] >= '0' && p[1] <= '9') ? (p[0] - '0') * 10 + (p[1] - '0') : -1; }
+// days since 1970-01-01 for a proleptic Gregorian date (Howard Hinnant's algorithm)
+static int64_t days_from_civil(int y, unsigned m, unsigned d) {
+    y -= m <= 2; const int64_t era = (y >= 0 ? y : y - 399) / 400; const unsigned yoe = (unsigned)(y - era * 400);
+    const unsigned doy = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + d - 1; const unsigned doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    return era * 146097 + (int64_t)doe - 719468;
+}
+
+static void gps_task(void *) {
+    static const int bauds[] = {9600, 38400, 115200, 57600, 4800};
+    uart_config_t c = {};
+    c.baud_rate = 9600; c.data_bits = UART_DATA_8_BITS; c.parity = UART_PARITY_DISABLE; c.stop_bits = UART_STOP_BITS_1;
+    c.flow_ctrl = UART_HW_FLOWCTRL_DISABLE; c.source_clk = UART_SCLK_DEFAULT;
+    if (uart_driver_install(UART_NUM_1, 2048, 0, 0, NULL, 0) != ESP_OK || uart_param_config(UART_NUM_1, &c) != ESP_OK ||
+        uart_set_pin(UART_NUM_1, HX_PIN_GPS_TX, HX_PIN_GPS_RX, UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE) != ESP_OK) vTaskDelete(NULL);
+    char line[100]; size_t ll = 0; uint8_t buf[256]; int baud = 0;
+    for (;;) {
+        for (int b = 0; !baud; b = (b + 1) % 5) {                                 // auto-baud, keeps retrying
+            uart_set_baudrate(UART_NUM_1, bauds[b]); uart_flush_input(UART_NUM_1);
+            int64_t t0 = esp_timer_get_time(); ll = 0;
+            while (esp_timer_get_time() - t0 < 2500000 && !baud) {
+                int r = uart_read_bytes(UART_NUM_1, buf, sizeof buf, pdMS_TO_TICKS(100));
+                for (int i = 0; i < r; i++) {
+                    char ch = (char)buf[i];
+                    if (ch == '$') ll = 0;
+                    if (ch == '\r' || ch == '\n') { line[ll] = 0; if (ll > 6 && line[0] == '$' && nmea_ok(line)) baud = bauds[b]; ll = 0; }
+                    else if (ll + 1 < sizeof line) line[ll++] = ch;
+                }
+            }
+        }
+        ESP_LOGI(TAG, "GPS at %d baud", baud);
+        int fix = 0, sats = 0; float hdop = 99; double lat = NAN, lon = NAN; int64_t last_ok = esp_timer_get_time();
+        while (baud) {
+            int r = uart_read_bytes(UART_NUM_1, buf, sizeof buf, pdMS_TO_TICKS(200));
+            for (int i = 0; i < r; i++) {
+                char ch = (char)buf[i];
+                if (ch == '$') ll = 0;
+                if (ch == '\r' || ch == '\n') {
+                    line[ll] = 0;
+                    if (ll > 6 && line[0] == '$' && nmea_ok(line)) {
+                        last_ok = esp_timer_get_time();
+                        char *f[22]; int n = split(line, f, 22); const char *type = f[0] + 3;
+                        if (!strcmp(type, "GGA") && n >= 10) {
+                            fix = atoi(f[6]); sats = atoi(f[7]); hdop = (float)atof(f[8]);
+                            lat = nmea_deg(f[2], f[3]); lon = nmea_deg(f[4], f[5]);
+                            bool ok = fix > 0 && !isnan(lat) && !isnan(lon);
+                            hx_node_set_position(ok, ok ? lat : 0, ok ? lon : 0, (uint8_t)(sats < 0 ? 0 : sats > 99 ? 99 : sats), hdop);
+                        } else if (!strcmp(type, "RMC") && n >= 10 && f[2][0] == 'A' && strlen(f[1]) >= 6 && strlen(f[9]) == 6) {
+                            int hh = dig2(f[1]), mi = dig2(f[1] + 2), ss = dig2(f[1] + 4);
+                            int dd = dig2(f[9]), mo = dig2(f[9] + 2), yy = dig2(f[9] + 4);
+                            if (hh >= 0 && hh < 24 && mi >= 0 && mi < 60 && ss >= 0 && ss < 61 && dd >= 1 && dd <= 31 && mo >= 1 && mo <= 12 && yy >= 0) {
+                                int64_t t = days_from_civil(2000 + yy, (unsigned)mo, (unsigned)dd) * 86400 + hh * 3600 + mi * 60 + ss;
+                                static int64_t last_set = 0;
+                                if (esp_timer_get_time() - last_set > 600000000LL || last_set == 0) { last_set = esp_timer_get_time(); hx_node_set_time((uint32_t)t); }
+                            }
+                        }
+                    }
+                    ll = 0;
+                } else if (ll + 1 < sizeof line) line[ll++] = ch;
+                else ll = 0;
+            }
+            if (esp_timer_get_time() - last_ok > 10000000) { baud = 0; hx_node_set_position(false, 0, 0, 0, 99); }   // unplugged: search again
+        }
+    }
+}
+
+void hw_gps_start(void) { xTaskCreate(gps_task, "gps", 4096, NULL, 3, NULL); }

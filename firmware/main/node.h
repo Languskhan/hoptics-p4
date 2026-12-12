@@ -1,0 +1,87 @@
+// Hoptics P4 node engine: MeshCore BaseChatMesh on its own task (core 1).
+// The UI never touches MeshCore directly: it sends commands through a queue and reads a locked snapshot.
+#pragma once
+#include <stdint.h>
+#include <stdbool.h>
+#include <stddef.h>
+
+#define HX_NAME_MAX 32
+#define HX_TEXT_MAX 160          // MeshCore text payload limit is below this
+#define HX_MSG_HIST 256
+#define HX_PKT_HIST 64
+#define HX_UI_CONTACTS 350
+#define HX_UI_CHANNELS 8
+
+enum hx_msg_kind { HX_MSG_DM = 0, HX_MSG_CHAN = 1 };
+enum hx_msg_state { HX_ST_RECV = 0, HX_ST_SENDING, HX_ST_SENT, HX_ST_ACKED, HX_ST_FAILED };
+
+typedef struct {
+    uint32_t id;                 // increasing, for the UI to see what is new
+    uint32_t t;                  // our clock (unix time)
+    uint8_t kind, state, hops;
+    bool outgoing;
+    int8_t chan;                 // channel index for HX_MSG_CHAN
+    uint8_t peer[6];             // contact pubkey prefix for HX_MSG_DM
+    float snr;
+    uint32_t ack;                // expected ACK for our DMs
+    char from[HX_NAME_MAX];
+    char text[HX_TEXT_MAX];
+} hx_msg_t;
+
+typedef struct {
+    uint8_t pub[6];
+    char name[HX_NAME_MAX];
+    uint8_t type, path_len;      // path_len = hops of the stored route, 0xFF = flood
+    uint32_t last_heard;
+    int32_t lat, lon;            // 1e-6 degrees, 0 if none
+} hx_contact_t;
+
+typedef struct {
+    uint32_t t_ms;
+    uint16_t len;
+    uint8_t route, ptype, hops, hash_size;
+    bool tx;
+    float rssi, snr;
+    char via[9];
+} hx_pkt_t;
+
+typedef struct {
+    char name[HX_NAME_MAX];
+    char pub_hex[17];            // first 8 bytes of our public key
+    bool radio_ok, named;
+    float freq, bw; uint8_t sf, cr; int8_t tx_power; uint8_t path_hash;
+    uint32_t rx, tx, rx_err, airtime_ms, uptime_s;
+    int16_t noise_floor;
+    // GPS
+    bool gps_fix; double lat, lon; uint8_t sats; float hdop;
+    uint32_t clock;              // unix time
+    bool clock_set;
+} hx_status_t;
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+// Start the radio + mesh task. Returns false if the SX1262 did not answer.
+bool hx_node_start(void);
+
+// Commands (safe from any task). Text is copied; length is clamped.
+void hx_cmd_advert(bool flood);
+void hx_cmd_set_name(const char *name);
+void hx_cmd_send_chan(int chan, const char *text);
+void hx_cmd_send_dm(const uint8_t pub6[6], const char *text);
+void hx_cmd_add_hashtag(const char *tag);     // "#test" -> channel keyed by the tag, MeshCore style
+
+// Position/time from GPS (called by the GPS task).
+void hx_node_set_position(bool fix, double lat, double lon, uint8_t sats, float hdop);
+void hx_node_set_time(uint32_t unix_time);
+
+// Snapshot reads for the UI. Each copies under the lock and returns quickly.
+void hx_get_status(hx_status_t *out);
+int  hx_get_contacts(hx_contact_t *out, int max);            // newest first
+int  hx_get_channels(char names[][HX_NAME_MAX], int max);
+int  hx_get_messages(hx_msg_t *out, int max, uint32_t since_id); // oldest first
+int  hx_get_packets(hx_pkt_t *out, int max);                  // newest first
+uint32_t hx_change_counter(void);                             // bumps on any change
+#ifdef __cplusplus
+}
+#endif
