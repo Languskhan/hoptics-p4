@@ -436,7 +436,7 @@ static SimpleMeshTables s_tables;
 static HxMesh *s_mesh;
 
 // ---------------- commands from the UI ----------------
-enum { C_ADVERT, C_NAME, C_CHAN, C_DM, C_TAG };
+enum { C_ADVERT, C_NAME, C_CHAN, C_DM, C_TAG, C_SAVE };
 typedef struct { uint8_t op; int8_t chan; bool flag; uint8_t pub[6]; char text[HX_TEXT_MAX]; } cmd_t;
 static QueueHandle_t s_q;
 
@@ -446,6 +446,7 @@ extern "C" void hx_cmd_set_name(const char *n) { cmd_t c = {}; c.op = C_NAME; cl
 extern "C" void hx_cmd_send_chan(int ch, const char *t) { cmd_t c = {}; c.op = C_CHAN; c.chan = (int8_t)ch; clean_text(c.text, sizeof c.text, t); post(c); }
 extern "C" void hx_cmd_send_dm(const uint8_t p[6], const char *t) { cmd_t c = {}; c.op = C_DM; memcpy(c.pub, p, 6); clean_text(c.text, sizeof c.text, t); post(c); }
 extern "C" void hx_cmd_add_hashtag(const char *t) { cmd_t c = {}; c.op = C_TAG; clean_text(c.text, HX_NAME_MAX, t); post(c); }
+extern "C" void hx_cmd_save_now(void) { cmd_t c = {}; c.op = C_SAVE; post(c); }
 
 static volatile bool s_have_pos; static double s_lat, s_lon;
 extern "C" void hx_node_set_position(bool fix, double lat, double lon, uint8_t sats, float hdop) {
@@ -463,6 +464,7 @@ static void handle(const cmd_t &c) {
     case C_ADVERT: s_mesh->advert(c.flag, s_have_pos, s_lat, s_lon); break;
     case C_NAME: s_mesh->setName(text); break;
     case C_TAG: s_mesh->addHashtag(text); if (s_mesh->channels_dirty) s_mesh->saveChannels(); break;
+    case C_SAVE: if (s_mesh->contacts_dirty) s_mesh->saveContacts(); if (s_mesh->channels_dirty) s_mesh->saveChannels(); break;
     case C_CHAN: {
         if (!text[0]) break;
         bool ok = s_mesh->sendChan(c.chan, text);

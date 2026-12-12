@@ -1,0 +1,453 @@
+// HTTPS dashboard + Wi-Fi updates.
+// Security model:
+//  - TLS only (port 443). The device makes its own P-256 key and self-signed certificate on first use.
+//  - Sign-in with a random 10-character access code that is only shown on the device screen.
+//    Wrong codes lock sign-in out with growing delays. Codes and session tokens are compared in constant time.
+//  - Session cookie: 128-bit random, HttpOnly, Secure, SameSite=Strict, 12 h. A new code signs everyone out.
+//  - Every POST needs the X-Hoptics header (a cross-site form can't send it) on top of the SameSite cookie.
+//  - Updates: the image must be a Hoptics P4 app for this chip; ESP-IDF checks its hash; then a person must
+//    tap Install on the touch screen. The bootloader rolls back if the new app never confirms itself.
+#include <string.h>
+#include <stdio.h>
+#include <stdarg.h>
+#include <math.h>
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "freertos/semphr.h"
+#include "esp_log.h"
+#include "esp_timer.h"
+#include "esp_random.h"
+#include "esp_system.h"
+#include "esp_chip_info.h"
+#include "esp_heap_caps.h"
+#include "esp_app_desc.h"
+#include "esp_app_format.h"
+#include "esp_ota_ops.h"
+#include "esp_https_server.h"
+#include "nvs.h"
+#include "mbedtls/pk.h"
+#include "mbedtls/ecp.h"
+#include "mbedtls/x509_crt.h"
+#include "node.h"
+#include "net.h"
+#include "web.h"
+#include "web_assets.h"
+
+static const char *TAG = "WEB";
+
+static SemaphoreHandle_t s_lock;
+static httpd_handle_t s_srv;
+static char s_code[12];                 // "XXXXX-XXXXX"
+
+// ---------------- small helpers ----------------
+static void lock_init(void) {
+    static portMUX_TYPE m = portMUX_INITIALIZER_UNLOCKED;
+    portENTER_CRITICAL(&m);
+    if (!s_lock) s_lock = xSemaphoreCreateMutex();
+    portEXIT_CRITICAL(&m);
+}
+static bool ct_equal(const char *a, const char *b, size_t n) {   // constant time for equal-length secrets
+    uint8_t d = 0;
+    for (size_t i = 0; i < n; i++) d |= (uint8_t)(a[i] ^ b[i]);
+    return d == 0;
+}
+static int rng(void *, unsigned char *out, size_t len) { esp_fill_random(out, len); return 0; }
+
+// ---------------- access code ----------------
+static const char ALPHA[] = "23456789ABCDEFGHJKMNPQRSTUVWXYZ";   // 31 symbols, no 0/O/1/I/L
+static void make_code(char *out) {
+    int o = 0;
+    while (o < 11) {
+        if (o == 5) { out[o++] = '-'; continue; }
+        uint8_t b; esp_fill_random(&b, 1);
+        if (b >= 248) continue;                                  // 248 = 8*31: unbiased
+        out[o++] = ALPHA[b % 31];
+    }
+    out[11] = 0;
+}
+static void code_load_locked(void) {
+    if (s_code[0]) return;
+    nvs_handle_t h;
+    if (nvs_open("hxweb", NVS_READWRITE, &h) != ESP_OK) { make_code(s_code); return; }
+    size_t n = sizeof s_code;
+    if (nvs_get_str(h, "code", s_code, &n) != ESP_OK || strlen(s_code) != 11) {
+        make_code(s_code); nvs_set_str(h, "code", s_code); nvs_commit(h);
+    }
+    nvs_close(h);
+}
+extern "C" void web_get_code(char *out, size_t n) {
+    lock_init(); xSemaphoreTake(s_lock, portMAX_DELAY); code_load_locked(); strlcpy(out, s_code, n); xSemaphoreGive(s_lock);
+}
+
+// ---------------- sessions + sign-in limits ----------------
+#define SESS_MAX 4
+#define SESS_TTL_US (12LL * 3600 * 1000000)
+typedef struct { char tok[33]; int64_t exp; } sess_t;
+static sess_t s_sess[SESS_MAX];
+static int s_fails; static int64_t s_lock_until;
+
+extern "C" void web_new_code(void) {
+    lock_init(); xSemaphoreTake(s_lock, portMAX_DELAY);
+    make_code(s_code);
+    nvs_handle_t h;
+    if (nvs_open("hxweb", NVS_READWRITE, &h) == ESP_OK) { nvs_set_str(h, "code", s_code); nvs_commit(h); nvs_close(h); }
+    memset(s_sess, 0, sizeof s_sess);
+    s_fails = 0; s_lock_until = 0;
+    xSemaphoreGive(s_lock);
+}
+static bool session_ok(httpd_req_t *r) {
+    char v[40]; size_t n = sizeof v;
+    if (httpd_req_get_cookie_val(r, "hx", v, &n) != ESP_OK || strlen(v) != 32) return false;
+    int64_t now = esp_timer_get_time(); bool ok = false;
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    for (int i = 0; i < SESS_MAX; i++)
+        if (s_sess[i].tok[0] && s_sess[i].exp > now && ct_equal(s_sess[i].tok, v, 32)) ok = true;
+    xSemaphoreGive(s_lock);
+    return ok;
+}
+
+// ---------------- responses ----------------
+static void sec_headers(httpd_req_t *r) {
+    httpd_resp_set_hdr(r, "Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'");
+    httpd_resp_set_hdr(r, "X-Content-Type-Options", "nosniff");
+    httpd_resp_set_hdr(r, "Referrer-Policy", "no-referrer");
+    httpd_resp_set_hdr(r, "Cache-Control", "no-store");
+}
+static esp_err_t send_json(httpd_req_t *r, const char *status, const char *body) {
+    sec_headers(r);
+    if (status) httpd_resp_set_status(r, status);
+    httpd_resp_set_type(r, "application/json");
+    return httpd_resp_sendstr(r, body);
+}
+static bool post_ok(httpd_req_t *r) {           // custom header: blocks cross-site form posts
+    char v[4]; return httpd_req_get_hdr_value_str(r, "X-Hoptics", v, sizeof v) == ESP_OK && !strcmp(v, "1");
+}
+static esp_err_t deny(httpd_req_t *r) { return send_json(r, "401 Unauthorized", "{\"ok\":false}"); }
+
+// JSON builder with escaping (mesh names are untrusted)
+typedef struct { char *b; size_t n, o; } jb_t;
+static void jp(jb_t *j, const char *fmt, ...) {
+    if (j->o >= j->n) return;
+    va_list a; va_start(a, fmt); int k = vsnprintf(j->b + j->o, j->n - j->o, fmt, a); va_end(a);
+    if (k > 0) j->o += (size_t)k < j->n - j->o ? (size_t)k : j->n - j->o - 1;
+}
+static void js(jb_t *j, const char *s) {           // quoted, escaped string
+    jp(j, "\"");
+    for (; *s && j->o + 8 < j->n; s++) {
+        unsigned char c = (unsigned char)*s;
+        if (c == '"' || c == '\\') jp(j, "\\%c", c);
+        else if (c < 0x20 || c == 0x7F || c == '<' || c == '>' || c == '&') jp(j, "\\u%04x", c);
+        else { j->b[j->o++] = (char)c; j->b[j->o] = 0; }
+    }
+    jp(j, "\"");
+}
+
+// ---------------- OTA state ----------------
+static web_ota_t s_ota;
+static const esp_partition_t *s_ota_part;
+static int64_t s_ota_deadline;
+static void ota_set(int st, const char *note) {
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    s_ota.state = st; if (note) strlcpy(s_ota.note, note, sizeof s_ota.note);
+    xSemaphoreGive(s_lock);
+}
+extern "C" void web_get_ota(web_ota_t *out) {
+    lock_init(); xSemaphoreTake(s_lock, portMAX_DELAY);
+    if (s_ota.state == OTA_CONFIRM && esp_timer_get_time() > s_ota_deadline) { s_ota.state = OTA_FAILED; strlcpy(s_ota.note, "Not confirmed on the device within 5 minutes", sizeof s_ota.note); }
+    *out = s_ota;
+    xSemaphoreGive(s_lock);
+}
+static void restart_task(void *) { vTaskDelay(pdMS_TO_TICKS(1500)); esp_restart(); }
+extern "C" void web_ota_confirm(bool install) {
+    lock_init(); xSemaphoreTake(s_lock, portMAX_DELAY);
+    bool ready = s_ota.state == OTA_CONFIRM && esp_timer_get_time() <= s_ota_deadline && s_ota_part;
+    xSemaphoreGive(s_lock);
+    if (!ready) return;
+    if (!install) { ota_set(OTA_IDLE, ""); return; }
+    esp_err_t e = esp_ota_set_boot_partition(s_ota_part);
+    if (e != ESP_OK) { ota_set(OTA_FAILED, "Could not select the new version"); return; }
+    ota_set(OTA_INSTALLING, "");
+    ESP_LOGW(TAG, "installing %s, restarting", s_ota.version);
+    hx_cmd_save_now();                                           // flush contacts/channels first
+    xTaskCreate(restart_task, "rst", 2048, NULL, 5, NULL);
+}
+
+// ---------------- handlers ----------------
+static esp_err_t h_index(httpd_req_t *r) { sec_headers(r); httpd_resp_set_type(r, "text/html; charset=utf-8"); return httpd_resp_send(r, WEB_INDEX, sizeof WEB_INDEX - 1); }
+static esp_err_t h_css(httpd_req_t *r) { sec_headers(r); httpd_resp_set_type(r, "text/css"); return httpd_resp_send(r, WEB_CSS, sizeof WEB_CSS - 1); }
+static esp_err_t h_js(httpd_req_t *r) { sec_headers(r); httpd_resp_set_type(r, "text/javascript"); return httpd_resp_send(r, WEB_JS, sizeof WEB_JS - 1); }
+
+static esp_err_t h_login(httpd_req_t *r) {
+    if (!post_ok(r)) return deny(r);
+    int64_t now = esp_timer_get_time();
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    int64_t wait = s_lock_until > now ? (s_lock_until - now) / 1000000 + 1 : 0;
+    xSemaphoreGive(s_lock);
+    char body[96];
+    if (wait) { snprintf(body, sizeof body, "{\"ok\":false,\"wait\":%lld}", (long long)wait); return send_json(r, "429 Too Many Requests", body); }
+    if (r->content_len == 0 || r->content_len > 32) return deny(r);
+    char in[33] = {0}; int got = 0;
+    while (got < (int)r->content_len) { int k = httpd_req_recv(r, in + got, r->content_len - got); if (k <= 0) return ESP_FAIL; got += k; }
+    // normalise: keep the code's alphabet, upper-case, put the dash back
+    char norm[12] = {0}; int o = 0;
+    for (int i = 0; in[i]; i++) {
+        char c = in[i]; if (c >= 'a' && c <= 'z') c -= 32;
+        if (c == '-' || c == ' ') continue;
+        if (!strchr(ALPHA, c) || o >= 10) { o = -1; break; }      // anything else, or too long: reject
+        norm[o < 5 ? o : o + 1] = c; o++;
+    }
+    norm[5] = '-';
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    code_load_locked();
+    bool ok = o == 10 && ct_equal(norm, s_code, 11);
+    char tok[33] = {0};
+    if (ok) {
+        s_fails = 0; s_lock_until = 0;
+        uint8_t rb[16]; esp_fill_random(rb, sizeof rb);
+        for (int i = 0; i < 16; i++) snprintf(tok + 2 * i, 3, "%02x", rb[i]);
+        int slot = 0;                                            // reuse an expired slot, else the oldest
+        for (int i = 0; i < SESS_MAX; i++) { if (s_sess[i].exp < s_sess[slot].exp) slot = i; }
+        memcpy(s_sess[slot].tok, tok, 33); s_sess[slot].exp = now + SESS_TTL_US;
+    } else {
+        s_fails++;
+        if (s_fails >= 5) { int64_t d = 30LL << (s_fails - 5 < 5 ? s_fails - 5 : 5); s_lock_until = now + d * 1000000; }  // 30 s .. 16 min
+    }
+    xSemaphoreGive(s_lock);
+    memset(in, 0, sizeof in); memset(norm, 0, sizeof norm);
+    if (!ok) { ESP_LOGW(TAG, "wrong access code"); vTaskDelay(pdMS_TO_TICKS(400)); return deny(r); }
+    char cookie[96];
+    snprintf(cookie, sizeof cookie, "hx=%s; Path=/; Max-Age=43200; Secure; HttpOnly; SameSite=Strict", tok);
+    httpd_resp_set_hdr(r, "Set-Cookie", cookie);
+    esp_err_t e = send_json(r, NULL, "{\"ok\":true}");
+    memset(tok, 0, sizeof tok); memset(cookie, 0, sizeof cookie);
+    return e;
+}
+static esp_err_t h_logout(httpd_req_t *r) {
+    if (!post_ok(r)) return deny(r);
+    char v[40]; size_t n = sizeof v;
+    if (httpd_req_get_cookie_val(r, "hx", v, &n) == ESP_OK && strlen(v) == 32) {
+        xSemaphoreTake(s_lock, portMAX_DELAY);
+        for (int i = 0; i < SESS_MAX; i++) if (s_sess[i].tok[0] && ct_equal(s_sess[i].tok, v, 32)) memset(&s_sess[i], 0, sizeof s_sess[i]);
+        xSemaphoreGive(s_lock);
+    }
+    httpd_resp_set_hdr(r, "Set-Cookie", "hx=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Strict");
+    return send_json(r, NULL, "{\"ok\":true}");
+}
+
+static const char *ptype(uint8_t t) {
+    static const char *n[16] = {"REQ", "RESP", "TXT", "ACK", "ADVERT", "GRP TXT", "GRP DATA", "ANON", "PATH", "TRACE", "MULTI", "CTRL", "?", "?", "?", "RAW"};
+    return n[t & 15];
+}
+static const char *ctype(uint8_t t) { static const char *n[] = {"?", "Chat", "Repeater", "Room", "Sensor"}; return t <= 4 ? n[t] : "?"; }
+
+static inline double F(double x) { return isfinite(x) ? x : 0; }   // JSON has no NaN/Inf
+static esp_err_t h_status(httpd_req_t *r) {
+    if (!session_ok(r)) return deny(r);
+    const size_t CAP = 16384;
+    char *b = (char *)heap_caps_malloc(CAP, MALLOC_CAP_SPIRAM);
+    hx_pkt_t *pk = (hx_pkt_t *)heap_caps_malloc(sizeof(hx_pkt_t) * 20, MALLOC_CAP_SPIRAM);
+    hx_contact_t *ct = (hx_contact_t *)heap_caps_malloc(sizeof(hx_contact_t) * 40, MALLOC_CAP_SPIRAM);
+    if (!b || !pk || !ct) { free(b); free(pk); free(ct); return send_json(r, "503 Service Unavailable", "{}"); }
+    jb_t j = {b, CAP, 0}; b[0] = 0;
+    hx_status_t st; hx_get_status(&st);
+    net_status_t ns; net_get_status(&ns);
+    web_ota_t ota; web_get_ota(&ota);
+    const esp_partition_t *run = esp_ota_get_running_partition(), *nxt = esp_ota_get_next_update_partition(NULL);
+    float air = st.uptime_s ? 100.0f * st.airtime_ms / (st.uptime_s * 1000.0f) : 0;
+    jp(&j, "{\"ver\":"); js(&j, esp_app_get_description()->version);
+    jp(&j, ",\"name\":"); js(&j, st.named ? st.name : "");
+    jp(&j, ",\"id\":\"%s\",\"up\":%lu", st.pub_hex, (unsigned long)st.uptime_s);
+    jp(&j, ",\"radio\":{\"ok\":%s,\"freq\":%.3f,\"bw\":%.1f,\"sf\":%u,\"cr\":%u,\"pwr\":%d,\"rx\":%lu,\"tx\":%lu,\"err\":%lu,\"noise\":%d,\"air\":%.3f}",
+       st.radio_ok ? "true" : "false", F(st.freq), F(st.bw), st.sf, st.cr, st.tx_power, (unsigned long)st.rx, (unsigned long)st.tx, (unsigned long)st.rx_err, st.noise_floor, F(air));
+    jp(&j, ",\"gps\":{\"fix\":%s,\"sats\":%u,\"hdop\":%.1f,\"lat\":%.6f,\"lon\":%.6f}", st.gps_fix ? "true" : "false", st.sats, F(st.hdop), st.gps_fix ? F(st.lat) : 0.0, st.gps_fix ? F(st.lon) : 0.0);
+    jp(&j, ",\"wifi\":{\"ssid\":"); js(&j, ns.ssid); jp(&j, ",\"ip\":"); js(&j, ns.ip); jp(&j, "}");
+    jp(&j, ",\"heap\":{\"int\":%u,\"ps\":%u}", (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL), (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
+    jp(&j, ",\"app\":{\"run\":"); js(&j, run ? run->label : "?"); jp(&j, ",\"next\":"); js(&j, nxt ? nxt->label : "?"); jp(&j, "}");
+    jp(&j, ",\"ota\":{\"state\":%d,\"pct\":%d,\"ver\":", ota.state, ota.pct); js(&j, ota.version); jp(&j, ",\"note\":"); js(&j, ota.note); jp(&j, "}");
+    uint64_t now_ms = esp_timer_get_time() / 1000;
+    int pn = hx_get_packets(pk, 20);
+    jp(&j, ",\"packets\":[");
+    for (int i = 0; i < pn; i++) {
+        const hx_pkt_t *p = &pk[i];
+        jp(&j, "%s{\"age\":%lu,\"tx\":%s,\"type\":\"%s\",\"hops\":%u,\"via\":", i ? "," : "", (unsigned long)((now_ms - p->t_ms) / 1000), p->tx ? "true" : "false", ptype(p->ptype), p->hops);
+        js(&j, p->via); jp(&j, ",\"rssi\":%.1f,\"snr\":%.2f,\"len\":%u}", F(p->rssi), F(p->snr), p->len);
+    }
+    int cn = hx_get_contacts(ct, 40);
+    jp(&j, "],\"contacts\":[");
+    for (int i = 0; i < cn; i++) {
+        long age = (st.clock_set && ct[i].last_heard && ct[i].last_heard <= st.clock) ? (long)(st.clock - ct[i].last_heard) : -1;
+        jp(&j, "%s{\"name\":", i ? "," : ""); js(&j, ct[i].name);
+        jp(&j, ",\"type\":\"%s\",\"hops\":%u,\"heard\":%ld}", ctype(ct[i].type), ct[i].path_len, age);
+    }
+    jp(&j, "]}");
+    esp_err_t e = send_json(r, NULL, b);
+    free(b); free(pk); free(ct);
+    return e;
+}
+
+static esp_err_t h_ota_cancel(httpd_req_t *r) {
+    if (!session_ok(r) || !post_ok(r)) return deny(r);
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    if (s_ota.state == OTA_CONFIRM || s_ota.state == OTA_FAILED) { s_ota.state = OTA_IDLE; s_ota.note[0] = 0; }
+    xSemaphoreGive(s_lock);
+    return send_json(r, NULL, "{\"ok\":true}");
+}
+
+// Is this the start of a Hoptics P4 app image for this chip? (ESP-IDF re-checks everything incl. the hash at the end.)
+#define HDR_NEED (sizeof(esp_image_header_t) + sizeof(esp_image_segment_header_t) + sizeof(esp_app_desc_t))
+static const char *check_header(const uint8_t *buf, char *ver, size_t vn) {
+    const esp_image_header_t *ih = (const esp_image_header_t *)buf;
+    if (ih->magic != ESP_IMAGE_HEADER_MAGIC) return "Not an ESP32 app image (use hoptics_p4.bin, not the merged file)";
+    if (ih->chip_id != ESP_CHIP_ID_ESP32P4) return "Image is for a different chip";
+    esp_chip_info_t ci; esp_chip_info(&ci);
+    if (ci.revision < ih->min_chip_rev_full || ci.revision > ih->max_chip_rev_full) return "Image is for a different chip revision (V1.x vs V2.0 board)";
+    const esp_app_desc_t *d = (const esp_app_desc_t *)(buf + sizeof(esp_image_header_t) + sizeof(esp_image_segment_header_t));
+    if (d->magic_word != ESP_APP_DESC_MAGIC_WORD) return "Image has no app description";
+    if (strncmp(d->project_name, "hoptics_p4", sizeof d->project_name) != 0) return "Not a Hoptics P4 firmware image";
+    size_t k = 0;
+    for (size_t i = 0; i < sizeof d->version && d->version[i] && k + 1 < vn; i++) { char c = d->version[i]; if (c >= 0x20 && c < 0x7F) ver[k++] = c; }
+    ver[k] = 0;
+    return NULL;
+}
+
+static esp_err_t h_ota(httpd_req_t *r) {
+    if (!session_ok(r) || !post_ok(r)) return deny(r);
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    bool busy = s_ota.state == OTA_RECEIVING || s_ota.state == OTA_CONFIRM || s_ota.state == OTA_INSTALLING;
+    if (!busy) { memset(&s_ota, 0, sizeof s_ota); s_ota.state = OTA_RECEIVING; }
+    xSemaphoreGive(s_lock);
+    if (busy) return send_json(r, "409 Conflict", "{\"ok\":false,\"msg\":\"An update is already in progress\"}");
+
+    const esp_partition_t *part = esp_ota_get_next_update_partition(NULL);
+    size_t total = r->content_len;
+    const char *fail = NULL;
+    if (!part) fail = "No update slot";
+    else if (total < HDR_NEED || total > part->size) fail = "File size is wrong for a Hoptics P4 app";
+    const size_t CAP = 16384;
+    uint8_t *buf = fail ? NULL : (uint8_t *)heap_caps_malloc(CAP, MALLOC_CAP_SPIRAM);
+    if (!fail && !buf) fail = "Out of memory";
+
+    esp_ota_handle_t h = 0; bool begun = false;
+    size_t done = 0, have = 0; int64_t stall = 0;
+    char ver[32] = "";
+    while (!fail && done < total) {
+        size_t want = CAP - have; if (want > total - done) want = total - done;
+        int k = httpd_req_recv(r, (char *)buf + have, want);
+        if (k < 0) {                           // TLS "try again"/timeout: Wi-Fi pauses are normal, allow up to 30 s
+            int64_t now = esp_timer_get_time();
+            if (!stall) stall = now;
+            if (now - stall < 30000000) { vTaskDelay(pdMS_TO_TICKS(20)); continue; }
+            ESP_LOGW(TAG, "upload stalled at %u of %u bytes (last code %d)", (unsigned)done, (unsigned)total, k);
+            fail = "Upload stalled for 30 s"; break;
+        }
+        if (k == 0) { ESP_LOGW(TAG, "browser closed the upload at %u of %u bytes", (unsigned)done, (unsigned)total); fail = "Upload interrupted"; break; }
+        stall = 0; have += k; done += k;
+        if (!begun) {
+            if (have < HDR_NEED && done < total) continue;
+            if ((fail = check_header(buf, ver, sizeof ver))) break;
+            if (esp_ota_begin(part, OTA_WITH_SEQUENTIAL_WRITES, &h) != ESP_OK) { fail = "Could not start the update"; break; }
+            begun = true;
+            xSemaphoreTake(s_lock, portMAX_DELAY); strlcpy(s_ota.version, ver, sizeof s_ota.version); xSemaphoreGive(s_lock);
+        }
+        if (have == CAP || done == total) {
+            if (esp_ota_write(h, buf, have) != ESP_OK) { fail = "Flash write failed"; break; }
+            have = 0;
+            xSemaphoreTake(s_lock, portMAX_DELAY); s_ota.pct = (int)(100.0 * done / total); xSemaphoreGive(s_lock);
+        }
+    }
+    if (!fail && begun) {
+        esp_err_t e = esp_ota_end(h); begun = false;
+        if (e == ESP_ERR_OTA_VALIDATE_FAILED) fail = "Image check failed (corrupt or wrong file)";
+        else if (e != ESP_OK) fail = "Could not finish the update";
+    }
+    if (begun) esp_ota_abort(h);
+    free(buf);
+    char out[160];
+    if (fail) {
+        ota_set(OTA_FAILED, fail);
+        ESP_LOGW(TAG, "update rejected: %s", fail);
+        jb_t j = {out, sizeof out, 0}; out[0] = 0;
+        jp(&j, "{\"ok\":false,\"msg\":"); js(&j, fail); jp(&j, "}");
+        if (done < total) httpd_resp_set_hdr(r, "Connection", "close");
+        return send_json(r, "400 Bad Request", out);
+    }
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    s_ota_part = part; s_ota.pct = 100; s_ota.state = OTA_CONFIRM; s_ota_deadline = esp_timer_get_time() + 5LL * 60 * 1000000;
+    xSemaphoreGive(s_lock);
+    ESP_LOGI(TAG, "update %s received, waiting for on-screen confirmation", ver);
+    return send_json(r, NULL, "{\"ok\":true,\"msg\":\"Uploaded and checked. Tap Install on the device screen to finish.\"}");
+}
+
+// ---------------- TLS identity ----------------
+static bool make_cert(char *crt, size_t crt_n, char *key, size_t key_n) {
+    mbedtls_pk_context pk; mbedtls_pk_init(&pk);
+    mbedtls_x509write_cert c; mbedtls_x509write_crt_init(&c);
+    bool ok = false;
+    hx_status_t st; hx_get_status(&st);
+    char subj[64]; snprintf(subj, sizeof subj, "CN=hoptics-%.8s,O=Hoptics", st.pub_hex);
+    uint8_t serial[16]; esp_fill_random(serial, sizeof serial); serial[0] = (serial[0] & 0x7F) | 0x01;   // positive, non-zero
+    if (mbedtls_pk_setup(&pk, mbedtls_pk_info_from_type(MBEDTLS_PK_ECKEY)) == 0 &&
+        mbedtls_ecp_gen_key(MBEDTLS_ECP_DP_SECP256R1, mbedtls_pk_ec(pk), rng, NULL) == 0) {
+        mbedtls_x509write_crt_set_version(&c, MBEDTLS_X509_CRT_VERSION_3);
+        mbedtls_x509write_crt_set_md_alg(&c, MBEDTLS_MD_SHA256);
+        mbedtls_x509write_crt_set_subject_key(&c, &pk);
+        mbedtls_x509write_crt_set_issuer_key(&c, &pk);
+        if (mbedtls_x509write_crt_set_subject_name(&c, subj) == 0 && mbedtls_x509write_crt_set_issuer_name(&c, subj) == 0 &&
+            mbedtls_x509write_crt_set_serial_raw(&c, serial, sizeof serial) == 0 &&
+            mbedtls_x509write_crt_set_validity(&c, "20250101000000", "20491231235959") == 0 &&
+            mbedtls_x509write_crt_set_basic_constraints(&c, 0, -1) == 0 &&
+            mbedtls_x509write_crt_pem(&c, (unsigned char *)crt, crt_n, rng, NULL) == 0 &&
+            mbedtls_pk_write_key_pem(&pk, (unsigned char *)key, key_n) == 0) ok = true;
+    }
+    mbedtls_x509write_crt_free(&c); mbedtls_pk_free(&pk);
+    return ok;
+}
+static bool tls_identity(char **crt, char **key) {
+    const size_t CN = 1536, KN = 512;
+    *crt = (char *)calloc(1, CN); *key = (char *)calloc(1, KN);
+    if (!*crt || !*key) return false;
+    nvs_handle_t h;
+    if (nvs_open("hxweb", NVS_READWRITE, &h) != ESP_OK) return false;
+    size_t a = CN, b = KN;
+    bool have = nvs_get_blob(h, "crt", *crt, &a) == ESP_OK && nvs_get_blob(h, "key", *key, &b) == ESP_OK && a > 64 && b > 64;
+    if (!have) {
+        ESP_LOGI(TAG, "making TLS key and certificate");
+        if (make_cert(*crt, CN, *key, KN)) {
+            nvs_set_blob(h, "crt", *crt, strlen(*crt) + 1); nvs_set_blob(h, "key", *key, strlen(*key) + 1); nvs_commit(h);
+            have = true;
+        }
+    }
+    nvs_close(h);
+    return have;
+}
+
+// ---------------- server ----------------
+extern "C" bool web_running(void) { return s_srv != NULL; }
+extern "C" void web_start(void) {
+    lock_init();
+    if (s_srv) return;
+    { char c[12]; web_get_code(c, sizeof c); memset(c, 0, sizeof c); }
+    char *crt = NULL, *key = NULL;
+    if (!tls_identity(&crt, &key)) { ESP_LOGE(TAG, "no TLS identity"); free(crt); free(key); return; }
+    httpd_ssl_config_t cf = HTTPD_SSL_CONFIG_DEFAULT();
+    cf.servercert = (const uint8_t *)crt; cf.servercert_len = strlen(crt) + 1;
+    cf.prvtkey_pem = (const uint8_t *)key; cf.prvtkey_len = strlen(key) + 1;
+    cf.httpd.max_uri_handlers = 10;
+    cf.httpd.max_open_sockets = 4;
+    cf.httpd.lru_purge_enable = false;   // never drop an upload in progress to make room for a new connection
+    cf.httpd.stack_size = 12288;
+    cf.httpd.recv_wait_timeout = 10;
+    cf.httpd.send_wait_timeout = 10;
+    cf.httpd.core_id = 0;
+    esp_err_t e = httpd_ssl_start(&s_srv, &cf);
+    // esp_https_server keeps its own copies of the cert and key
+    memset(key, 0, strlen(key)); free(key); free(crt);
+    if (e != ESP_OK) { ESP_LOGE(TAG, "HTTPS start: %s", esp_err_to_name(e)); s_srv = NULL; return; }
+    static const httpd_uri_t U[] = {
+        {"/", HTTP_GET, h_index, NULL}, {"/app.css", HTTP_GET, h_css, NULL}, {"/app.js", HTTP_GET, h_js, NULL},
+        {"/api/login", HTTP_POST, h_login, NULL}, {"/api/logout", HTTP_POST, h_logout, NULL},
+        {"/api/status", HTTP_GET, h_status, NULL}, {"/api/ota", HTTP_POST, h_ota, NULL}, {"/api/ota/cancel", HTTP_POST, h_ota_cancel, NULL},
+    };
+    for (size_t i = 0; i < sizeof U / sizeof U[0]; i++) httpd_register_uri_handler(s_srv, &U[i]);
+    ESP_LOGI(TAG, "dashboard on https port 443");
+}

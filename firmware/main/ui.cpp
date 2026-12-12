@@ -10,6 +10,9 @@
 #include "hw.h"
 #include "ui.h"
 #include "esp_attr.h"
+#include "esp_app_desc.h"
+#include "net.h"
+#include "web.h"
 
 // ---- look ----
 #define C_BG    lv_color_hex(0x0B0F14)
@@ -325,6 +328,7 @@ static void build_radio(lv_obj_t *pg) {
     lv_obj_set_width(r_table, CONTENT_W - 48); lv_label_set_long_mode(r_table, LV_LABEL_LONG_CLIP);
 }
 
+static void build_wifi_card(lv_obj_t *pg);
 // ================= SETTINGS =================
 static lv_obj_t *s_name_ta, *s_tag_ta, *s_about;
 static bool s_sound = true;
@@ -361,10 +365,158 @@ static void build_settings(lv_obj_t *pg) {
     lv_obj_t *sw = lv_switch_create(c3); lv_obj_set_pos(sw, 140, 78); lv_obj_add_state(sw, LV_STATE_CHECKED);
     lv_obj_add_event_cb(sw, sound_cb, LV_EVENT_VALUE_CHANGED, NULL);
 
+    build_wifi_card(pg);
+
     lv_obj_t *c4 = box(pg, 464, 174, 440, 362, C_CARD);
     text(c4, &lv_font_montserrat_14, C_DIM, 0, 0, "ABOUT");
     s_about = text(c4, &lv_font_montserrat_16, C_TEXT, 0, 26, "");
     lv_obj_set_width(s_about, 412); lv_label_set_long_mode(s_about, LV_LABEL_LONG_WRAP);
+}
+
+
+// ================= Wi-Fi + web =================
+static lv_obj_t *w_status, *w_code, *w_switch, *s_wifi, *w_list, *w_sel, *w_pass, *w_scanlbl, *s_ota, *o_text, *o_btns;
+static net_ap_t w_aps[NET_SCAN_MAX];
+static int w_ap_n;
+static bool w_scan_wait;
+static char w_ssid[33];
+
+static void wifi_switch_cb(lv_event_t *e) { net_set_enabled(lv_obj_has_state((lv_obj_t *)lv_event_get_target(e), LV_STATE_CHECKED)); }
+static void new_code_cb(lv_event_t *) { web_new_code(); toast("New access code. All browsers are signed out."); }
+static void wifi_scan_start(void) {
+    net_scan(); w_scan_wait = true;
+    lv_label_set_text(w_scanlbl, "Scanning...");
+    lv_obj_clean(w_list);
+}
+static void wifi_open_cb(lv_event_t *) {
+    w_ssid[0] = 0; lv_label_set_text(w_sel, "Tap a network on the left");
+    lv_textarea_set_text(w_pass, "");
+    lv_obj_clear_flag(s_wifi, LV_OBJ_FLAG_HIDDEN); lv_obj_move_foreground(s_wifi);
+    lv_obj_add_state(w_switch, LV_STATE_CHECKED);
+    wifi_scan_start();
+}
+static void wifi_close_cb(lv_event_t *) { kb_hide(); lv_textarea_set_text(w_pass, ""); lv_obj_add_flag(s_wifi, LV_OBJ_FLAG_HIDDEN); }
+static void wifi_rescan_cb(lv_event_t *) { wifi_scan_start(); }
+static void wifi_pick_cb(lv_event_t *e) {
+    int i = (int)(intptr_t)lv_event_get_user_data(e);
+    if (i < 0 || i >= w_ap_n) return;
+    if (!w_aps[i].secure_ok) { toast("Only WPA2 or WPA3 networks are supported"); return; }
+    strlcpy(w_ssid, w_aps[i].ssid, sizeof w_ssid);
+    char b[64]; snprintf(b, sizeof b, "Network: %s", w_ssid); lv_label_set_text(w_sel, b);
+    lv_obj_send_event(w_pass, LV_EVENT_CLICKED, NULL);
+}
+static void wifi_join_cb(lv_event_t *) {
+    const char *p = lv_textarea_get_text(w_pass);
+    if (!w_ssid[0]) { toast("Pick a network first"); return; }
+    size_t n = p ? strlen(p) : 0;
+    if (n < 8 || n > 63) { toast("Wi-Fi passwords are 8 to 63 characters"); return; }
+    net_connect(w_ssid, p);
+    lv_textarea_set_text(w_pass, "");
+    kb_hide(); lv_obj_add_flag(s_wifi, LV_OBJ_FLAG_HIDDEN);
+    toast("Joining Wi-Fi...");
+}
+static void wifi_forget_cb(lv_event_t *) { net_forget(); toast("Wi-Fi network forgotten"); }
+static void build_wifi_card(lv_obj_t *pg) {
+    lv_obj_t *c = box(pg, 12, 336, 440, 200, C_CARD);
+    text(c, &lv_font_montserrat_14, C_DIM, 0, 0, "WI-FI AND WEB DASHBOARD");
+    w_switch = lv_switch_create(c); lv_obj_set_pos(w_switch, 352, -4);
+    lv_obj_add_event_cb(w_switch, wifi_switch_cb, LV_EVENT_VALUE_CHANGED, NULL);
+    w_status = text(c, &lv_font_montserrat_16, C_TEXT, 0, 26, "");
+    lv_obj_set_width(w_status, 412); lv_label_set_long_mode(w_status, LV_LABEL_LONG_WRAP);
+    w_code = text(c, &lv_font_montserrat_18, C_ACC, 0, 76, "");
+    button(c, 0, 122, 150, 44, "Choose network", wifi_open_cb, NULL, false);
+    button(c, 160, 122, 110, 44, "Forget", wifi_forget_cb, NULL, false);
+    button(c, 280, 122, 132, 44, "New code", new_code_cb, NULL, false);
+}
+static void build_wifi_picker(lv_obj_t *scr) {
+    s_wifi = lv_obj_create(scr);
+    lv_obj_set_size(s_wifi, 1024, 600); lv_obj_set_pos(s_wifi, 0, 0);
+    lv_obj_set_style_bg_color(s_wifi, C_BG, 0); lv_obj_set_style_border_width(s_wifi, 0, 0); lv_obj_set_style_radius(s_wifi, 0, 0);
+    lv_obj_clear_flag(s_wifi, LV_OBJ_FLAG_SCROLLABLE);
+    text(s_wifi, &lv_font_montserrat_24, C_ACC, 20, 14, "Choose a Wi-Fi network");
+    w_scanlbl = text(s_wifi, &lv_font_montserrat_16, C_DIM, 20, 50, "");
+    w_list = lv_list_create(s_wifi);
+    lv_obj_set_pos(w_list, 20, 80); lv_obj_set_size(w_list, 480, 500);
+    lv_obj_set_style_bg_color(w_list, C_CARD, 0); lv_obj_set_style_border_color(w_list, C_LINE, 0);
+    w_sel = text(s_wifi, &lv_font_montserrat_18, C_TEXT, 520, 84, "");
+    lv_obj_set_width(w_sel, 480); lv_label_set_long_mode(w_sel, LV_LABEL_LONG_DOT);
+    w_pass = field(s_wifi, 520, 120, 330, "Wi-Fi password", 63);
+    lv_textarea_set_password_mode(w_pass, true);
+    lv_obj_add_event_cb(w_pass, wifi_join_cb, LV_EVENT_READY, NULL);
+    button(s_wifi, 862, 120, 140, 48, "Join", wifi_join_cb, NULL, true);
+    button(s_wifi, 520, 190, 140, 48, "Rescan", wifi_rescan_cb, NULL, false);
+    button(s_wifi, 862, 14, 140, 48, "Close", wifi_close_cb, NULL, false);
+    text(s_wifi, &lv_font_montserrat_14, C_DIM, 680, 196, "2.4 GHz, WPA2/WPA3 only");
+    lv_obj_add_flag(s_wifi, LV_OBJ_FLAG_HIDDEN);
+}
+static void wifi_fill_list(void) {
+    lv_obj_clean(w_list);
+    if (!w_ap_n) { lv_label_set_text(w_scanlbl, "No networks found. Tap Rescan."); return; }
+    lv_label_set_text(w_scanlbl, "Tap your network, then type its password");
+    for (int i = 0; i < w_ap_n; i++) {
+        char t[96];
+        if (!w_aps[i].secure_ok) snprintf(t, sizeof t, "%.32s  (not supported)", w_aps[i].ssid);
+        else if (w_aps[i].rssi) snprintf(t, sizeof t, "%.32s  (%d dBm)", w_aps[i].ssid, w_aps[i].rssi);
+        else snprintf(t, sizeof t, "%.32s", w_aps[i].ssid);
+        lv_obj_t *b = lv_list_add_button(w_list, w_aps[i].secure_ok ? LV_SYMBOL_WIFI : LV_SYMBOL_CLOSE, t);
+        lv_obj_set_style_text_font(b, &lv_font_montserrat_18, 0);
+        lv_obj_set_style_bg_color(b, C_CARD, 0); lv_obj_set_style_text_color(b, w_aps[i].secure_ok ? C_TEXT : C_DIM, 0);
+        lv_obj_add_event_cb(b, wifi_pick_cb, LV_EVENT_CLICKED, (void *)(intptr_t)i);
+    }
+}
+// update prompt: only a touch on this screen can install an uploaded update
+static void ota_btn_cb(lv_event_t *e) { web_ota_confirm(lv_event_get_user_data(e) != NULL); }
+static void build_ota_prompt(lv_obj_t *scr) {
+    s_ota = lv_obj_create(scr);
+    lv_obj_set_size(s_ota, 1024, 600); lv_obj_set_pos(s_ota, 0, 0);
+    lv_obj_set_style_bg_color(s_ota, lv_color_hex(0x000000), 0); lv_obj_set_style_bg_opa(s_ota, LV_OPA_80, 0);
+    lv_obj_set_style_border_width(s_ota, 0, 0); lv_obj_set_style_radius(s_ota, 0, 0); lv_obj_clear_flag(s_ota, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_t *c = box(s_ota, 212, 150, 600, 300, C_CARD);
+    lv_obj_set_style_border_color(c, C_WARN, 0); lv_obj_set_style_border_width(c, 2, 0);
+    text(c, &lv_font_montserrat_24, C_WARN, 0, 0, "Install firmware update?");
+    o_text = text(c, &lv_font_montserrat_18, C_TEXT, 0, 44, "");
+    lv_obj_set_width(o_text, 570); lv_label_set_long_mode(o_text, LV_LABEL_LONG_WRAP);
+    o_btns = lv_obj_create(c); lv_obj_set_pos(o_btns, 0, 196); lv_obj_set_size(o_btns, 572, 60);
+    lv_obj_set_style_bg_opa(o_btns, LV_OPA_TRANSP, 0); lv_obj_set_style_border_width(o_btns, 0, 0); lv_obj_set_style_pad_all(o_btns, 0, 0);
+    button(o_btns, 0, 0, 270, 56, "Cancel", ota_btn_cb, NULL, false);
+    button(o_btns, 300, 0, 270, 56, LV_SYMBOL_DOWNLOAD " Install", ota_btn_cb, (void *)1, true);
+    lv_obj_add_flag(s_ota, LV_OBJ_FLAG_HIDDEN);
+}
+static void wifi_refresh(uint64_t now_ms) {
+    static uint64_t last = 0;
+    if (w_scan_wait) {
+        int n = net_scan_results(w_aps, NET_SCAN_MAX);
+        if (n >= 0) { w_scan_wait = false; w_ap_n = n; wifi_fill_list(); }
+    }
+    web_ota_t o; web_get_ota(&o);
+    bool show = o.state == OTA_CONFIRM || o.state == OTA_INSTALLING;
+    if (show) {
+        char b[256];
+        if (o.state == OTA_CONFIRM) {
+            snprintf(b, sizeof b, "Version %s was uploaded from the web dashboard and passed its checks.\n\nOnly install it if you started this update.", o.version);
+            lv_obj_clear_flag(o_btns, LV_OBJ_FLAG_HIDDEN);
+        } else {
+            snprintf(b, sizeof b, "Installing %s.\nRestarting now...", o.version);
+            lv_obj_add_flag(o_btns, LV_OBJ_FLAG_HIDDEN);
+        }
+        if (strcmp(lv_label_get_text(o_text), b)) lv_label_set_text(o_text, b);
+        if (lv_obj_has_flag(s_ota, LV_OBJ_FLAG_HIDDEN)) { kb_hide(); lv_obj_clear_flag(s_ota, LV_OBJ_FLAG_HIDDEN); lv_obj_move_foreground(s_ota); hw_beep(880, 120); }
+    } else if (!lv_obj_has_flag(s_ota, LV_OBJ_FLAG_HIDDEN)) lv_obj_add_flag(s_ota, LV_OBJ_FLAG_HIDDEN);
+
+    if (now_ms - last < 1000) return;
+    last = now_ms;
+    net_status_t ns; net_get_status(&ns);
+    if (ns.enabled != lv_obj_has_state(w_switch, LV_STATE_CHECKED)) { if (ns.enabled) lv_obj_add_state(w_switch, LV_STATE_CHECKED); else lv_obj_clear_state(w_switch, LV_STATE_CHECKED); }
+    char b[160], code[12];
+    if (!ns.enabled) snprintf(b, sizeof b, "Wi-Fi is off.");
+    else if (ns.connected) snprintf(b, sizeof b, "Connected to %s\nDashboard: https://%s", ns.ssid, ns.ip);
+    else if (!ns.have_creds) snprintf(b, sizeof b, "No network chosen yet.");
+    else snprintf(b, sizeof b, "%s\n%s", ns.ssid, ns.note[0] ? ns.note : "Joining...");
+    lv_label_set_text(w_status, b);
+    web_get_code(code, sizeof code);
+    snprintf(b, sizeof b, "Access code  %s", code);
+    lv_label_set_text(w_code, b);
+    memset(code, 0, sizeof code);
 }
 
 // ================= first boot =================
@@ -400,11 +552,13 @@ static void refresh(lv_timer_t *) {
     char buf[512], tbuf[32] = "--:--";
     if (st.clock_set) { time_t t = st.clock; struct tm tm; localtime_r(&t, &tm); strftime(tbuf, sizeof tbuf, "%a %H:%M", &tm); }
     lv_label_set_text(s_top_name, st.named ? st.name : "(unnamed)");
-    snprintf(buf, sizeof buf, "%s   " LV_SYMBOL_GPS " %s   " LV_SYMBOL_DOWNLOAD " %lu  " LV_SYMBOL_UPLOAD " %lu   %s",
-             st.radio_ok ? "SMF" : "RADIO FAIL", st.gps_fix ? "fix" : "no fix", (unsigned long)st.rx, (unsigned long)st.tx, tbuf);
+    net_status_t nst; net_get_status(&nst);
+    snprintf(buf, sizeof buf, "%s%s   " LV_SYMBOL_GPS " %s   " LV_SYMBOL_DOWNLOAD " %lu  " LV_SYMBOL_UPLOAD " %lu   %s",
+             nst.connected ? LV_SYMBOL_WIFI "  " : "", st.radio_ok ? "SMF" : "RADIO FAIL", st.gps_fix ? "fix" : "no fix", (unsigned long)st.rx, (unsigned long)st.tx, tbuf);
     lv_label_set_text(s_top_right, buf);
     if (!st.named && lv_obj_has_flag(s_setup, LV_OBJ_FLAG_HIDDEN) == false) {} // setup stays up until named
 
+    wifi_refresh(now_ms);
     uint32_t ch = hx_change_counter();
     bool changed = ch != s_seen_change; s_seen_change = ch;
 
@@ -472,10 +626,10 @@ static void refresh(lv_timer_t *) {
                  (unsigned long)st.rx, (unsigned long)st.tx, (unsigned long)st.rx_err, st.noise_floor, busy);
         lv_label_set_text(r_stats, buf);
         lv_chart_set_next_value(r_chart, r_ser, st.noise_floor ? st.noise_floor : LV_CHART_POINT_NONE);
-        snprintf(buf, sizeof buf, "Hoptics P4 Console 0.1.1-alpha\nBoard: CrowPanel Advanced 10.1 (ESP32-P4 rev v1.3)\n"
+        snprintf(buf, sizeof buf, "Hoptics P4 Console %s\nBoard: CrowPanel Advanced 10.1 (ESP32-P4 rev v1.3)\n"
                  "Node ID: %s\nRadio: SX1262, SMF preset, 22 dBm, TCXO 1.6 V\n"
                  "MeshCore 75b04ef running natively on ESP-IDF\nMode: companion (does not repeat)\n\nKeys stay on this device.",
-                 st.pub_hex);
+                 esp_app_get_description()->version, st.pub_hex);
         lv_label_set_text(s_about, buf);
     }
     // re-render chat/contacts when you switch to them
@@ -529,6 +683,8 @@ void ui_start(void) {
     lv_obj_add_event_cb(s_kb, kb_event, LV_EVENT_ALL, NULL);
     lv_obj_add_flag(s_kb, LV_OBJ_FLAG_HIDDEN);
 
+    build_wifi_picker(scr);
+    build_ota_prompt(scr);
     build_setup(scr);
     hx_status_t st; hx_get_status(&st);
     if (st.named) lv_obj_add_flag(s_setup, LV_OBJ_FLAG_HIDDEN);

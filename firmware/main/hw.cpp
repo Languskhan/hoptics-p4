@@ -98,13 +98,17 @@ esp_err_t hw_display_init(void) {
     io.scl_speed_hz = 400000;
     esp_lcd_touch_config_t tcfg = {};
     tcfg.x_max = HX_LCD_H; tcfg.y_max = HX_LCD_V; tcfg.rst_gpio_num = (gpio_num_t)HX_PIN_TP_RST; tcfg.int_gpio_num = (gpio_num_t)HX_PIN_TP_INT;
+    // The GT911 picks its I2C address from the INT pin level while it leaves reset. Without driving INT the
+    // address is random after some resets (touch dead). Passing driver_data makes the driver do that sequence.
+    static esp_lcd_touch_io_gt911_config_t gcfg = {};
+    gcfg.dev_addr = io.dev_addr; tcfg.driver_data = &gcfg;
     esp_lcd_panel_io_handle_t tio = NULL; esp_lcd_touch_handle_t tp = NULL;
     esp_err_t e = esp_lcd_new_panel_io_i2c(s_i2c, &io, &tio);
     if (e == ESP_OK) e = esp_lcd_touch_new_i2c_gt911(tio, &tcfg, &tp);
     if (e != ESP_OK) {
         if (tio) esp_lcd_panel_io_del(tio);
         tio = NULL;
-        io.dev_addr = ESP_LCD_TOUCH_IO_I2C_GT911_ADDRESS;
+        io.dev_addr = ESP_LCD_TOUCH_IO_I2C_GT911_ADDRESS; gcfg.dev_addr = io.dev_addr;
         e = esp_lcd_new_panel_io_i2c(s_i2c, &io, &tio);
         if (e == ESP_OK) e = esp_lcd_touch_new_i2c_gt911(tio, &tcfg, &tp);
     }

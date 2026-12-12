@@ -1,0 +1,33 @@
+// Hoptics P4 network: Wi-Fi station through the onboard ESP32-C6 (ESP-Hosted over SDIO).
+// All Wi-Fi calls run on one net task; the UI only posts requests and reads a copied status.
+#pragma once
+#include <stdint.h>
+#include <stdbool.h>
+
+#define NET_SCAN_MAX 24
+
+typedef struct {
+    bool enabled;        // user setting (saved)
+    bool connected;      // has an IP address
+    bool have_creds;
+    bool scanning;
+    char ssid[33];
+    char ip[16];
+    char note[48];       // last problem, plain words ("" if none)
+} net_status_t;
+
+typedef struct { char ssid[33]; int8_t rssi; uint8_t auth; bool secure_ok; } net_ap_t;
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+void net_start(void);                            // load settings; connects if Wi-Fi is enabled
+void net_set_enabled(bool on);
+void net_scan(void);                             // async; results via net_scan_results
+int  net_scan_results(net_ap_t *out, int max);   // -1 while a scan is running
+void net_connect(const char *ssid, const char *pass);   // saves and connects
+void net_forget(void);
+void net_get_status(net_status_t *out);
+#ifdef __cplusplus
+}
+#endif
