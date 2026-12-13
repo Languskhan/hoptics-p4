@@ -75,11 +75,11 @@ async function tick(){
  $('node').textContent=`${s.name||'(unnamed)'}\nID ${s.id}\nVersion ${s.ver}\nUp ${Math.floor(s.up/3600)}h ${Math.floor(s.up/60)%60}m`;
  const R=s.radio;$('radio').textContent=`${R.ok?'SMF':'RADIO NOT FOUND'} ${R.freq} MHz / ${R.bw} kHz / SF${R.sf} / CR${R.cr}, ${R.pwr} dBm\nReceived ${R.rx}  Sent ${R.tx}  Errors ${R.err}\nNoise floor ${R.noise} dBm\nAirtime ${R.air.toFixed(2)}%`;
  const G=s.gps;$('gps').textContent=G.fix?`Fix, ${G.sats} satellites, HDOP ${G.hdop.toFixed(1)}\n${G.lat.toFixed(5)}, ${G.lon.toFixed(5)}`:`No fix (${G.sats} satellites)`;
- $('sys').textContent=`Wi-Fi ${s.wifi.ssid} ${s.wifi.ip}\nRunning ${s.app.run}, next update to ${s.app.next}\nFree RAM ${Math.round(s.heap.int/1024)} KB, PSRAM ${Math.round(s.heap.ps/1024)} KB`;
+ $('sys').textContent=`Wi-Fi ${s.wifi.ssid} ${s.wifi.ip}\nRunning ${s.app.run}, next update to ${s.app.next}\nFree RAM ${Math.round(s.heap.int/1024)} KB (lowest ${Math.round(s.heap.int_min/1024)} KB, biggest block ${Math.round(s.heap.int_big/1024)} KB), PSRAM ${Math.round(s.heap.ps/1024)} KB`+(s.diag?`\nLast restart: ${s.diag.resets[0]||'?'} (restart #${s.diag.boots})`+(s.diag.resets.length>1?`\nBefore that: ${s.diag.resets.slice(1).join(', ')}`:'')+`\nWi-Fi drops ${s.diag.wifi_drops}, rejoins ${s.diag.rejoins}`:'');
  const pk=$('pk');pk.replaceChildren();for(const p of s.packets)row(pk,[ago(p.age),p.tx?'TX':'RX',p.type,p.hops,p.via||'-',p.tx?'':p.rssi.toFixed(0),p.tx?'':p.snr.toFixed(1),p.len]);
  const ct=$('ct');ct.replaceChildren();for(const c of s.contacts)row(ct,[c.name,c.type,c.hops===255?'flood':c.hops,ago(c.heard)]);
  ota(s.ota);
- if(s.mqtt){const S=s.mqtt.slots,f=x=>x.on?(x.up?`Connected, ${x.sent} packets sent`:x.note||'Connecting...'):'Off';
+ if(s.mqtt){const S=s.mqtt.slots,f=x=>x.on?(x.up?`Connected, ${x.sent} packets sent`:(x.note||'Connecting...')+(x.down>60?` (down ${Math.round(x.down/60)} min)`:''))+(x.drops?`, dropped ${x.drops}x since restart`:''):'Off';
   $('m_s1').textContent='LetsMesh: '+f(S[0])+'\nCustom: '+f(S[1])+(s.mqtt.dropped?`\n${s.mqtt.dropped} packets skipped while busy`:'');}
 }
 async function mload(){const r=await fetch('/api/mqtt',{cache:'no-store'});if(!r.ok)return;const c=await r.json();

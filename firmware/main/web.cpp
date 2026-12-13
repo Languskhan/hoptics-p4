@@ -33,6 +33,7 @@
 #include "web.h"
 #include "web_assets.h"
 #include "mqtt_obs.h"
+#include "diag.h"
 #include "map.h"
 #include <stdio.h>
 #include "cJSON.h"
@@ -265,12 +266,18 @@ static esp_err_t h_status(httpd_req_t *r) {
        st.radio_ok ? "true" : "false", F(st.freq), F(st.bw), st.sf, st.cr, st.tx_power, (unsigned long)st.rx, (unsigned long)st.tx, (unsigned long)st.rx_err, st.noise_floor, F(air));
     jp(&j, ",\"gps\":{\"fix\":%s,\"sats\":%u,\"hdop\":%.1f,\"lat\":%.6f,\"lon\":%.6f}", st.gps_fix ? "true" : "false", st.sats, F(st.hdop), st.gps_fix ? F(st.lat) : 0.0, st.gps_fix ? F(st.lon) : 0.0);
     jp(&j, ",\"wifi\":{\"ssid\":"); js(&j, ns.ssid); jp(&j, ",\"ip\":"); js(&j, ns.ip); jp(&j, "}");
-    jp(&j, ",\"heap\":{\"int\":%u,\"ps\":%u}", (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL), (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
+    jp(&j, ",\"heap\":{\"int\":%u,\"ps\":%u,\"int_min\":%u,\"int_big\":%u}", (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+       (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM), (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL),
+       (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
+    { uint8_t rs[DIAG_RESETS]; int rn = diag_resets(rs, DIAG_RESETS);
+      jp(&j, ",\"diag\":{\"boots\":%lu,\"wifi_drops\":%lu,\"rejoins\":%lu,\"resets\":[", (unsigned long)diag_boot_count(), (unsigned long)ns.drops, (unsigned long)ns.rejoins);
+      for (int i = 0; i < rn; i++) { jp(&j, "%s", i ? "," : ""); js(&j, diag_reason_name(rs[i])); }
+      jp(&j, "]}"); }
     jp(&j, ",\"app\":{\"run\":"); js(&j, run ? run->label : "?"); jp(&j, ",\"next\":"); js(&j, nxt ? nxt->label : "?"); jp(&j, "}");
     jp(&j, ",\"ota\":{\"state\":%d,\"pct\":%d,\"ver\":", ota.state, ota.pct); js(&j, ota.version); jp(&j, ",\"note\":"); js(&j, ota.note); jp(&j, "}");
     { mqtt_slot_state_t ms[MQTT_SLOTS]; uint32_t drop = 0; mqtt_obs_get_state(ms, &drop);
       jp(&j, ",\"mqtt\":{\"dropped\":%lu,\"slots\":[", (unsigned long)drop);
-      for (int i = 0; i < MQTT_SLOTS; i++) { jp(&j, "%s{\"on\":%s,\"up\":%s,\"sent\":%lu,\"note\":", i ? "," : "", ms[i].enabled ? "true" : "false", ms[i].connected ? "true" : "false", (unsigned long)ms[i].sent); js(&j, ms[i].note); jp(&j, "}"); }
+      for (int i = 0; i < MQTT_SLOTS; i++) { jp(&j, "%s{\"on\":%s,\"up\":%s,\"sent\":%lu,\"drops\":%lu,\"down\":%lu,\"note\":", i ? "," : "", ms[i].enabled ? "true" : "false", ms[i].connected ? "true" : "false", (unsigned long)ms[i].sent, (unsigned long)ms[i].drops, (unsigned long)ms[i].down_s); js(&j, ms[i].note); jp(&j, "}"); }
       jp(&j, "]}"); }
     uint64_t now_ms = esp_timer_get_time() / 1000;
     int pn = hx_get_packets(pk, 20);

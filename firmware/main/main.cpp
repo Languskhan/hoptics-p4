@@ -8,6 +8,7 @@
 #include "ui.h"
 #include "net.h"
 #include "mqtt_obs.h"
+#include "diag.h"
 #include "esp_ota_ops.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -18,6 +19,7 @@ extern "C" void app_main(void) {
         ESP_LOGW("MAIN", "NVS: %s, formatting the settings area", esp_err_to_name(e));
         nvs_flash_erase(); nvs_flash_init();
     }
+    diag_boot();                                                   // remember why we restarted (shown on the web page)
     setenv("TZ", "PST8PDT,M3.2.0,M11.1.0", 1); tzset();          // local time for the clock (Pacific)
 
     bool radio = hx_node_start();                                  // mesh task on core 1
@@ -26,7 +28,7 @@ extern "C" void app_main(void) {
     hw_sound_init();
     hw_gps_start();
     net_start();
-    mqtt_obs_start();                                              // observer uploads (off until turned on)                                                   // Wi-Fi + web dashboard (if turned on)
+    mqtt_obs_start();                                              // observer uploads (off until turned on)
     ESP_LOGI("MAIN", "Hoptics P4 Console %s started, radio %s", esp_app_get_description()->version, radio ? "OK" : "NOT FOUND");
 
     // After a Wi-Fi update the bootloader waits for this app to confirm itself. Only confirm after

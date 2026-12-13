@@ -28,13 +28,18 @@ static const char *LM_AUD = "mqtt-us-v1.letsmesh.net";
 #define TOKEN_LIFE (24 * 3600)
 #define RENEW_AFTER_S (22 * 3600)
 #define STATUS_EVERY_S 300
+#define REBUILD_AFTER_S 180        // a server down this long gets a fresh client (new DNS, TLS and token)
+#define WIFI_KICK_AFTER_S 600      // every server down this long while Wi-Fi says "connected": rejoin Wi-Fi
 
 typedef struct {
     esp_mqtt_client_handle_t c;
     volatile bool connected;
     uint32_t sent;
     int64_t started_us;
+    int64_t down_since_us;          // when it last stopped being connected (0 = connected or off)
+    uint32_t drops;
     char note[64];
+    char err[48];                   // last error reason, shown with "retrying" so it isn't lost
     char *token;                    // JWT password (heap, wiped on stop)
 } slot_t;
 
@@ -78,6 +83,8 @@ static void save(void) {
 
 // ---------------- helpers ----------------
 static void note(int i, const char *n) { xSemaphoreTake(s_lock, portMAX_DELAY); strlcpy(s_slot[i].note, n, sizeof s_slot[i].note); xSemaphoreGive(s_lock); }
+static void set_down_if_unset(int i, int64_t t) { xSemaphoreTake(s_lock, portMAX_DELAY); if (!s_slot[i].down_since_us) s_slot[i].down_since_us = t; xSemaphoreGive(s_lock); }
+static void clear_down(int i) { xSemaphoreTake(s_lock, portMAX_DELAY); s_slot[i].down_since_us = 0; xSemaphoreGive(s_lock); }
 static void sign_cb(const uint8_t *m, size_t l, uint8_t sig[64]) { hx_node_sign(m, (int)l, sig); }
 static const char *client_ver(void) { static char v[64]; snprintf(v, sizeof v, "meshcore/hoptics-p4 %.32s", esp_app_get_description()->version); return v; }
 
@@ -95,19 +102,32 @@ static void publish_status(int i, const char *state) {
 
 static void on_event(void *arg, esp_event_base_t, int32_t id, void *data) {
     int i = (int)(intptr_t)arg;
+    slot_t *s = &s_slot[i];
     esp_mqtt_event_handle_t ev = (esp_mqtt_event_handle_t)data;
+    char b[64];
     switch (id) {
-    case MQTT_EVENT_CONNECTED: s_slot[i].connected = true; note(i, "Connected"); publish_status(i, "online"); ESP_LOGI(TAG, "slot %d connected", i); break;
-    case MQTT_EVENT_DISCONNECTED: s_slot[i].connected = false; note(i, "Disconnected, retrying"); break;
+    case MQTT_EVENT_CONNECTED:
+        xSemaphoreTake(s_lock, portMAX_DELAY); s->connected = true; s->down_since_us = 0; s->err[0] = 0; xSemaphoreGive(s_lock);
+        note(i, "Connected"); publish_status(i, "online"); ESP_LOGI(TAG, "slot %d connected", i);
+        break;
+    case MQTT_EVENT_DISCONNECTED:
+        xSemaphoreTake(s_lock, portMAX_DELAY);
+        if (s->connected) { s->drops++; s->down_since_us = esp_timer_get_time(); }
+        s->connected = false;
+        xSemaphoreGive(s_lock);
+        snprintf(b, sizeof b, "%s, retrying", s->err[0] ? s->err : "Disconnected");
+        note(i, b); ESP_LOGW(TAG, "slot %d disconnected: %s", i, s->err[0] ? s->err : "-");
+        break;
     case MQTT_EVENT_ERROR:
         if (ev && ev->error_handle) {
-            char b[64];
             if (ev->error_handle->error_type == MQTT_ERROR_TYPE_CONNECTION_REFUSED)
-                snprintf(b, sizeof b, "Server refused the login (code %d)", ev->error_handle->connect_return_code);
+                snprintf(s->err, sizeof s->err, "Server refused the login (code %d)", ev->error_handle->connect_return_code);
             else if (ev->error_handle->esp_tls_last_esp_err)
-                snprintf(b, sizeof b, "Connection failed: %s", esp_err_to_name(ev->error_handle->esp_tls_last_esp_err));
-            else snprintf(b, sizeof b, "Connection error");
-            note(i, b);
+                snprintf(s->err, sizeof s->err, "Connection failed: %s", esp_err_to_name(ev->error_handle->esp_tls_last_esp_err));
+            else if (ev->error_handle->esp_transport_sock_errno)
+                snprintf(s->err, sizeof s->err, "Network error (errno %d)", ev->error_handle->esp_transport_sock_errno);
+            else snprintf(s->err, sizeof s->err, "Connection error");
+            note(i, s->err); ESP_LOGW(TAG, "slot %d error: %s", i, s->err);
         }
         break;
     default: break;
@@ -166,6 +186,7 @@ static bool start_slot(int i, const hx_status_t &st) {
     esp_mqtt_client_register_event(s->c, MQTT_EVENT_ANY, on_event, (void *)(intptr_t)i);
     if (esp_mqtt_client_start(s->c) != ESP_OK) { note(i, "Could not start"); stop_slot(i); return false; }
     s->started_us = esp_timer_get_time();
+    set_down_if_unset(i, s->started_us);                          // counts as down until the first CONNECTED
     note(i, "Connecting...");
     return true;
 }
@@ -192,15 +213,44 @@ static void mqtt_task(void *) {
         bool want[MQTT_SLOTS] = { s_run.on && s_run.lm_on, s_run.on && s_run.c_on };
         bool can = ns.connected && clock_ok && st.named && st.radio_ok;
 
+        int64_t now_us = esp_timer_get_time();
+        int up = 0, on = 0;
         for (int i = 0; i < MQTT_SLOTS; i++) {
-            if (!want[i]) { if (s_slot[i].c) stop_slot(i); note(i, "Off"); continue; }
+            slot_t *s = &s_slot[i];
+            if (!want[i]) { if (s->c) stop_slot(i); clear_down(i); note(i, "Off"); continue; }
+            on++;
             if (!can) {
-                if (s_slot[i].c) stop_slot(i);
+                if (s->c) stop_slot(i);
+                set_down_if_unset(i, now_us);
                 note(i, !ns.connected ? "Waiting for Wi-Fi" : !clock_ok ? "Waiting for the clock (GPS or internet time)" : !st.named ? "Name this node first" : "Radio not found");
                 continue;
             }
-            if (s_slot[i].c && s_slot[i].token && esp_timer_get_time() - s_slot[i].started_us > (int64_t)RENEW_AFTER_S * 1000000) stop_slot(i);   // fresh token
-            if (!s_slot[i].c) start_slot(i, st);
+            if (s->c && s->token && now_us - s->started_us > (int64_t)RENEW_AFTER_S * 1000000) stop_slot(i);   // fresh token
+            // Self-heal: a client stuck retrying for minutes gets rebuilt from scratch (new DNS lookup, TLS session
+            // and login token). esp-mqtt's own retry reuses the old client, which can stay wedged after a network blip.
+            xSemaphoreTake(s_lock, portMAX_DELAY); int64_t ds = s->down_since_us; xSemaphoreGive(s_lock);
+            if (s->c && !s->connected && ds && now_us - ds > (int64_t)REBUILD_AFTER_S * 1000000 &&
+                now_us - s->started_us > (int64_t)REBUILD_AFTER_S * 1000000) {
+                ESP_LOGW(TAG, "slot %d down %lld s, rebuilding the client", i, (long long)((now_us - ds) / 1000000));
+                stop_slot(i);
+            }
+            if (!s->c) start_slot(i, st);
+            if (s->connected) up++;
+        }
+        // Every server down for 10 minutes while Wi-Fi still reports an address usually means the C6 link went
+        // stale. Rejoin Wi-Fi once per 10 minutes at most; the slots then reconnect on their own.
+        {
+            static int64_t kicked_us;
+            int64_t oldest = 0;
+            xSemaphoreTake(s_lock, portMAX_DELAY);
+            for (int i = 0; i < MQTT_SLOTS; i++) if (want[i] && s_slot[i].down_since_us && (!oldest || s_slot[i].down_since_us < oldest)) oldest = s_slot[i].down_since_us;
+            xSemaphoreGive(s_lock);
+            bool all_down = on > 0 && up == 0 && oldest;
+            if (can && all_down && now_us - oldest > (int64_t)WIFI_KICK_AFTER_S * 1000000 && (!kicked_us || now_us - kicked_us > (int64_t)WIFI_KICK_AFTER_S * 1000000)) {
+                kicked_us = now_us;
+                ESP_LOGW(TAG, "all uplinks down %lld s with Wi-Fi up, rejoining Wi-Fi", (long long)((now_us - oldest) / 1000000));
+                net_rejoin();
+            }
         }
         s_running_any = (s_slot[0].c || s_slot[1].c);
 
@@ -266,7 +316,9 @@ extern "C" void mqtt_obs_get_state(mqtt_slot_state_t out[MQTT_SLOTS], uint32_t *
     xSemaphoreTake(s_lock, portMAX_DELAY);
     for (int i = 0; i < MQTT_SLOTS; i++) {
         out[i].enabled = s_cfg.on && (i == 0 ? s_cfg.lm_on : s_cfg.c_on);
-        out[i].connected = s_slot[i].connected; out[i].sent = s_slot[i].sent;
+        out[i].connected = s_slot[i].connected; out[i].sent = s_slot[i].sent; out[i].drops = s_slot[i].drops;
+        int64_t ds = s_slot[i].down_since_us;
+        out[i].down_s = (out[i].enabled && !out[i].connected && ds) ? (uint32_t)((esp_timer_get_time() - ds) / 1000000) : 0;
         strlcpy(out[i].note, s_slot[i].note, sizeof out[i].note);
     }
     xSemaphoreGive(s_lock);

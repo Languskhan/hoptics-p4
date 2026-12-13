@@ -32,7 +32,13 @@ typedef struct {
     bool c_pass_set;      // a password is saved (it is never handed back out)
 } mqtt_cfg_t;
 
-typedef struct { bool enabled, connected; uint32_t sent; char note[64]; } mqtt_slot_state_t;
+typedef struct {
+    bool enabled, connected;
+    uint32_t sent;
+    uint32_t drops;          // times the connection was lost since boot
+    uint32_t down_s;         // seconds it has been not connected (0 while connected or off)
+    char note[64];           // what is happening now, in plain words (keeps the last error reason)
+} mqtt_slot_state_t;
 
 #ifdef __cplusplus
 extern "C" {

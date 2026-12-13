@@ -141,24 +141,40 @@ static void nav_cb(lv_event_t *e) { show_page((int)(intptr_t)lv_event_get_user_d
 
 // ================= FLEET STORE: your own devices (NVS "hxui"/"mine", 6-byte key prefixes) =================
 #define MINE_MAX 16
-#define MINE_QUIET_S 21600           // a repeater/room not heard (advert or relaying) for 6 h is flagged
+// A repeater is only heard directly when it adverts or relays a packet we can hear. Stock MeshCore repeaters
+// flood an advert every 47 h by default, so silence on its own isn't proof of a fault.
+#define MINE_QUIET_S 21600           // 6 h with no advert or relay seen: "Quiet" (amber, just information)
+#define MINE_DOWN_S  (49 * 3600)     // past one full default advert interval: "Not heard" (red, needs you)
 static uint8_t s_mine[MINE_MAX][6]; static int s_mine_n;
-static uint32_t s_mine_relay[MINE_MAX];   // our clock when we last heard it relay a packet (RAM only)
+static uint32_t s_mine_relay[MINE_MAX];   // our clock when we last heard it relay a packet (NVS "mrel")
+static uint32_t s_mine_relay_saved_at;   // our clock when relay times were last written to NVS
 static void mine_load(void) {
     nvs_handle_t h; size_t n = sizeof s_mine;
-    s_mine_n = 0;
+    s_mine_n = 0; memset(s_mine_relay, 0, sizeof s_mine_relay);
     if (nvs_open("hxui", NVS_READONLY, &h) == ESP_OK) {
         if (nvs_get_blob(h, "mine", s_mine, &n) == ESP_OK && n <= sizeof s_mine && n % 6 == 0) s_mine_n = (int)(n / 6);
+        size_t rn = sizeof s_mine_relay;                    // relay times survive a restart (same order as "mine")
+        if (nvs_get_blob(h, "mrel", s_mine_relay, &rn) != ESP_OK || rn != (size_t)s_mine_n * sizeof s_mine_relay[0])
+            memset(s_mine_relay, 0, sizeof s_mine_relay);
         nvs_close(h);
     }
     map_set_mine(s_mine, s_mine_n);
+    hx_set_watch(s_mine, s_mine_n);
+}
+static void mine_relay_save(void) {
+    nvs_handle_t h;
+    if (nvs_open("hxui", NVS_READWRITE, &h) != ESP_OK) return;
+    if (s_mine_n > 0) nvs_set_blob(h, "mrel", s_mine_relay, (size_t)s_mine_n * sizeof s_mine_relay[0]); else nvs_erase_key(h, "mrel");
+    nvs_commit(h); nvs_close(h);
 }
 static void mine_save(void) {
     nvs_handle_t h;
     if (nvs_open("hxui", NVS_READWRITE, &h) != ESP_OK) return;
     map_set_mine(s_mine, s_mine_n);
+    hx_set_watch(s_mine, s_mine_n);
     if (s_mine_n > 0) nvs_set_blob(h, "mine", s_mine, (size_t)s_mine_n * 6); else nvs_erase_key(h, "mine");
     nvs_commit(h); nvs_close(h);
+    mine_relay_save();                                       // keep the relay times lined up with the list
 }
 static int mine_find(const uint8_t p[6]) { for (int i = 0; i < s_mine_n; i++) if (!memcmp(s_mine[i], p, 6)) return i; return -1; }
 static bool mine_toggle(const uint8_t p[6]) {           // returns the new state
@@ -173,26 +189,14 @@ static bool mine_toggle(const uint8_t p[6]) {           // returns the new state
 }
 // seconds since t by our clock; UINT32_MAX when unknown, 0 if t is slightly ahead of our clock
 static uint32_t age_s(const hx_status_t *st, uint32_t t) { return (!st->clock_set || !t) ? UINT32_MAX : (t > st->clock ? 0 : st->clock - t); }
-static int hexval(char c) { return c >= '0' && c <= '9' ? c - '0' : c >= 'A' && c <= 'F' ? c - 'A' + 10 : c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1; }
-static void mine_relay_scan(const hx_pkt_t *pk, int pn, const hx_status_t *st, uint64_t now_ms) {
-    static uint32_t done_ms;                                  // newest packet already looked at
-    if (!st->clock_set) return;
-    uint32_t newest = done_ms;
-    for (int i = 0; i < pn; i++) {
-        const hx_pkt_t *p = &pk[i];
-        if (p->t_ms <= done_ms || p->tx) continue;
-        if (p->t_ms > newest) newest = p->t_ms;
-        uint8_t h[4]; int nb = 0;
-        for (int j = 0; j + 1 < (int)sizeof p->via && p->via[j] && p->via[j + 1] && nb < 4; j += 2) {
-            int a = hexval(p->via[j]), b = hexval(p->via[j + 1]);
-            if (a < 0 || b < 0) { nb = 0; break; }
-            h[nb++] = (uint8_t)(a << 4 | b);
-        }
-        if (nb < 2) continue;
-        uint32_t t = st->clock - (uint32_t)((now_ms - p->t_ms) / 1000);
-        for (int m = 0; m < s_mine_n; m++) if (!memcmp(s_mine[m], h, nb) && t > s_mine_relay[m]) s_mine_relay[m] = t;
-    }
-    done_ms = newest;
+// Pull the relay sightings from the mesh task (it checks every hop of every path, not just the last one).
+// Saved to NVS at most every 15 minutes so a restart doesn't forget them, without wearing the flash.
+static void mine_relay_pull(const hx_status_t *st) {
+    if (!s_mine_n) return;
+    uint32_t seen[MINE_MAX]; hx_get_watch_seen(s_mine, s_mine_n, seen);
+    bool newer = false;
+    for (int m = 0; m < s_mine_n; m++) if (seen[m] > s_mine_relay[m]) { s_mine_relay[m] = seen[m]; newer = true; }
+    if (newer && st->clock_set && st->clock - s_mine_relay_saved_at >= 900) { s_mine_relay_saved_at = st->clock; mine_relay_save(); }
 }
 static bool infra(uint8_t type) { return type == 2 || type == 3 || type == 4; }   // repeater, room, sensor: should always be on
 
@@ -202,7 +206,7 @@ typedef struct { char name[HX_NAME_MAX]; char sub[48]; char st[16]; lv_color_t c
 #define ATTN_MAX 8
 static attn_t s_attn[ATTN_MAX]; static int s_attn_n;
 static fview_t s_fv[MINE_MAX]; static int s_fv_n, s_fv_bad;
-static struct { uint32_t ppm, ppm_avg; int16_t nf, nf_avg; int rpt_heard, rpt_total; int up_on, up_ok; int mins; } s_ops;
+static struct { uint32_t ppm, ppm_avg; int16_t nf, nf_avg; int rpt_heard, rpt_total; int up_on, up_ok; bool up_late; int mins; } s_ops;
 EXT_RAM_BSS_ATTR static hx_contact_t s_oc[HX_CONTACTS_MAX]; static int s_oc_n;
 
 static void attn_add(lv_color_t c, const char *tag, const char *title, const char *sub, int page) {
@@ -250,15 +254,19 @@ static void ops_update(const hx_status_t *st, uint64_t now_ms) {
             snprintf(f->name, sizeof f->name, "%02X%02X%02X", s_mine[m][0], s_mine[m][1], s_mine[m][2]);
             snprintf(f->sub, sizeof f->sub, "Not in contacts"); snprintf(f->st, sizeof f->st, "?"); f->c = C_MUTE; continue;
         }
-        uint32_t heard = c->last_heard > s_mine_relay[m] ? c->last_heard : s_mine_relay[m];
+        bool relayed = s_mine_relay[m] > c->last_heard;
+        uint32_t heard = relayed ? s_mine_relay[m] : c->last_heard;
         char a[16]; ago(a, sizeof a, st->clock, heard);
         snprintf(f->name, sizeof f->name, "%s", c->name[0] ? c->name : "(no name)");
-        snprintf(f->sub, sizeof f->sub, "%s \xC2\xB7 heard %s ago", type_name(c->type), a);
-        uint32_t ag = age_s(st, heard); bool quiet = ag != UINT32_MAX && ag > MINE_QUIET_S;
-        if (infra(c->type) && quiet) {
+        snprintf(f->sub, sizeof f->sub, "%s \xC2\xB7 %s %s ago", type_name(c->type), relayed ? "relayed" : "heard", a);
+        uint32_t ag = age_s(st, heard);
+        bool known = ag != UINT32_MAX;
+        if (infra(c->type) && known && ag > MINE_DOWN_S) {
             snprintf(f->st, sizeof f->st, "Not heard"); f->c = C_BAD; s_fv_bad++;
-            char sub[64]; snprintf(sub, sizeof sub, "%s \xC2\xB7 last heard %s ago", type_name(c->type), a);
+            char sub[64]; snprintf(sub, sizeof sub, "%s \xC2\xB7 nothing heard for %s", type_name(c->type), a);
             attn_add(C_BAD, "NOT HEARD", f->name, sub, P_CONTACTS);
+        } else if (infra(c->type) && known && ag > MINE_QUIET_S) {
+            snprintf(f->st, sizeof f->st, "Quiet"); f->c = C_WARN;      // information only: not counted as needing you
         } else { snprintf(f->st, sizeof f->st, infra(c->type) ? "OK" : ""); f->c = C_MUTE; }
     }
     // uplinks (Wi-Fi + MQTT); give them two minutes after boot to connect before calling it a problem
@@ -269,9 +277,13 @@ static void ops_update(const hx_status_t *st, uint64_t now_ms) {
     bool settled = st->uptime_s > 120;
     if (settled && nst.enabled && nst.have_creds && !nst.connected)
         attn_add(C_WARN, "WI-FI", "Wi-Fi not connected", nst.note[0] ? nst.note : "Trying again", P_SETTINGS);
-    else if (settled && nst.connected)
-        for (int i = 0; i < MQTT_SLOTS; i++) if (ms[i].enabled && !ms[i].connected)
-            attn_add(C_WARN, "UPLINK DOWN", i == 0 ? "LetsMesh MQTT" : "Custom MQTT server", ms[i].note[0] ? ms[i].note : "Retrying", P_SETTINGS);
+    else if (nst.connected)
+        for (int i = 0; i < MQTT_SLOTS; i++) if (ms[i].enabled && !ms[i].connected && ms[i].down_s > 120) {
+            char t[40]; snprintf(t, sizeof t, "%s \xC2\xB7 %lu min", i == 0 ? "LetsMesh MQTT" : "Custom MQTT server", (unsigned long)(ms[i].down_s / 60));
+            attn_add(C_WARN, "UPLINK DOWN", t, ms[i].note[0] ? ms[i].note : "Retrying", P_SETTINGS);
+        }
+    s_ops.up_late = false;
+    for (int i = 0; i < MQTT_SLOTS; i++) if (ms[i].enabled && !ms[i].connected && ms[i].down_s > 120) s_ops.up_late = true;
     // noise floor clearly above its own hour average (needs 10 minutes of history)
     if (s_ops.mins >= 10 && s_ops.nf && s_ops.nf_avg && s_ops.nf >= s_ops.nf_avg + 6) {
         char sub[64]; snprintf(sub, sizeof sub, "%d dBm now, usually %d dBm", s_ops.nf, s_ops.nf_avg);
@@ -429,8 +441,8 @@ static void home_render(const hx_status_t *st) {
     lv_label_set_text(h_k[3].sub, "of time, since start");
     net_status_t nst; net_get_status(&nst);
     if (!nst.connected) { lv_label_set_text(h_k[4].val, "Offline"); lv_label_set_text(h_k[4].sub, nst.enabled ? "Wi-Fi connecting" : "Wi-Fi off"); }
-    else { snprintf(b, sizeof b, "%d of %d", s_ops.up_ok, s_ops.up_on); lv_label_set_text(h_k[4].val, s_ops.up_on ? b : "Wi-Fi"); lv_label_set_text(h_k[4].sub, s_ops.up_on ? "MQTT servers up" : "no MQTT servers on"); }
-    lv_obj_set_style_text_color(h_k[4].val, (nst.connected && s_ops.up_ok < s_ops.up_on && st->uptime_s > 120) ? C_WARN : C_TEXT, 0);
+    else { snprintf(b, sizeof b, "%d of %d", s_ops.up_ok, s_ops.up_on); lv_label_set_text(h_k[4].val, s_ops.up_on ? b : "Wi-Fi"); lv_label_set_text(h_k[4].sub, !s_ops.up_on ? "no MQTT servers on" : s_ops.up_ok == s_ops.up_on ? "MQTT servers up" : s_ops.up_late ? "a server is down" : "MQTT connecting"); }
+    lv_obj_set_style_text_color(h_k[4].val, (nst.connected && s_ops.up_late) ? C_WARN : C_TEXT, 0);
 
     // needs attention
     if (s_attn_n) snprintf(b, sizeof b, "Needs attention \xC2\xB7 %d", s_attn_n); else snprintf(b, sizeof b, "Needs attention");
@@ -474,8 +486,10 @@ static void home_render(const hx_status_t *st) {
             if (dx * dx + dy * dy > 160.0 * 160.0) continue;
             int mi = mine_find(c->pub);
             uint32_t ag = age_s(st, (mi >= 0 && s_mine_relay[mi] > c->last_heard) ? s_mine_relay[mi] : c->last_heard);
-            bool recent = ag <= 3600, quiet = ag != UINT32_MAX && ag > MINE_QUIET_S;
-            lv_color_t col = mine ? ((infra(c->type) && quiet) ? C_BAD : C_ACC) : (recent ? C_SOFT : C_FAINT);
+            bool recent = ag <= 3600, known = ag != UINT32_MAX;
+            lv_color_t col = !mine ? (recent ? C_SOFT : C_FAINT)
+                           : (infra(c->type) && known && ag > MINE_DOWN_S) ? C_BAD
+                           : (infra(c->type) && known && ag > MINE_QUIET_S) ? C_WARN : C_ACC;
             int sz = mine ? 14 : 10;
             lv_obj_t *d = h_dot[k++];
             lv_obj_set_size(d, sz, sz); lv_obj_set_style_radius(d, sz / 2, 0);
@@ -704,7 +718,8 @@ static void contacts_render(void) {
         lv_obj_set_size(b, LV_PCT(100), 56);
         lv_obj_set_style_bg_color(b, C_CARD, 0); lv_obj_set_style_shadow_width(b, 0, 0);
         int mi = mine_find(c->pub);
-        uint32_t heard = (mi >= 0 && s_mine_relay[mi] > c->last_heard) ? s_mine_relay[mi] : c->last_heard;
+        bool relayed = mi >= 0 && s_mine_relay[mi] > c->last_heard;
+        uint32_t heard = relayed ? s_mine_relay[mi] : c->last_heard;
         char a[16]; ago(a, sizeof a, st.clock, heard);
         char dist[24] = "";
         if (st.gps_fix && (c->lat || c->lon)) snprintf(dist, sizeof dist, "  %.1f mi", miles(st.lat, st.lon, c->lat / 1e6, c->lon / 1e6));
@@ -714,7 +729,7 @@ static void contacts_render(void) {
         char line[128];
         snprintf(line, sizeof line, "%s", c->name[0] ? c->name : "(no name)");
         lv_obj_t *l = text(b, &hx_f18, C_TEXT, 4, 2, line);
-        snprintf(line, sizeof line, "%s  -  %02X%02X  -  %s  -  heard %s ago%s", type_name(c->type), c->pub[0], c->pub[1], route, a, dist);
+        snprintf(line, sizeof line, "%s  -  %02X%02X  -  %s  -  %s %s ago%s", type_name(c->type), c->pub[0], c->pub[1], route, relayed ? "relayed" : "heard", a, dist);
         text(b, &hx_f14, C_DIM, 4, 26, line);
         (void)l;
         if (mine) lv_obj_set_style_border_color(b, C_ACC, 0), lv_obj_set_style_border_width(b, 1, 0);
@@ -984,8 +999,11 @@ static void refresh(lv_timer_t *) {
     if (st.clock_set) { time_t t = st.clock; struct tm tm; localtime_r(&t, &tm); strftime(tbuf, sizeof tbuf, "%a %H:%M", &tm); }
     lv_label_set_text(s_top_name, st.named ? st.name : "(unnamed)");
     net_status_t nst; net_get_status(&nst);
-    snprintf(buf, sizeof buf, "%s%s   " LV_SYMBOL_GPS " %s   " LV_SYMBOL_DOWNLOAD " %lu  " LV_SYMBOL_UPLOAD " %lu   %s",
-             nst.connected ? LV_SYMBOL_WIFI "  " : "", st.radio_ok ? "SMF" : "RADIO FAIL", st.gps_fix ? "fix" : "no fix", (unsigned long)st.rx, (unsigned long)st.tx, tbuf);
+    char upl[24] = "";                                        // MQTT uplinks, kept apart from the radio counters
+    if (nst.connected && s_ops.up_on) snprintf(upl, sizeof upl, "MQTT %d/%d   ", s_ops.up_ok, s_ops.up_on);
+    snprintf(buf, sizeof buf, "%s%s   " LV_SYMBOL_GPS " %s   RX %lu  TX %lu   %s%s",
+             nst.connected ? LV_SYMBOL_WIFI "  " : "", st.radio_ok ? "SMF" : "RADIO FAIL", st.gps_fix ? "fix" : "no fix",
+             (unsigned long)st.rx, (unsigned long)st.tx, upl, tbuf);
     lv_label_set_text(s_top_right, buf);
     if (!st.named && lv_obj_has_flag(s_setup, LV_OBJ_FLAG_HIDDEN) == false) {} // setup stays up until named
 
@@ -1012,7 +1030,7 @@ static void refresh(lv_timer_t *) {
     if (changed) {
         EXT_RAM_BSS_ATTR static hx_pkt_t pk[HX_PKT_HIST];
         int pn = hx_get_packets(pk, HX_PKT_HIST);
-        mine_relay_scan(pk, pn, &st, now_ms);
+        mine_relay_pull(&st);
         home_packets(pk, pn, &st, now_ms);
         map_packets(pk, pn, &st, now_ms);
         size_t o = 0;
@@ -1068,7 +1086,9 @@ void ui_start(void) {
     lv_obj_clear_flag(top, LV_OBJ_FLAG_SCROLLABLE);
     text(top, &hx_f24, C_ACC, 0, -2, "HOPTICS");
     s_top_name = text(top, &hx_f18, C_TEXT, 150, 2, "");
-    s_top_right = text(top, &hx_f16, C_DIM, 520, 4, "");
+    lv_obj_set_width(s_top_name, 330); lv_label_set_long_mode(s_top_name, LV_LABEL_LONG_DOT);   // never runs into the status text
+    s_top_right = text(top, &hx_f16, C_DIM, 0, 4, "");
+    lv_obj_align(s_top_right, LV_ALIGN_TOP_RIGHT, -12, 4);        // grows to the left as the counters get longer
 
     // rail
     lv_obj_t *rail = lv_obj_create(scr);

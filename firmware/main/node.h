@@ -86,6 +86,12 @@ int  hx_get_channels(char names[][HX_NAME_MAX], int max);
 int  hx_get_messages(hx_msg_t *out, int max, uint32_t since_id); // oldest first
 int  hx_get_packets(hx_pkt_t *out, int max);                  // newest first
 uint32_t hx_change_counter(void);                             // bumps on any change
+
+// Fleet watch: the mesh task looks for these devices' path hashes anywhere in every packet's path (2- and
+// 3-byte hashes only; 1-byte hashes match too many nodes). A hit means the device relayed that packet.
+#define HX_WATCH_MAX 16
+void hx_set_watch(const uint8_t pub6[][6], int n);
+void hx_get_watch_seen(const uint8_t pub6[][6], int n, uint32_t *seen);   // clock time last seen relaying, 0 = not since boot
 #ifdef __cplusplus
 }
 #endif
