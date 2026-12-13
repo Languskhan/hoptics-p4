@@ -32,6 +32,8 @@
 #include "net.h"
 #include "web.h"
 #include "web_assets.h"
+#include "mqtt_obs.h"
+#include "cJSON.h"
 
 static const char *TAG = "WEB";
 
@@ -264,6 +266,10 @@ static esp_err_t h_status(httpd_req_t *r) {
     jp(&j, ",\"heap\":{\"int\":%u,\"ps\":%u}", (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL), (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
     jp(&j, ",\"app\":{\"run\":"); js(&j, run ? run->label : "?"); jp(&j, ",\"next\":"); js(&j, nxt ? nxt->label : "?"); jp(&j, "}");
     jp(&j, ",\"ota\":{\"state\":%d,\"pct\":%d,\"ver\":", ota.state, ota.pct); js(&j, ota.version); jp(&j, ",\"note\":"); js(&j, ota.note); jp(&j, "}");
+    { mqtt_slot_state_t ms[MQTT_SLOTS]; uint32_t drop = 0; mqtt_obs_get_state(ms, &drop);
+      jp(&j, ",\"mqtt\":{\"dropped\":%lu,\"slots\":[", (unsigned long)drop);
+      for (int i = 0; i < MQTT_SLOTS; i++) { jp(&j, "%s{\"on\":%s,\"up\":%s,\"sent\":%lu,\"note\":", i ? "," : "", ms[i].enabled ? "true" : "false", ms[i].connected ? "true" : "false", (unsigned long)ms[i].sent); js(&j, ms[i].note); jp(&j, "}"); }
+      jp(&j, "]}"); }
     uint64_t now_ms = esp_timer_get_time() / 1000;
     int pn = hx_get_packets(pk, 20);
     jp(&j, ",\"packets\":[");
@@ -291,6 +297,49 @@ static esp_err_t h_ota_cancel(httpd_req_t *r) {
     if (s_ota.state == OTA_CONFIRM || s_ota.state == OTA_FAILED) { s_ota.state = OTA_IDLE; s_ota.note[0] = 0; }
     xSemaphoreGive(s_lock);
     return send_json(r, NULL, "{\"ok\":true}");
+}
+
+static esp_err_t h_mqtt_get(httpd_req_t *r) {
+    if (!session_ok(r)) return deny(r);
+    mqtt_cfg_t c; mqtt_obs_get_cfg(&c);
+    char b[512]; jb_t j = {b, sizeof b, 0}; b[0] = 0;
+    jp(&j, "{\"on\":%s,\"lm_on\":%s,\"c_on\":%s,\"iata\":", c.on ? "true" : "false", c.lm_on ? "true" : "false", c.c_on ? "true" : "false");
+    js(&j, c.iata); jp(&j, ",\"c_url\":"); js(&j, c.c_url); jp(&j, ",\"c_auth\":%u,\"c_user\":", c.c_auth); js(&j, c.c_user);
+    jp(&j, ",\"c_pass_set\":%s}", c.c_pass_set ? "true" : "false");
+    return send_json(r, NULL, b);
+}
+static bool jbool(const cJSON *o, const char *k, bool d) { const cJSON *v = cJSON_GetObjectItemCaseSensitive(o, k); return cJSON_IsBool(v) ? cJSON_IsTrue(v) : d; }
+static bool jstr(const cJSON *o, const char *k, char *out, size_t n) {
+    const cJSON *v = cJSON_GetObjectItemCaseSensitive(o, k);
+    if (!cJSON_IsString(v) || !v->valuestring || strlen(v->valuestring) >= n) return false;
+    strlcpy(out, v->valuestring, n); return true;
+}
+static esp_err_t h_mqtt_post(httpd_req_t *r) {
+    if (!session_ok(r) || !post_ok(r)) return deny(r);
+    if (r->content_len == 0 || r->content_len > 1024) return send_json(r, "400 Bad Request", "{\"ok\":false,\"msg\":\"Bad request\"}");
+    char *body = (char *)calloc(1, r->content_len + 1);
+    if (!body) return send_json(r, "503 Service Unavailable", "{}");
+    int got = 0;
+    while (got < (int)r->content_len) { int k = httpd_req_recv(r, body + got, r->content_len - got); if (k <= 0) { free(body); return ESP_FAIL; } got += k; }
+    cJSON *o = cJSON_ParseWithLength(body, r->content_len);
+    memset(body, 0, r->content_len); free(body);
+    if (!cJSON_IsObject(o)) { cJSON_Delete(o); return send_json(r, "400 Bad Request", "{\"ok\":false,\"msg\":\"Bad request\"}"); }
+    mqtt_cfg_t c; mqtt_obs_get_cfg(&c);
+    c.on = jbool(o, "on", c.on); c.lm_on = jbool(o, "lm_on", c.lm_on); c.c_on = jbool(o, "c_on", c.c_on);
+    char err[96] = "Value too long";
+    bool ok = jstr(o, "iata", c.iata, sizeof c.iata) && jstr(o, "c_url", c.c_url, sizeof c.c_url) && jstr(o, "c_user", c.c_user, sizeof c.c_user);
+    const cJSON *a = cJSON_GetObjectItemCaseSensitive(o, "c_auth");
+    if (ok && cJSON_IsNumber(a) && a->valueint >= 0 && a->valueint <= MQTT_AUTH_USERPASS) c.c_auth = (uint8_t)a->valueint; else ok = false;
+    char pw[96]; const char *newpw = NULL;
+    if (ok && jbool(o, "c_pass_clear", false)) { pw[0] = 0; newpw = pw; }
+    else if (ok && jstr(o, "c_pass", pw, sizeof pw) && pw[0]) newpw = pw;
+    if (ok) ok = mqtt_obs_set_cfg(&c, newpw, err, sizeof err);
+    memset(pw, 0, sizeof pw);
+    { cJSON *pv = cJSON_GetObjectItemCaseSensitive(o, "c_pass"); if (cJSON_IsString(pv) && pv->valuestring) memset(pv->valuestring, 0, strlen(pv->valuestring)); }
+    cJSON_Delete(o);
+    char out[160]; jb_t j = {out, sizeof out, 0}; out[0] = 0;
+    jp(&j, "{\"ok\":%s,\"msg\":", ok ? "true" : "false"); js(&j, ok ? "Saved" : err); jp(&j, "}");
+    return send_json(r, ok ? NULL : "400 Bad Request", out);
 }
 
 // Is this the start of a Hoptics P4 app image for this chip? (ESP-IDF re-checks everything incl. the hash at the end.)
@@ -432,7 +481,7 @@ extern "C" void web_start(void) {
     httpd_ssl_config_t cf = HTTPD_SSL_CONFIG_DEFAULT();
     cf.servercert = (const uint8_t *)crt; cf.servercert_len = strlen(crt) + 1;
     cf.prvtkey_pem = (const uint8_t *)key; cf.prvtkey_len = strlen(key) + 1;
-    cf.httpd.max_uri_handlers = 10;
+    cf.httpd.max_uri_handlers = 12;
     cf.httpd.max_open_sockets = 4;
     cf.httpd.lru_purge_enable = false;   // never drop an upload in progress to make room for a new connection
     cf.httpd.stack_size = 12288;
@@ -447,6 +496,7 @@ extern "C" void web_start(void) {
         {"/", HTTP_GET, h_index, NULL}, {"/app.css", HTTP_GET, h_css, NULL}, {"/app.js", HTTP_GET, h_js, NULL},
         {"/api/login", HTTP_POST, h_login, NULL}, {"/api/logout", HTTP_POST, h_logout, NULL},
         {"/api/status", HTTP_GET, h_status, NULL}, {"/api/ota", HTTP_POST, h_ota, NULL}, {"/api/ota/cancel", HTTP_POST, h_ota_cancel, NULL},
+        {"/api/mqtt", HTTP_GET, h_mqtt_get, NULL}, {"/api/mqtt", HTTP_POST, h_mqtt_post, NULL},
     };
     for (size_t i = 0; i < sizeof U / sizeof U[0]; i++) httpd_register_uri_handler(s_srv, &U[i]);
     ESP_LOGI(TAG, "dashboard on https port 443");

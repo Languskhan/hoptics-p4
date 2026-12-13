@@ -1,0 +1,335 @@
+// Live map. OSM tile policy: tiles are only fetched for the area on screen (never bulk), one at a time, with an
+// identifying User-Agent, cached on the SD card and shown with "© OpenStreetMap contributors".
+// Security: only https://tile.openstreetmap.org (CA-checked), responses size-capped, a tile is cached only after
+// it decodes as a 256x256 PNG, file paths are built from numbers we compute (never from network data).
+#include <string.h>
+#include <stdio.h>
+#include <math.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "freertos/semphr.h"
+#include "esp_log.h"
+#include "esp_timer.h"
+#include "esp_heap_caps.h"
+#include "esp_app_desc.h"
+#include "esp_http_client.h"
+#include "esp_crt_bundle.h"
+#include "esp_lvgl_port.h"
+extern "C" unsigned lodepng_decode24(unsigned char **out, unsigned *w, unsigned *h, const unsigned char *in, size_t insize);   // LVGL's lodepng (C)
+#include "node.h"
+#include "net.h"
+#include "hw.h"
+#include "map.h"
+
+static const char *TAG = "MAP";
+#define TS 256
+#define NCACHE 32
+#define NWANT 24
+#define MAX_PNG (200 * 1024)
+#define ZMIN 3
+#define ZMAX 17
+#define NMARK 160
+
+// ---------------- Web Mercator (pixels at zoom z) ----------------
+static double lon2px(double lon, int z) { return (lon + 180.0) / 360.0 * (TS << z); }
+static double lat2px(double lat, int z) {
+    if (lat > 85.0511) lat = 85.0511;
+    if (lat < -85.0511) lat = -85.0511;
+    double r = lat * M_PI / 180.0;
+    return (1.0 - log(tan(r) + 1.0 / cos(r)) / M_PI) / 2.0 * (TS << z);
+}
+
+// ---------------- tile cache (touched only with the LVGL lock held) ----------------
+typedef struct { int z, x, y; bool valid; uint32_t used; uint16_t *px; lv_image_dsc_t dsc; } tile_t;
+static tile_t s_tiles[NCACHE];
+static uint32_t s_use_clock;
+static tile_t *cache_find(int z, int x, int y) {
+    for (int i = 0; i < NCACHE; i++) if (s_tiles[i].valid && s_tiles[i].z == z && s_tiles[i].x == x && s_tiles[i].y == y) return &s_tiles[i];
+    return NULL;
+}
+
+// ---------------- wanted list (UI writes, loader reads) ----------------
+typedef struct { int z, x, y; } tkey_t;
+static SemaphoreHandle_t s_wlock;
+static tkey_t s_want[NWANT]; static int s_want_n;
+typedef struct { tkey_t k; int64_t until; } fail_t;
+static fail_t s_fail[32]; static int s_fail_i;
+
+// ---------------- view state (LVGL lock) ----------------
+static lv_obj_t *s_view, *s_status, **s_img;
+static int s_w, s_h, s_cols, s_rows, s_z = 9;
+static double s_cx, s_cy;
+static bool s_visible, s_user_moved, s_have_center;
+typedef struct { lv_obj_t *dot, *lbl; } mark_t;
+static mark_t s_mk[NMARK];
+static lv_obj_t *s_me;
+static hx_contact_t *s_ct; static int s_ct_n;
+static volatile int s_loading;
+
+static void relayout(void);
+
+// ---------------- loader task ----------------
+static bool failed_recently(const tkey_t &k) {
+    int64_t now = esp_timer_get_time();
+    for (int i = 0; i < 32; i++) if (s_fail[i].until > now && s_fail[i].k.z == k.z && s_fail[i].k.x == k.x && s_fail[i].k.y == k.y) return true;
+    return false;
+}
+static void mark_failed(const tkey_t &k, int secs) { s_fail[s_fail_i] = {k, esp_timer_get_time() + (int64_t)secs * 1000000}; s_fail_i = (s_fail_i + 1) % 32; }
+
+static int fetch(const tkey_t &k, uint8_t *buf, int cap) {
+    char url[96]; snprintf(url, sizeof url, "https://tile.openstreetmap.org/%d/%d/%d.png", k.z, k.x, k.y);
+    char ua[96]; snprintf(ua, sizeof ua, "HopticsP4/%.24s (MeshCore console; +https://github.com/Languskhan)", esp_app_get_description()->version);
+    esp_http_client_config_t c = {};
+    c.url = url; c.user_agent = ua; c.timeout_ms = 10000; c.crt_bundle_attach = esp_crt_bundle_attach;
+    c.disable_auto_redirect = true; c.buffer_size = 2048;
+    esp_http_client_handle_t h = esp_http_client_init(&c);
+    if (!h) return -1;
+    int n = -1;
+    if (esp_http_client_open(h, 0) == ESP_OK) {
+        int64_t cl = esp_http_client_fetch_headers(h);
+        int st = esp_http_client_get_status_code(h);
+        if (st == 200 && cl <= cap) {
+            int got = 0, r;
+            while (got < cap && (r = esp_http_client_read(h, (char *)buf + got, cap - got)) > 0) got += r;
+            if (got > 8 && (cl < 0 || got == cl) && got < cap) n = got;
+        } else ESP_LOGW(TAG, "tile %d/%d/%d: HTTP %d", k.z, k.x, k.y, st);
+    }
+    esp_http_client_cleanup(h);
+    return n;
+}
+static void mkdirs(int z, int x) {
+    char p[48];
+    snprintf(p, sizeof p, "/sd/tiles"); mkdir(p, 0755);
+    snprintf(p, sizeof p, "/sd/tiles/%d", z); mkdir(p, 0755);
+    snprintf(p, sizeof p, "/sd/tiles/%d/%d", z, x); mkdir(p, 0755);
+}
+static bool decode(const uint8_t *png, int n, uint16_t *out) {
+    unsigned char *rgb = NULL; unsigned w = 0, h = 0;
+    unsigned e = lodepng_decode24(&rgb, &w, &h, png, (size_t)n);
+    bool ok = !e && rgb && w == TS && h == TS;
+    if (ok) for (int i = 0; i < TS * TS; i++) {
+        const unsigned char *p = rgb + 3 * i;
+        out[i] = (uint16_t)(((p[0] >> 3) << 11) | ((p[1] >> 2) << 5) | (p[2] >> 3));
+    }
+    if (rgb) lv_free(rgb);
+    return ok;
+}
+
+static void loader_task(void *) {
+    uint8_t *png = (uint8_t *)heap_caps_malloc(MAX_PNG, MALLOC_CAP_SPIRAM);
+    uint16_t *scratch = (uint16_t *)heap_caps_malloc(TS * TS * 2, MALLOC_CAP_SPIRAM);
+    if (!png || !scratch) { ESP_LOGE(TAG, "no memory"); vTaskDelete(NULL); return; }
+    // SD card after ESP-Hosted has started the shared SDMMC controller (a few seconds after boot)
+    for (int i = 0; i < 8 && !hw_sd_mount(); i++) vTaskDelay(pdMS_TO_TICKS(4000));
+    if (!hw_sd_ok()) ESP_LOGW(TAG, "no SD card: map tiles won't be saved");
+    for (;;) {
+        tkey_t k; bool have = false; int left = 0;
+        xSemaphoreTake(s_wlock, portMAX_DELAY);
+        for (int i = 0; i < s_want_n; i++) if (!failed_recently(s_want[i])) { if (!have) { k = s_want[i]; have = true; } left++; }
+        xSemaphoreGive(s_wlock);
+        s_loading = left;
+        if (!have) { vTaskDelay(pdMS_TO_TICKS(200)); continue; }
+
+        char path[48]; snprintf(path, sizeof path, "/sd/tiles/%d/%d/%d.png", k.z, k.x, k.y);
+        int n = -1; bool from_net = false;
+        if (hw_sd_ok()) {
+            FILE *f = fopen(path, "rb");
+            if (f) { n = (int)fread(png, 1, MAX_PNG, f); fclose(f); if (n >= MAX_PNG) n = -1; }
+        }
+        if (n <= 0) {
+            net_status_t ns; net_get_status(&ns);
+            if (!ns.connected) { mark_failed(k, 15); continue; }
+            n = fetch(k, png, MAX_PNG); from_net = true;
+            if (n <= 0) { mark_failed(k, 60); continue; }
+        }
+        if (!decode(png, n, scratch)) {
+            ESP_LOGW(TAG, "bad tile %d/%d/%d", k.z, k.x, k.y);
+            if (!from_net) remove(path);
+            mark_failed(k, 300); continue;
+        }
+        if (from_net && hw_sd_ok()) {                     // keep it for offline use: write .tmp then rename
+            mkdirs(k.z, k.x);
+            char tmp[48]; snprintf(tmp, sizeof tmp, "/sd/tiles/%d/%d/%d.tmp", k.z, k.x, k.y);
+            FILE *f = fopen(tmp, "wb");
+            if (f) { bool w = fwrite(png, 1, n, f) == (size_t)n; fclose(f); if (w) { remove(path); rename(tmp, path); } else remove(tmp); }
+        }
+        // hand the pixels to the cache: swap buffers with the least recently used slot
+        if (lvgl_port_lock(1000)) {
+            if (!cache_find(k.z, k.x, k.y)) {
+                tile_t *t = &s_tiles[0];
+                for (int i = 0; i < NCACHE; i++) { if (!s_tiles[i].valid) { t = &s_tiles[i]; break; } if (s_tiles[i].used < t->used) t = &s_tiles[i]; }
+                if (t->valid) lv_image_cache_drop(&t->dsc);
+                uint16_t *old = t->px; t->px = scratch; scratch = old;
+                if (!scratch) scratch = (uint16_t *)heap_caps_malloc(TS * TS * 2, MALLOC_CAP_SPIRAM);
+                t->z = k.z; t->x = k.x; t->y = k.y; t->valid = true; t->used = ++s_use_clock;
+                memset(&t->dsc, 0, sizeof t->dsc);
+                t->dsc.header.magic = LV_IMAGE_HEADER_MAGIC; t->dsc.header.cf = LV_COLOR_FORMAT_RGB565;
+                t->dsc.header.w = TS; t->dsc.header.h = TS; t->dsc.header.stride = TS * 2;
+                t->dsc.data_size = TS * TS * 2; t->dsc.data = (const uint8_t *)t->px;
+                if (s_visible) relayout();
+            }
+            lvgl_port_unlock();
+        }
+        if (!scratch) { vTaskDelay(pdMS_TO_TICKS(1000)); scratch = (uint16_t *)heap_caps_malloc(TS * TS * 2, MALLOC_CAP_SPIRAM); }
+        if (from_net) vTaskDelay(pdMS_TO_TICKS(100));   // be gentle with the tile server
+    }
+}
+
+// ---------------- drawing (LVGL lock held) ----------------
+static lv_color_t type_color(uint8_t t) {
+    switch (t) { case 2: return lv_color_hex(0xF59E0B); case 3: return lv_color_hex(0xA78BFA); case 1: return lv_color_hex(0x34D399); default: return lv_color_hex(0x7A8A9A); }
+}
+static void relayout(void) {
+    if (!s_view) return;
+    const int world = TS << s_z;
+    double ox = s_cx - s_w / 2.0, oy = s_cy - s_h / 2.0;
+    int tx0 = (int)floor(ox / TS), ty0 = (int)floor(oy / TS);
+    tkey_t want[NWANT]; int nw = 0;
+    for (int r = 0; r < s_rows; r++) for (int c = 0; c < s_cols; c++) {
+        lv_obj_t *im = s_img[r * s_cols + c];
+        int tx = tx0 + c, ty = ty0 + r;
+        int sx = (int)lround(tx * (double)TS - ox), sy = (int)lround(ty * (double)TS - oy);
+        if (ty < 0 || ty >= (1 << s_z) || sx >= s_w || sy >= s_h || sx + TS <= 0 || sy + TS <= 0) { lv_obj_add_flag(im, LV_OBJ_FLAG_HIDDEN); continue; }
+        int wx = ((tx % (1 << s_z)) + (1 << s_z)) % (1 << s_z);
+        tile_t *t = cache_find(s_z, wx, ty);
+        lv_obj_set_pos(im, sx, sy);
+        if (t) {
+            t->used = ++s_use_clock;
+            if (lv_image_get_src(im) != &t->dsc) lv_image_set_src(im, &t->dsc);
+            lv_obj_clear_flag(im, LV_OBJ_FLAG_HIDDEN);
+        } else {
+            lv_obj_add_flag(im, LV_OBJ_FLAG_HIDDEN);
+            if (nw < NWANT) want[nw++] = {s_z, wx, ty};
+        }
+    }
+    xSemaphoreTake(s_wlock, portMAX_DELAY); memcpy(s_want, want, sizeof(tkey_t) * nw); s_want_n = nw; xSemaphoreGive(s_wlock);
+
+    // markers
+    int m = 0;
+    for (int i = 0; i < s_ct_n && m < NMARK; i++) {
+        const hx_contact_t *c = &s_ct[i];
+        if (!c->lat && !c->lon) continue;
+        double px = lon2px(c->lon / 1e6, s_z) - ox, py = lat2px(c->lat / 1e6, s_z) - oy;
+        if (px < 0 && px + world < s_w) px += world; else if (px > s_w && px - world >= 0) px -= world;
+        if (px < -6 || py < -6 || px > s_w + 6 || py > s_h + 6) continue;
+        mark_t *k = &s_mk[m++];
+        lv_obj_set_pos(k->dot, (int)px - 6, (int)py - 6);
+        lv_obj_set_style_bg_color(k->dot, type_color(c->type), 0);
+        lv_obj_clear_flag(k->dot, LV_OBJ_FLAG_HIDDEN);
+        if (s_z >= 11 || c->type != 2) {
+            if (strcmp(lv_label_get_text(k->lbl), c->name)) lv_label_set_text(k->lbl, c->name);
+            lv_obj_set_pos(k->lbl, (int)px + 9, (int)py - 9);
+            lv_obj_clear_flag(k->lbl, LV_OBJ_FLAG_HIDDEN);
+        } else lv_obj_add_flag(k->lbl, LV_OBJ_FLAG_HIDDEN);
+    }
+    for (; m < NMARK; m++) { lv_obj_add_flag(s_mk[m].dot, LV_OBJ_FLAG_HIDDEN); lv_obj_add_flag(s_mk[m].lbl, LV_OBJ_FLAG_HIDDEN); }
+
+    hx_status_t st; hx_get_status(&st);
+    if (st.gps_fix) {
+        double px = lon2px(st.lon, s_z) - ox, py = lat2px(st.lat, s_z) - oy;
+        lv_obj_set_pos(s_me, (int)px - 9, (int)py - 9);
+        if (px > -9 && py > -9 && px < s_w + 9 && py < s_h + 9) lv_obj_clear_flag(s_me, LV_OBJ_FLAG_HIDDEN); else lv_obj_add_flag(s_me, LV_OBJ_FLAG_HIDDEN);
+    } else lv_obj_add_flag(s_me, LV_OBJ_FLAG_HIDDEN);
+}
+
+static void center_on(double lat, double lon, int z) { s_z = z; s_cx = lon2px(lon, z); s_cy = lat2px(lat, z); s_have_center = true; }
+static void clamp(void) {
+    const double world = (double)(TS << s_z);
+    s_cx = fmod(fmod(s_cx, world) + world, world);
+    if (s_cy < 0) s_cy = 0;
+    if (s_cy > world) s_cy = world;
+}
+static void drag_cb(lv_event_t *) {
+    lv_point_t v; lv_indev_get_vect(lv_indev_active(), &v);
+    if (!v.x && !v.y) return;
+    s_cx -= v.x; s_cy -= v.y; s_user_moved = true; clamp(); relayout();
+}
+static void zoom(int d) {
+    int nz = s_z + d; if (nz < ZMIN || nz > ZMAX) return;
+    if (d > 0) { s_cx *= 2; s_cy *= 2; } else { s_cx /= 2; s_cy /= 2; }
+    s_z = nz; clamp(); relayout();
+}
+static void zin_cb(lv_event_t *) { zoom(1); }
+static void zout_cb(lv_event_t *) { zoom(-1); }
+static void me_cb(lv_event_t *) {
+    hx_status_t st; hx_get_status(&st);
+    if (!st.gps_fix) return;
+    center_on(st.lat, st.lon, s_z < 12 ? 12 : s_z); s_user_moved = false; relayout();
+}
+static lv_obj_t *mapbtn(lv_obj_t *p, int x, int y, const char *t, lv_event_cb_t cb) {
+    lv_obj_t *b = lv_button_create(p); lv_obj_set_pos(b, x, y); lv_obj_set_size(b, 56, 56);
+    lv_obj_set_style_bg_color(b, lv_color_hex(0x121A24), 0); lv_obj_set_style_bg_opa(b, LV_OPA_90, 0);
+    lv_obj_set_style_radius(b, 12, 0); lv_obj_set_style_border_color(b, lv_color_hex(0x1F2C3A), 0); lv_obj_set_style_border_width(b, 1, 0);
+    lv_obj_t *l = lv_label_create(b); lv_label_set_text(l, t); lv_obj_set_style_text_font(l, &lv_font_montserrat_24, 0); lv_obj_center(l);
+    lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, NULL);
+    return b;
+}
+
+extern "C" void map_build(lv_obj_t *page, int w, int h) {
+    s_wlock = xSemaphoreCreateMutex();
+    s_w = w; s_h = h; s_cols = w / TS + 2; s_rows = h / TS + 2;
+    s_ct = (hx_contact_t *)heap_caps_calloc(HX_CONTACTS_MAX, sizeof(hx_contact_t), MALLOC_CAP_SPIRAM);
+    s_img = (lv_obj_t **)heap_caps_calloc(s_cols * s_rows, sizeof(lv_obj_t *), MALLOC_CAP_SPIRAM);
+
+    s_view = lv_obj_create(page);
+    lv_obj_set_pos(s_view, 0, 0); lv_obj_set_size(s_view, w, h);
+    lv_obj_set_style_bg_color(s_view, lv_color_hex(0x0E151D), 0); lv_obj_set_style_border_width(s_view, 0, 0);
+    lv_obj_set_style_radius(s_view, 0, 0); lv_obj_set_style_pad_all(s_view, 0, 0);
+    lv_obj_clear_flag(s_view, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_event_cb(s_view, drag_cb, LV_EVENT_PRESSING, NULL);
+    for (int i = 0; i < s_cols * s_rows; i++) { s_img[i] = lv_image_create(s_view); lv_obj_add_flag(s_img[i], LV_OBJ_FLAG_HIDDEN); }
+    for (int i = 0; i < NMARK; i++) {
+        lv_obj_t *d = lv_obj_create(s_view); lv_obj_set_size(d, 12, 12); lv_obj_set_style_radius(d, 6, 0);
+        lv_obj_set_style_border_color(d, lv_color_hex(0x0B0F14), 0); lv_obj_set_style_border_width(d, 2, 0);
+        lv_obj_clear_flag(d, (lv_obj_flag_t)(LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE)); lv_obj_add_flag(d, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_t *l = lv_label_create(s_view); lv_obj_set_style_text_font(l, &lv_font_montserrat_14, 0);
+        lv_obj_set_style_text_color(l, lv_color_hex(0xFFFFFF), 0); lv_obj_set_style_bg_color(l, lv_color_hex(0x0B0F14), 0);
+        lv_obj_set_style_bg_opa(l, LV_OPA_60, 0); lv_obj_set_style_pad_hor(l, 3, 0);
+        lv_obj_add_flag(l, LV_OBJ_FLAG_HIDDEN);
+        s_mk[i] = {d, l};
+    }
+    s_me = lv_obj_create(s_view); lv_obj_set_size(s_me, 18, 18); lv_obj_set_style_radius(s_me, 9, 0);
+    lv_obj_set_style_bg_color(s_me, lv_color_hex(0x22D3EE), 0); lv_obj_set_style_border_color(s_me, lv_color_hex(0xFFFFFF), 0);
+    lv_obj_set_style_border_width(s_me, 3, 0); lv_obj_clear_flag(s_me, (lv_obj_flag_t)(LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE));
+    lv_obj_add_flag(s_me, LV_OBJ_FLAG_HIDDEN);
+
+    mapbtn(page, w - 68, 12, LV_SYMBOL_PLUS, zin_cb);
+    mapbtn(page, w - 68, 76, LV_SYMBOL_MINUS, zout_cb);
+    mapbtn(page, w - 68, 140, LV_SYMBOL_GPS, me_cb);
+    lv_obj_t *a = lv_label_create(page); lv_label_set_text(a, "\xC2\xA9 OpenStreetMap contributors");
+    lv_obj_set_style_text_font(a, &lv_font_montserrat_14, 0); lv_obj_set_style_text_color(a, lv_color_hex(0x0B0F14), 0);
+    lv_obj_set_style_bg_color(a, lv_color_hex(0xFFFFFF), 0); lv_obj_set_style_bg_opa(a, LV_OPA_70, 0); lv_obj_set_style_pad_hor(a, 4, 0);
+    lv_obj_align(a, LV_ALIGN_BOTTOM_RIGHT, -4, -4);
+    s_status = lv_label_create(page); lv_obj_set_style_text_font(s_status, &lv_font_montserrat_16, 0);
+    lv_obj_set_style_text_color(s_status, lv_color_hex(0xD8E1EA), 0); lv_obj_set_style_bg_color(s_status, lv_color_hex(0x0B0F14), 0);
+    lv_obj_set_style_bg_opa(s_status, LV_OPA_70, 0); lv_obj_set_style_pad_all(s_status, 6, 0); lv_obj_set_pos(s_status, 8, 8);
+    lv_label_set_text(s_status, "");
+
+    center_on(38.58, -121.49, 9);                    // Sacramento until GPS has a fix
+    s_have_center = false;
+    xTaskCreatePinnedToCore(loader_task, "maptiles", 8192, NULL, 2, NULL, 0);
+}
+
+extern "C" void map_show(bool v) {
+    s_visible = v;
+    if (v) { s_ct_n = hx_get_contacts(s_ct, HX_CONTACTS_MAX); relayout(); }
+    else { xSemaphoreTake(s_wlock, portMAX_DELAY); s_want_n = 0; xSemaphoreGive(s_wlock); }
+}
+
+extern "C" void map_tick(void) {
+    if (!s_visible) return;
+    static int n = 0;
+    hx_status_t st; hx_get_status(&st);
+    if (!s_have_center && !s_user_moved && st.gps_fix) { center_on(st.lat, st.lon, 12); relayout(); }
+    if (++n % 5 == 0) { s_ct_n = hx_get_contacts(s_ct, HX_CONTACTS_MAX); relayout(); }
+    net_status_t ns; net_get_status(&ns);
+    char b[96];
+    int left = s_loading;
+    if (!hw_sd_ok() && !ns.connected) snprintf(b, sizeof b, "No SD card and no Wi-Fi: map tiles can't load");
+    else if (left && !ns.connected) snprintf(b, sizeof b, "Offline: only saved tiles show");
+    else if (left) snprintf(b, sizeof b, "Loading %d tiles...", left);
+    else snprintf(b, sizeof b, "Zoom %d%s", s_z, hw_sd_ok() ? "" : "  (no SD card: tiles aren't saved)");
+    lv_label_set_text(s_status, b);
+}

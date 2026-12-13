@@ -13,6 +13,7 @@
 #include "esp_app_desc.h"
 #include "net.h"
 #include "web.h"
+#include "map.h"
 
 // ---- look ----
 #define C_BG    lv_color_hex(0x0B0F14)
@@ -33,8 +34,8 @@
 #define CONTENT_H (600 - TOP_H)
 #define KB_H 250
 
-enum { P_HOME, P_CHAT, P_CONTACTS, P_RADIO, P_SETTINGS, P_COUNT };
-static const char *NAV[P_COUNT] = {LV_SYMBOL_HOME "\nHome", LV_SYMBOL_ENVELOPE "\nChat", LV_SYMBOL_LIST "\nContacts",
+enum { P_HOME, P_CHAT, P_MAP, P_CONTACTS, P_RADIO, P_SETTINGS, P_COUNT };
+static const char *NAV[P_COUNT] = {LV_SYMBOL_HOME "\nHome", LV_SYMBOL_ENVELOPE "\nChat", LV_SYMBOL_IMAGE "\nMap", LV_SYMBOL_LIST "\nContacts",
                                    LV_SYMBOL_WIFI "\nRadio", LV_SYMBOL_SETTINGS "\nSettings"};
 
 static lv_obj_t *s_pages[P_COUNT], *s_nav[P_COUNT], *s_kb, *s_top_name, *s_top_right, *s_toast, *s_setup;
@@ -122,6 +123,7 @@ static void chat_open_chan(int idx);
 static void show_page(int p) {
     if (p < 0 || p >= P_COUNT) return;
     s_page = p; kb_hide();
+    map_show(p == P_MAP);
     for (int i = 0; i < P_COUNT; i++) {
         if (i == p) lv_obj_clear_flag(s_pages[i], LV_OBJ_FLAG_HIDDEN); else lv_obj_add_flag(s_pages[i], LV_OBJ_FLAG_HIDDEN);
         lv_obj_set_style_bg_color(s_nav[i], i == p ? C_LINE : C_RAIL, 0);
@@ -559,6 +561,7 @@ static void refresh(lv_timer_t *) {
     if (!st.named && lv_obj_has_flag(s_setup, LV_OBJ_FLAG_HIDDEN) == false) {} // setup stays up until named
 
     wifi_refresh(now_ms);
+    { static uint64_t mt = 0; if (now_ms - mt >= 1000) { mt = now_ms; map_tick(); } }
     uint32_t ch = hx_change_counter();
     bool changed = ch != s_seen_change; s_seen_change = ch;
 
@@ -659,7 +662,7 @@ void ui_start(void) {
     lv_obj_set_style_pad_all(rail, 6, 0); lv_obj_clear_flag(rail, LV_OBJ_FLAG_SCROLLABLE);
     for (int i = 0; i < P_COUNT; i++) {
         lv_obj_t *b = lv_button_create(rail);
-        lv_obj_set_pos(b, 0, i * 104); lv_obj_set_size(b, RAIL_W - 12, 96);
+        lv_obj_set_pos(b, 0, i * 90); lv_obj_set_size(b, RAIL_W - 12, 84);
         lv_obj_set_style_bg_color(b, C_RAIL, 0); lv_obj_set_style_shadow_width(b, 0, 0); lv_obj_set_style_radius(b, 12, 0);
         lv_obj_t *l = lv_label_create(b); lv_label_set_text(l, NAV[i]); lv_obj_center(l);
         lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0); lv_obj_set_style_text_font(l, &lv_font_montserrat_16, 0);
@@ -676,6 +679,7 @@ void ui_start(void) {
     }
     build_home(s_pages[P_HOME]); build_chat(s_pages[P_CHAT]); build_contacts(s_pages[P_CONTACTS]);
     build_radio(s_pages[P_RADIO]); build_settings(s_pages[P_SETTINGS]);
+    map_build(s_pages[P_MAP], CONTENT_W, CONTENT_H);
 
     // keyboard (shared)
     s_kb = lv_keyboard_create(scr);

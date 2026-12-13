@@ -7,6 +7,7 @@
 #include "hw.h"
 #include "ui.h"
 #include "net.h"
+#include "mqtt_obs.h"
 #include "esp_ota_ops.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -24,7 +25,8 @@ extern "C" void app_main(void) {
     if (display_ok) { ui_start(); hw_backlight(80); }
     hw_sound_init();
     hw_gps_start();
-    net_start();                                                   // Wi-Fi + web dashboard (if turned on)
+    net_start();
+    mqtt_obs_start();                                              // observer uploads (off until turned on)                                                   // Wi-Fi + web dashboard (if turned on)
     ESP_LOGI("MAIN", "Hoptics P4 Console %s started, radio %s", esp_app_get_description()->version, radio ? "OK" : "NOT FOUND");
 
     // After a Wi-Fi update the bootloader waits for this app to confirm itself. Only confirm after

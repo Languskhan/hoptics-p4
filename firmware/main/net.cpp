@@ -14,6 +14,8 @@
 #include "nvs.h"
 #include "net.h"
 #include "web.h"
+#include "node.h"
+#include "esp_netif_sntp.h"
 
 static const char *TAG = "NET";
 
@@ -192,7 +194,15 @@ static void net_task(void *) {
             s_need_retry = false;
             if (s_st.enabled && s_started && s_st.have_creds) { s_retry_at = esp_timer_get_time() + (int64_t)s_backoff_s * 1000000; if (s_backoff_s < 60) s_backoff_s *= 2; }
         }
-        if (s_got_ip) { s_got_ip = false; s_backoff_s = 2; s_retry_at = 0; web_start(); }
+        if (s_got_ip) {
+            s_got_ip = false; s_backoff_s = 2; s_retry_at = 0; web_start();
+            static bool sntp_on = false;                  // internet time (GPS also sets it); used for MQTT logins
+            if (!sntp_on) {
+                esp_sntp_config_t sc = ESP_NETIF_SNTP_DEFAULT_CONFIG("pool.ntp.org");
+                sc.sync_cb = [](struct timeval *tv) { if (tv) hx_node_set_time((uint32_t)tv->tv_sec); };
+                sntp_on = esp_netif_sntp_init(&sc) == ESP_OK;
+            }
+        }
         if (s_retry_at && esp_timer_get_time() >= s_retry_at) { s_retry_at = 0; do_connect(); }
     }
 }

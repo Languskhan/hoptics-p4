@@ -255,3 +255,29 @@ static void gps_task(void *) {
 }
 
 void hw_gps_start(void) { xTaskCreate(gps_task, "gps", 4096, NULL, 3, NULL); }
+
+// ---------------- microSD (slot 0, 1-bit: CLK43 CMD44 D0 39) ----------------
+#include "driver/sdmmc_host.h"
+#include "sdmmc_cmd.h"
+#include "esp_vfs_fat.h"
+static volatile bool s_sd_ok;
+bool hw_sd_ok(void) { return s_sd_ok; }
+// The SDMMC controller is shared with ESP-Hosted (C6 on slot 1). Hosted starts the controller, so the SD card
+// must NOT start or stop it again (Espressif host_sdcard_with_hosted example / IDF issue 16233).
+static esp_err_t sd_host_init_noop(void) { return ESP_OK; }
+static esp_err_t sd_host_deinit_noop(void) { return ESP_OK; }
+bool hw_sd_mount(void) {
+    if (s_sd_ok) return true;
+    esp_vfs_fat_sdmmc_mount_config_t mc = {};
+    mc.format_if_mount_failed = false; mc.max_files = 4; mc.allocation_unit_size = 16 * 1024;
+    sdmmc_slot_config_t sc = SDMMC_SLOT_CONFIG_DEFAULT();
+    sc.clk = (gpio_num_t)HX_PIN_SD_CLK; sc.cmd = (gpio_num_t)HX_PIN_SD_CMD; sc.d0 = (gpio_num_t)HX_PIN_SD_D0; sc.width = 1;
+    sc.flags |= SDMMC_SLOT_FLAG_INTERNAL_PULLUP;
+    sdmmc_host_t h = SDMMC_HOST_DEFAULT(); h.slot = SDMMC_HOST_SLOT_0; h.max_freq_khz = SDMMC_FREQ_HIGHSPEED;
+    h.init = &sd_host_init_noop; h.deinit = &sd_host_deinit_noop;
+    sdmmc_card_t *card = NULL;
+    esp_err_t e = esp_vfs_fat_sdmmc_mount("/sd", &h, &sc, &mc, &card);
+    if (e == ESP_OK) { s_sd_ok = true; ESP_LOGI(TAG, "SD card mounted at /sd"); }
+    else ESP_LOGW(TAG, "SD card not ready (%s)", esp_err_to_name(e));
+    return s_sd_ok;
+}

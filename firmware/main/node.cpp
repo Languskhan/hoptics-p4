@@ -32,6 +32,8 @@
 
 #include "board.h"
 #include "node.h"
+#include "mqtt_obs.h"
+#include <sys/time.h>
 
 static const char *TAG = "NODE";
 
@@ -402,6 +404,19 @@ private:
             const uint8_t *last = pkt->path + (p.hops - 1) * p.hash_size;
             for (int k = 0; k < p.hash_size; k++) snprintf(p.via + 2 * k, 3, "%02X", last[k]);
         }
+        if (mqtt_obs_wanted()) {                  // observer upload copy (static: only the mesh task runs this)
+            static mqtt_pkt_t m;
+            int n = pkt->writeTo(m.raw);
+            if (n > 0 && n <= MQTT_RAW_MAX) {
+                m.len = (uint16_t)n; m.tx = tx; m.ptype = p.ptype; m.direct = pkt->isRouteDirect();
+                m.hash_size = p.hash_size; m.hops = p.hops; m.payload_len = pkt->payload_len;
+                int pb = pkt->getPathByteLen(); if (pb > MQTT_PATH_MAX) pb = 0;
+                memcpy(m.path, pkt->path, pb);
+                m.rssi = tx ? NAN : p.rssi; m.snr = tx ? NAN : p.snr; m.score = NAN;
+                uint8_t h[MAX_HASH_SIZE]; pkt->calculatePacketHash(h); memcpy(m.hash, h, 8);
+                mqtt_obs_packet(&m);
+            }
+        }
         xSemaphoreTake(s_lock, portMAX_DELAY);
         s_pkts[s_pkt_head] = p; s_pkt_head = (s_pkt_head + 1) % HX_PKT_HIST; if (s_pkt_count < HX_PKT_HIST) s_pkt_count++;
         bump();
@@ -456,7 +471,14 @@ extern "C" void hx_node_set_position(bool fix, double lat, double lon, uint8_t s
     xSemaphoreGive(s_lock);
 }
 static volatile uint32_t s_gps_time;
-extern "C" void hx_node_set_time(uint32_t t) { if (t > 1700000000u && t < 4000000000u) s_gps_time = t; }
+extern "C" void hx_node_set_time(uint32_t t) {
+    if (t <= 1700000000u || t >= 4000000000u) return;
+    s_gps_time = t;
+    time_t now = time(NULL);
+    if (now < 1700000000 || now - (time_t)t > 2 || (time_t)t - now > 2) { struct timeval tv = { (time_t)t, 0 }; settimeofday(&tv, NULL); }
+}
+extern "C" void hx_node_pubkey(uint8_t out[32]) { if (s_mesh) memcpy(out, s_mesh->self_id.pub_key, 32); else memset(out, 0, 32); }
+extern "C" void hx_node_sign(const uint8_t *msg, int len, uint8_t sig[64]) { s_mesh->self_id.sign(sig, msg, len); }
 
 static void handle(const cmd_t &c) {
     char text[HX_TEXT_MAX]; memcpy(text, c.text, sizeof text); text[sizeof text - 1] = 0;

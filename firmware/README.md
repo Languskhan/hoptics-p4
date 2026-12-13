@@ -2,7 +2,7 @@
 
 A native ESP-IDF MeshCore companion for the CrowPanel Advanced 10.1" (ESP32-P4 rev v1.3) with the SX1262 module. No Arduino framework is used.
 
-**Status: 0.2.3-alpha.** Adds Wi-Fi (via the C6), an HTTPS dashboard with an access code, and Wi-Fi updates that need an on-screen Install tap and roll back on failure. Confirmed on the SMF mesh: it receives packets, its adverts reach other nodes, and GPS fix and time work.
+**Status: 0.3.2-alpha.** Adds an MQTT observer (LetsMesh + a custom server such as SacMesh) and a live map with SD tile cache. Adds Wi-Fi (via the C6), an HTTPS dashboard with an access code, and Wi-Fi updates that need an on-screen Install tap and roll back on failure. Confirmed on the SMF mesh: it receives packets, its adverts reach other nodes, and GPS fix and time work.
 
 ## Features
 - **MeshCore core:** pinned at commit `75b04ef` (vendored in `components/meshcore`), with direct messages, channels and contacts

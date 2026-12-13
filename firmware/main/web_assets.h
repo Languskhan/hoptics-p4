@@ -26,6 +26,17 @@ static const char WEB_INDEX[] = R"HX(<!doctype html>
   <input type="file" id="fw" accept=".bin"> <button id="up">Upload</button> <button id="cancel" hidden>Cancel</button>
   <progress id="prog" max="100" value="0" hidden></progress><p id="omsg" class="msg"></p>
  </div>
+ <div class="card"><h3>MQTT observer</h3>
+  <p>Sends every packet this node hears to the servers below, like an observer repeater. Needs Wi-Fi and the clock set (GPS or internet time).</p>
+  <div class="row"><label><input type="checkbox" id="m_on"> Upload packets</label> <label>Region <input id="m_iata" maxlength="4" size="5"></label></div>
+  <div class="row"><label><input type="checkbox" id="m_lm"> LetsMesh analyzer-us (signs in with this node's key)</label></div>
+  <pre id="m_s1"></pre>
+  <div class="row"><label><input type="checkbox" id="m_con"> Custom server (e.g. SacMesh)</label></div>
+  <div class="row"><input id="m_url" size="42" placeholder="mqtts://host:8883 or wss://host:443/mqtt" maxlength="127">
+   <select id="m_auth"><option value="2">Username + password</option><option value="1">Node key (like LetsMesh)</option><option value="0">No sign-in</option></select></div>
+  <div class="row"><input id="m_user" placeholder="username" maxlength="63" autocomplete="off"> <input id="m_pass" type="password" placeholder="password" maxlength="95" autocomplete="new-password"> <label><input type="checkbox" id="m_clr"> clear saved password</label></div>
+  <button id="m_save">Save</button> <span id="m_msg" class="msg"></span>
+ </div>
  <div class="card"><h3>Live packets</h3><table><thead><tr><th>Age</th><th>Dir</th><th>Type</th><th>Hops</th><th>Via</th><th>RSSI</th><th>SNR</th><th>Bytes</th></tr></thead><tbody id="pk"></tbody></table></div>
  <div class="card"><h3>Contacts</h3><table><thead><tr><th>Name</th><th>Type</th><th>Hops</th><th>Heard</th></tr></thead><tbody id="ct"></tbody></table></div>
 </section>
@@ -44,7 +55,7 @@ pre{margin:0;font:14px ui-monospace,monospace;white-space:pre-wrap}
 table{width:100%;border-collapse:collapse;font:13px ui-monospace,monospace}th,td{text-align:left;padding:3px 6px;border-bottom:1px solid #1f2c3a}
 th{color:#7a8a9a}input{background:#0b0f14;color:#d8e1ea;border:1px solid #1f2c3a;border-radius:8px;padding:8px}
 button{background:#22d3ee;color:#0b0f14;border:0;border-radius:8px;padding:8px 14px;font-weight:600;cursor:pointer}
-button:disabled{opacity:.5}progress{width:100%;margin-top:8px}.msg{color:#f59e0b;min-height:1em}code{color:#22d3ee}
+button:disabled{opacity:.5}progress{width:100%;margin-top:8px}.msg{color:#f59e0b;min-height:1em}code{color:#22d3ee}.row{margin:6px 0;display:flex;gap:10px;flex-wrap:wrap;align-items:center}select{background:#0b0f14;color:#d8e1ea;border:1px solid #1f2c3a;border-radius:8px;padding:8px}
 )HX";
 
 static const char WEB_JS[] = R"HX('use strict';
@@ -52,7 +63,7 @@ const $=id=>document.getElementById(id);
 const H={'X-Hoptics':'1'};
 let timer=null,busy=false;
 function show(logged){$('login').hidden=logged;$('dash').hidden=!logged;$('logout').hidden=!logged;
- if(logged&&!timer){tick();timer=setInterval(tick,2000);} if(!logged&&timer){clearInterval(timer);timer=null;}}
+ if(logged&&!timer){tick();mload();timer=setInterval(tick,2000);} if(!logged&&timer){clearInterval(timer);timer=null;}}
 function row(tb,cells){const tr=document.createElement('tr');for(const c of cells){const td=document.createElement('td');td.textContent=c;tr.appendChild(td);}tb.appendChild(tr);}
 function ago(s){if(s<0)return'-';if(s<90)return s+'s';if(s<5400)return Math.floor(s/60)+'m';if(s<172800)return Math.floor(s/3600)+'h';return Math.floor(s/86400)+'d';}
 async function tick(){
@@ -68,7 +79,18 @@ async function tick(){
  const pk=$('pk');pk.replaceChildren();for(const p of s.packets)row(pk,[ago(p.age),p.tx?'TX':'RX',p.type,p.hops,p.via||'-',p.tx?'':p.rssi.toFixed(0),p.tx?'':p.snr.toFixed(1),p.len]);
  const ct=$('ct');ct.replaceChildren();for(const c of s.contacts)row(ct,[c.name,c.type,c.hops===255?'flood':c.hops,ago(c.heard)]);
  ota(s.ota);
+ if(s.mqtt){const S=s.mqtt.slots,f=x=>x.on?(x.up?`Connected, ${x.sent} packets sent`:x.note||'Connecting...'):'Off';
+  $('m_s1').textContent='LetsMesh: '+f(S[0])+'\nCustom: '+f(S[1])+(s.mqtt.dropped?`\n${s.mqtt.dropped} packets skipped while busy`:'');}
 }
+async function mload(){const r=await fetch('/api/mqtt',{cache:'no-store'});if(!r.ok)return;const c=await r.json();
+ $('m_on').checked=c.on;$('m_lm').checked=c.lm_on;$('m_con').checked=c.c_on;$('m_iata').value=c.iata;$('m_url').value=c.c_url;
+ $('m_auth').value=String(c.c_auth);$('m_user').value=c.c_user;$('m_pass').value='';$('m_clr').checked=false;
+ $('m_pass').placeholder=c.c_pass_set?'password saved (type to change)':'password';}
+$('m_save').addEventListener('click',async()=>{
+ const b={on:$('m_on').checked,lm_on:$('m_lm').checked,c_on:$('m_con').checked,iata:$('m_iata').value.trim().toUpperCase(),
+  c_url:$('m_url').value.trim(),c_auth:Number($('m_auth').value),c_user:$('m_user').value.trim(),c_pass:$('m_pass').value,c_pass_clear:$('m_clr').checked};
+ const r=await fetch('/api/mqtt',{method:'POST',headers:{'X-Hoptics':'1','Content-Type':'application/json'},body:JSON.stringify(b)});
+ const j=await r.json().catch(()=>({}));$('m_msg').textContent=j.msg||('Error '+r.status);if(r.ok)mload();});
 function ota(o){const m=$('omsg'),c=$('cancel');c.hidden=true;
  if(!o)return;
  if(o.state===1){m.textContent=`Receiving... ${o.pct}%`;}

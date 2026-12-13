@@ -6,6 +6,7 @@
 #include <stddef.h>
 
 #define HX_NAME_MAX 32
+#define HX_CONTACTS_MAX 350
 #define HX_TEXT_MAX 160          // MeshCore text payload limit is below this
 #define HX_MSG_HIST 256
 #define HX_PKT_HIST 64
@@ -70,7 +71,9 @@ void hx_cmd_set_name(const char *name);
 void hx_cmd_send_chan(int chan, const char *text);
 void hx_cmd_send_dm(const uint8_t pub6[6], const char *text);
 void hx_cmd_add_hashtag(const char *tag);     // "#test" -> channel keyed by the tag, MeshCore style
-void hx_cmd_save_now(void);                  // flush contacts/channels to NVS now (before a restart)
+void hx_cmd_save_now(void);
+void hx_node_pubkey(uint8_t out[32]);
+void hx_node_sign(const uint8_t *msg, int len, uint8_t sig[64]);   // Ed25519 with the node key (key never leaves)                  // flush contacts/channels to NVS now (before a restart)
 
 // Position/time from GPS (called by the GPS task).
 void hx_node_set_position(bool fix, double lat, double lon, uint8_t sats, float hdop);
