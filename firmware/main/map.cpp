@@ -223,8 +223,9 @@ static void relayout(void) {
 
     // markers: your fleet first (bigger, accent colour, always labelled), then everyone else.
     // A label is skipped if it would overlap one already placed or sit under the zoom buttons.
-    int m = 0, nr = 0;
+    int m = 0, nr = 0, nm = 0;
     static lv_area_t used[NMARK];
+    struct { int x, y; mark_t *k; int used_i; } mp[16];      // fleet markers placed so far (to merge stacked ones)
     for (int pass = 0; pass < 2; pass++)
     for (int i = 0; i < s_ct_n && m < NMARK; i++) {
         const hx_contact_t *c = &s_ct[i];
@@ -235,6 +236,19 @@ static void relayout(void) {
         double px = lon2px(c->lon / 1e6, s_z) - ox, py = lat2px(c->lat / 1e6, s_z) - oy;
         if (px < 0 && px + world < s_w) px += world; else if (px > s_w && px - world >= 0) px -= world;
         if (px < -6 || py < -6 || px > s_w + 6 || py > s_h + 6) continue;
+        if (mine) {                                    // same spot as another of yours: one label, "A + B"
+            int j = 0;
+            for (; j < nm; j++) if ((mp[j].x - (int)px) * (mp[j].x - (int)px) + (mp[j].y - (int)py) * (mp[j].y - (int)py) < 100) break;
+            if (j < nm) {
+                char t[96]; snprintf(t, sizeof t, "%s + %s", lv_label_get_text(mp[j].k->lbl), c->name);
+                lv_label_set_text(mp[j].k->lbl, t);
+                if (mp[j].used_i >= 0) {
+                    lv_point_t ts; lv_text_get_size(&ts, t, &hx_f14, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+                    used[mp[j].used_i].x2 = used[mp[j].used_i].x1 + ts.x + 6;
+                }
+                continue;
+            }
+        }
         mark_t *k = &s_mk[m++];
         int sz = mine ? 16 : 12;
         lv_obj_set_size(k->dot, sz, sz); lv_obj_set_style_radius(k->dot, sz / 2, 0);
@@ -250,6 +264,7 @@ static void relayout(void) {
                 if (a.x1 <= used[j].x2 && a.x2 >= used[j].x1 && a.y1 <= used[j].y2 && a.y2 >= used[j].y1) show = false;
             if (show && nr < NMARK) used[nr++] = a;
         }
+        if (mine && nm < 16) mp[nm++] = {(int)px, (int)py, k, show ? nr - 1 : -1};
         if (show) {
             if (strcmp(lv_label_get_text(k->lbl), c->name)) lv_label_set_text(k->lbl, c->name);
             lv_obj_set_pos(k->lbl, (int)px + 9, (int)py - 9);
