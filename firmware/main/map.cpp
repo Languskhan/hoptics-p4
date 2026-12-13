@@ -17,7 +17,6 @@
 #include "esp_http_client.h"
 #include "esp_crt_bundle.h"
 #include "esp_lvgl_port.h"
-extern "C" unsigned lodepng_decode24(unsigned char **out, unsigned *w, unsigned *h, const unsigned char *in, size_t insize);   // LVGL's lodepng (C)
 #include "node.h"
 #include "net.h"
 #include "hw.h"
@@ -105,15 +104,22 @@ static void mkdirs(int z, int x) {
     snprintf(p, sizeof p, "/sd/tiles/%d", z); mkdir(p, 0755);
     snprintf(p, sizeof p, "/sd/tiles/%d/%d", z, x); mkdir(p, 0755);
 }
+// LVGL's bundled lodepng is modified: it returns an lv_draw_buf_t* (not raw bytes). With LCT_RGBA/8 the pixels
+// are R,G,B,A per pixel in buf->data with stride 4*w. It must be freed with lv_draw_buf_destroy.
+extern "C" unsigned lodepng_decode32(unsigned char **out, unsigned *w, unsigned *h, const unsigned char *in, size_t insize);
 static bool decode(const uint8_t *png, int n, uint16_t *out) {
-    unsigned char *rgb = NULL; unsigned w = 0, h = 0;
-    unsigned e = lodepng_decode24(&rgb, &w, &h, png, (size_t)n);
-    bool ok = !e && rgb && w == TS && h == TS;
-    if (ok) for (int i = 0; i < TS * TS; i++) {
-        const unsigned char *p = rgb + 3 * i;
-        out[i] = (uint16_t)(((p[0] >> 3) << 11) | ((p[1] >> 2) << 5) | (p[2] >> 3));
+    unsigned char *o = NULL; unsigned w = 0, h = 0;
+    unsigned e = lodepng_decode32(&o, &w, &h, png, (size_t)n);
+    lv_draw_buf_t *b = (lv_draw_buf_t *)o;
+    bool ok = !e && b && b->data && w == TS && h == TS && b->header.stride >= TS * 4 && b->data_size >= (uint32_t)b->header.stride * TS;
+    if (ok) for (int y = 0; y < TS; y++) {
+        const uint8_t *row = b->data + (size_t)y * b->header.stride;
+        for (int x = 0; x < TS; x++) {
+            const uint8_t *p = row + 4 * x;
+            out[y * TS + x] = (uint16_t)(((p[0] >> 3) << 11) | ((p[1] >> 2) << 5) | (p[2] >> 3));
+        }
     }
-    if (rgb) lv_free(rgb);
+    if (b) lv_draw_buf_destroy(b);
     return ok;
 }
 
@@ -332,4 +338,15 @@ extern "C" void map_tick(void) {
     else if (left) snprintf(b, sizeof b, "Loading %d tiles...", left);
     else snprintf(b, sizeof b, "Zoom %d%s", s_z, hw_sd_ok() ? "" : "  (no SD card: tiles aren't saved)");
     lv_label_set_text(s_status, b);
+}
+
+extern "C" bool map_debug_center(uint16_t *out, int *z, int *x, int *y) {
+    bool ok = false;
+    if (!s_view || !lvgl_port_lock(1000)) return false;
+    int tx = (int)floor(s_cx / TS), ty = (int)floor(s_cy / TS), n = 1 << s_z;
+    tx = ((tx % n) + n) % n;
+    tile_t *t = cache_find(s_z, tx, ty);
+    if (t && t->px) { memcpy(out, t->px, TS * TS * 2); *z = s_z; *x = tx; *y = ty; ok = true; }
+    lvgl_port_unlock();
+    return ok;
 }

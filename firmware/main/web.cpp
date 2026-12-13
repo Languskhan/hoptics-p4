@@ -33,6 +33,8 @@
 #include "web.h"
 #include "web_assets.h"
 #include "mqtt_obs.h"
+#include "map.h"
+#include <stdio.h>
 #include "cJSON.h"
 
 static const char *TAG = "WEB";
@@ -342,6 +344,28 @@ static esp_err_t h_mqtt_post(httpd_req_t *r) {
     return send_json(r, ok ? NULL : "400 Bad Request", out);
 }
 
+// Diagnostics: /api/tile?src=mem -> raw RGB565 of the centre tile; ?src=sd -> its saved PNG
+static esp_err_t h_tile(httpd_req_t *r) {
+    if (!session_ok(r)) return deny(r);
+    char q[32] = "", src[8] = "mem";
+    if (httpd_req_get_url_query_str(r, q, sizeof q) == ESP_OK) httpd_query_key_value(q, "src", src, sizeof src);
+    uint16_t *px = (uint16_t *)heap_caps_malloc(256 * 256 * 2, MALLOC_CAP_SPIRAM);
+    if (!px) return send_json(r, "503 Service Unavailable", "{}");
+    int z, x, y; bool ok = map_debug_center(px, &z, &x, &y);
+    if (!ok) { free(px); return send_json(r, "404 Not Found", "{\"msg\":\"open the Map tab first\"}"); }
+    char hdr[32]; snprintf(hdr, sizeof hdr, "%d/%d/%d", z, x, y);
+    sec_headers(r); httpd_resp_set_hdr(r, "X-Tile", hdr);
+    esp_err_t e;
+    if (!strcmp(src, "sd")) {
+        char path[48]; snprintf(path, sizeof path, "/sd/tiles/%d/%d/%d.png", z, x, y);
+        FILE *f = fopen(path, "rb"); int n = f ? (int)fread(px, 1, 256 * 256 * 2, f) : 0; if (f) fclose(f);
+        if (n <= 0) { free(px); return send_json(r, "404 Not Found", "{\"msg\":\"not on SD\"}"); }
+        httpd_resp_set_type(r, "image/png"); e = httpd_resp_send(r, (const char *)px, n);
+    } else { httpd_resp_set_type(r, "application/octet-stream"); e = httpd_resp_send(r, (const char *)px, 256 * 256 * 2); }
+    free(px);
+    return e;
+}
+
 // Is this the start of a Hoptics P4 app image for this chip? (ESP-IDF re-checks everything incl. the hash at the end.)
 #define HDR_NEED (sizeof(esp_image_header_t) + sizeof(esp_image_segment_header_t) + sizeof(esp_app_desc_t))
 static const char *check_header(const uint8_t *buf, char *ver, size_t vn) {
@@ -481,7 +505,7 @@ extern "C" void web_start(void) {
     httpd_ssl_config_t cf = HTTPD_SSL_CONFIG_DEFAULT();
     cf.servercert = (const uint8_t *)crt; cf.servercert_len = strlen(crt) + 1;
     cf.prvtkey_pem = (const uint8_t *)key; cf.prvtkey_len = strlen(key) + 1;
-    cf.httpd.max_uri_handlers = 12;
+    cf.httpd.max_uri_handlers = 13;
     cf.httpd.max_open_sockets = 4;
     cf.httpd.lru_purge_enable = false;   // never drop an upload in progress to make room for a new connection
     cf.httpd.stack_size = 12288;
@@ -496,7 +520,7 @@ extern "C" void web_start(void) {
         {"/", HTTP_GET, h_index, NULL}, {"/app.css", HTTP_GET, h_css, NULL}, {"/app.js", HTTP_GET, h_js, NULL},
         {"/api/login", HTTP_POST, h_login, NULL}, {"/api/logout", HTTP_POST, h_logout, NULL},
         {"/api/status", HTTP_GET, h_status, NULL}, {"/api/ota", HTTP_POST, h_ota, NULL}, {"/api/ota/cancel", HTTP_POST, h_ota_cancel, NULL},
-        {"/api/mqtt", HTTP_GET, h_mqtt_get, NULL}, {"/api/mqtt", HTTP_POST, h_mqtt_post, NULL},
+        {"/api/mqtt", HTTP_GET, h_mqtt_get, NULL}, {"/api/tile", HTTP_GET, h_tile, NULL}, {"/api/mqtt", HTTP_POST, h_mqtt_post, NULL},
     };
     for (size_t i = 0; i < sizeof U / sizeof U[0]; i++) httpd_register_uri_handler(s_srv, &U[i]);
     ESP_LOGI(TAG, "dashboard on https port 443");
