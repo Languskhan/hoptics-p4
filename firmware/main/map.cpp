@@ -21,6 +21,7 @@
 #include "net.h"
 #include "hw.h"
 #include "map.h"
+#include "fonts.h"
 
 static const char *TAG = "MAP";
 #define TS 256
@@ -183,6 +184,14 @@ static void loader_task(void *) {
     }
 }
 
+// ---------------- your fleet (set by the UI) ----------------
+static uint8_t s_mine[16][6]; static int s_mine_n;
+extern "C" void map_set_mine(const uint8_t (*keys)[6], int n) {
+    s_mine_n = n < 16 ? (n > 0 ? n : 0) : 16;
+    if (s_mine_n) memcpy(s_mine, keys, (size_t)s_mine_n * 6);
+    if (s_visible) relayout();
+}
+
 // ---------------- drawing (LVGL lock held) ----------------
 static lv_color_t type_color(uint8_t t) {
     switch (t) { case 2: return lv_color_hex(0xF59E0B); case 3: return lv_color_hex(0xA78BFA); case 1: return lv_color_hex(0x34D399); default: return lv_color_hex(0x7A8A9A); }
@@ -212,19 +221,36 @@ static void relayout(void) {
     }
     xSemaphoreTake(s_wlock, portMAX_DELAY); memcpy(s_want, want, sizeof(tkey_t) * nw); s_want_n = nw; xSemaphoreGive(s_wlock);
 
-    // markers
-    int m = 0;
+    // markers: your fleet first (bigger, accent colour, always labelled), then everyone else.
+    // A label is skipped if it would overlap one already placed or sit under the zoom buttons.
+    int m = 0, nr = 0;
+    static lv_area_t used[NMARK];
+    for (int pass = 0; pass < 2; pass++)
     for (int i = 0; i < s_ct_n && m < NMARK; i++) {
         const hx_contact_t *c = &s_ct[i];
         if (!c->lat && !c->lon) continue;
+        bool mine = false;
+        for (int k = 0; k < s_mine_n; k++) if (!memcmp(s_mine[k], c->pub, 6)) { mine = true; break; }
+        if ((pass == 0) != mine) continue;
         double px = lon2px(c->lon / 1e6, s_z) - ox, py = lat2px(c->lat / 1e6, s_z) - oy;
         if (px < 0 && px + world < s_w) px += world; else if (px > s_w && px - world >= 0) px -= world;
         if (px < -6 || py < -6 || px > s_w + 6 || py > s_h + 6) continue;
         mark_t *k = &s_mk[m++];
-        lv_obj_set_pos(k->dot, (int)px - 6, (int)py - 6);
-        lv_obj_set_style_bg_color(k->dot, type_color(c->type), 0);
+        int sz = mine ? 16 : 12;
+        lv_obj_set_size(k->dot, sz, sz); lv_obj_set_style_radius(k->dot, sz / 2, 0);
+        lv_obj_set_pos(k->dot, (int)px - sz / 2, (int)py - sz / 2);
+        lv_obj_set_style_bg_color(k->dot, mine ? lv_color_hex(0x5CC8F0) : type_color(c->type), 0);
         lv_obj_clear_flag(k->dot, LV_OBJ_FLAG_HIDDEN);
-        if (s_z >= 11 || c->type != 2) {
+        bool show = mine || s_z >= 11 || c->type != 2;
+        if (show) {
+            lv_point_t ts; lv_text_get_size(&ts, c->name, &hx_f14, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+            lv_area_t a = {(int32_t)px + 9, (int32_t)py - 10, (int32_t)px + 9 + ts.x + 6, (int32_t)py + 10};
+            if (a.x2 > s_w - 76 && a.y1 < 210) show = false;                       // zoom / GPS buttons
+            for (int j = 0; show && j < nr; j++)
+                if (a.x1 <= used[j].x2 && a.x2 >= used[j].x1 && a.y1 <= used[j].y2 && a.y2 >= used[j].y1) show = false;
+            if (show && nr < NMARK) used[nr++] = a;
+        }
+        if (show) {
             if (strcmp(lv_label_get_text(k->lbl), c->name)) lv_label_set_text(k->lbl, c->name);
             lv_obj_set_pos(k->lbl, (int)px + 9, (int)py - 9);
             lv_obj_clear_flag(k->lbl, LV_OBJ_FLAG_HIDDEN);
@@ -268,7 +294,7 @@ static lv_obj_t *mapbtn(lv_obj_t *p, int x, int y, const char *t, lv_event_cb_t 
     lv_obj_t *b = lv_button_create(p); lv_obj_set_pos(b, x, y); lv_obj_set_size(b, 56, 56);
     lv_obj_set_style_bg_color(b, lv_color_hex(0x121A24), 0); lv_obj_set_style_bg_opa(b, LV_OPA_90, 0);
     lv_obj_set_style_radius(b, 12, 0); lv_obj_set_style_border_color(b, lv_color_hex(0x1F2C3A), 0); lv_obj_set_style_border_width(b, 1, 0);
-    lv_obj_t *l = lv_label_create(b); lv_label_set_text(l, t); lv_obj_set_style_text_font(l, &lv_font_montserrat_24, 0); lv_obj_center(l);
+    lv_obj_t *l = lv_label_create(b); lv_label_set_text(l, t); lv_obj_set_style_text_font(l, &hx_f24, 0); lv_obj_center(l);
     lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, NULL);
     return b;
 }
@@ -290,7 +316,7 @@ extern "C" void map_build(lv_obj_t *page, int w, int h) {
         lv_obj_t *d = lv_obj_create(s_view); lv_obj_set_size(d, 12, 12); lv_obj_set_style_radius(d, 6, 0);
         lv_obj_set_style_border_color(d, lv_color_hex(0x0B0F14), 0); lv_obj_set_style_border_width(d, 2, 0);
         lv_obj_clear_flag(d, (lv_obj_flag_t)(LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE)); lv_obj_add_flag(d, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_t *l = lv_label_create(s_view); lv_obj_set_style_text_font(l, &lv_font_montserrat_14, 0);
+        lv_obj_t *l = lv_label_create(s_view); lv_obj_set_style_text_font(l, &hx_f14, 0);
         lv_obj_set_style_text_color(l, lv_color_hex(0xFFFFFF), 0); lv_obj_set_style_bg_color(l, lv_color_hex(0x0B0F14), 0);
         lv_obj_set_style_bg_opa(l, LV_OPA_60, 0); lv_obj_set_style_pad_hor(l, 3, 0);
         lv_obj_add_flag(l, LV_OBJ_FLAG_HIDDEN);
@@ -305,10 +331,10 @@ extern "C" void map_build(lv_obj_t *page, int w, int h) {
     mapbtn(page, w - 68, 76, LV_SYMBOL_MINUS, zout_cb);
     mapbtn(page, w - 68, 140, LV_SYMBOL_GPS, me_cb);
     lv_obj_t *a = lv_label_create(page); lv_label_set_text(a, "\xC2\xA9 OpenStreetMap contributors");
-    lv_obj_set_style_text_font(a, &lv_font_montserrat_14, 0); lv_obj_set_style_text_color(a, lv_color_hex(0x0B0F14), 0);
+    lv_obj_set_style_text_font(a, &hx_f14, 0); lv_obj_set_style_text_color(a, lv_color_hex(0x0B0F14), 0);
     lv_obj_set_style_bg_color(a, lv_color_hex(0xFFFFFF), 0); lv_obj_set_style_bg_opa(a, LV_OPA_70, 0); lv_obj_set_style_pad_hor(a, 4, 0);
-    lv_obj_align(a, LV_ALIGN_BOTTOM_RIGHT, -4, -4);
-    s_status = lv_label_create(page); lv_obj_set_style_text_font(s_status, &lv_font_montserrat_16, 0);
+    lv_obj_align_to(a, s_view, LV_ALIGN_BOTTOM_RIGHT, -4, -4);     // stays on the map, not under a side panel
+    s_status = lv_label_create(page); lv_obj_set_style_text_font(s_status, &hx_f16, 0);
     lv_obj_set_style_text_color(s_status, lv_color_hex(0xD8E1EA), 0); lv_obj_set_style_bg_color(s_status, lv_color_hex(0x0B0F14), 0);
     lv_obj_set_style_bg_opa(s_status, LV_OPA_70, 0); lv_obj_set_style_pad_all(s_status, 6, 0); lv_obj_set_pos(s_status, 8, 8);
     lv_label_set_text(s_status, "");

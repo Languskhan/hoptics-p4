@@ -14,18 +14,25 @@
 #include "net.h"
 #include "web.h"
 #include "map.h"
+#include "fonts.h"
+#include "mqtt_obs.h"
+#include "nvs.h"
 
 // ---- look ----
-#define C_BG    lv_color_hex(0x0B0F14)
-#define C_RAIL  lv_color_hex(0x0E151D)
-#define C_CARD  lv_color_hex(0x121A24)
-#define C_LINE  lv_color_hex(0x1F2C3A)
-#define C_TEXT  lv_color_hex(0xD8E1EA)
-#define C_DIM   lv_color_hex(0x7A8A9A)
-#define C_ACC   lv_color_hex(0x22D3EE)
-#define C_OK    lv_color_hex(0x34D399)
-#define C_WARN  lv_color_hex(0xF59E0B)
-#define C_BAD   lv_color_hex(0xEF4444)
+// High-performance HMI style (ISA-101): calm grays when things are normal, color only for what needs you.
+#define C_BG    lv_color_hex(0x15181C)
+#define C_RAIL  lv_color_hex(0x101316)
+#define C_CARD  lv_color_hex(0x1F2328)
+#define C_LINE  lv_color_hex(0x2E343B)
+#define C_TEXT  lv_color_hex(0xE8EAED)
+#define C_DIM   lv_color_hex(0xA0A8B2)
+#define C_MUTE  lv_color_hex(0x8A939D)
+#define C_SOFT  lv_color_hex(0xC3C9D0)
+#define C_FAINT lv_color_hex(0x5A636D)
+#define C_ACC   lv_color_hex(0x5CC8F0)
+#define C_OK    lv_color_hex(0xA0A8B2)
+#define C_WARN  lv_color_hex(0xF2A93B)
+#define C_BAD   lv_color_hex(0xF0616D)
 #define C_MINE  lv_color_hex(0x0E3A4A)
 
 #define RAIL_W 96
@@ -34,9 +41,9 @@
 #define CONTENT_H (600 - TOP_H)
 #define KB_H 250
 
-enum { P_HOME, P_CHAT, P_MAP, P_CONTACTS, P_RADIO, P_SETTINGS, P_COUNT };
-static const char *NAV[P_COUNT] = {LV_SYMBOL_HOME "\nHome", LV_SYMBOL_ENVELOPE "\nChat", LV_SYMBOL_IMAGE "\nMap", LV_SYMBOL_LIST "\nContacts",
-                                   LV_SYMBOL_WIFI "\nRadio", LV_SYMBOL_SETTINGS "\nSettings"};
+enum { P_HOME, P_MAP, P_CONTACTS, P_CHAT, P_REGION, P_RADIO, P_ALERTS, P_SETTINGS, P_COUNT };   // P_CONTACTS = Fleet, P_RADIO = Tools
+static const char *NAV[P_COUNT] = {LV_SYMBOL_HOME "\nHome", LV_SYMBOL_IMAGE "\nMap", LV_SYMBOL_LIST "\nFleet", LV_SYMBOL_ENVELOPE "\nChats",
+                                   LV_SYMBOL_SHUFFLE "\nRegion", LV_SYMBOL_EDIT "\nTools", LV_SYMBOL_BELL "\nAlerts", LV_SYMBOL_SETTINGS "\nSettings"};
 
 static lv_obj_t *s_pages[P_COUNT], *s_nav[P_COUNT], *s_kb, *s_top_name, *s_top_right, *s_toast, *s_setup;
 static int s_page = P_HOME;
@@ -62,7 +69,7 @@ static lv_obj_t *button(lv_obj_t *p, int x, int y, int w, int h, const char *t, 
     lv_obj_set_style_bg_color(b, primary ? C_ACC : C_LINE, 0); lv_obj_set_style_radius(b, 10, 0);
     lv_obj_set_style_shadow_width(b, 0, 0);
     lv_obj_t *l = lv_label_create(b); lv_label_set_text(l, t); lv_obj_center(l);
-    lv_obj_set_style_text_font(l, &lv_font_montserrat_18, 0);
+    lv_obj_set_style_text_font(l, &hx_f18, 0);
     lv_obj_set_style_text_color(l, primary ? C_BG : C_TEXT, 0);
     if (cb) lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, ud);
     return b;
@@ -112,7 +119,7 @@ static lv_obj_t *field(lv_obj_t *p, int x, int y, int w, const char *placeholder
     lv_textarea_set_one_line(ta, true); lv_textarea_set_max_length(ta, maxlen);
     lv_textarea_set_placeholder_text(ta, placeholder);
     lv_obj_set_style_bg_color(ta, C_BG, 0); lv_obj_set_style_text_color(ta, C_TEXT, 0);
-    lv_obj_set_style_border_color(ta, C_LINE, 0); lv_obj_set_style_text_font(ta, &lv_font_montserrat_18, 0);
+    lv_obj_set_style_border_color(ta, C_LINE, 0); lv_obj_set_style_text_font(ta, &hx_f18, 0);
     lv_obj_add_event_cb(ta, ta_focus, LV_EVENT_FOCUSED, NULL);
     lv_obj_add_event_cb(ta, ta_focus, LV_EVENT_CLICKED, NULL);
     return ta;
@@ -132,8 +139,197 @@ static void show_page(int p) {
 }
 static void nav_cb(lv_event_t *e) { show_page((int)(intptr_t)lv_event_get_user_data(e)); }
 
-// ================= HOME =================
-static lv_obj_t *h_node, *h_radio, *h_gps, *h_feed, *h_msgs;
+// ================= FLEET STORE: your own devices (NVS "hxui"/"mine", 6-byte key prefixes) =================
+#define MINE_MAX 16
+#define MINE_QUIET_S 21600           // a repeater/room not heard (advert or relaying) for 6 h is flagged
+static uint8_t s_mine[MINE_MAX][6]; static int s_mine_n;
+static uint32_t s_mine_relay[MINE_MAX];   // our clock when we last heard it relay a packet (RAM only)
+static void mine_load(void) {
+    nvs_handle_t h; size_t n = sizeof s_mine;
+    s_mine_n = 0;
+    if (nvs_open("hxui", NVS_READONLY, &h) == ESP_OK) {
+        if (nvs_get_blob(h, "mine", s_mine, &n) == ESP_OK && n <= sizeof s_mine && n % 6 == 0) s_mine_n = (int)(n / 6);
+        nvs_close(h);
+    }
+    map_set_mine(s_mine, s_mine_n);
+}
+static void mine_save(void) {
+    nvs_handle_t h;
+    if (nvs_open("hxui", NVS_READWRITE, &h) != ESP_OK) return;
+    map_set_mine(s_mine, s_mine_n);
+    if (s_mine_n > 0) nvs_set_blob(h, "mine", s_mine, (size_t)s_mine_n * 6); else nvs_erase_key(h, "mine");
+    nvs_commit(h); nvs_close(h);
+}
+static int mine_find(const uint8_t p[6]) { for (int i = 0; i < s_mine_n; i++) if (!memcmp(s_mine[i], p, 6)) return i; return -1; }
+static bool mine_toggle(const uint8_t p[6]) {           // returns the new state
+    int i = mine_find(p);
+    if (i >= 0) {
+        memmove(s_mine[i], s_mine[i + 1], (size_t)(s_mine_n - i - 1) * 6);
+        memmove(&s_mine_relay[i], &s_mine_relay[i + 1], (size_t)(s_mine_n - i - 1) * sizeof s_mine_relay[0]);
+        s_mine_n--; mine_save(); return false;
+    }
+    if (s_mine_n >= MINE_MAX) { toast("Fleet is full (16 devices)"); return false; }
+    s_mine_relay[s_mine_n] = 0; memcpy(s_mine[s_mine_n++], p, 6); mine_save(); return true;
+}
+// seconds since t by our clock; UINT32_MAX when unknown, 0 if t is slightly ahead of our clock
+static uint32_t age_s(const hx_status_t *st, uint32_t t) { return (!st->clock_set || !t) ? UINT32_MAX : (t > st->clock ? 0 : st->clock - t); }
+static int hexval(char c) { return c >= '0' && c <= '9' ? c - '0' : c >= 'A' && c <= 'F' ? c - 'A' + 10 : c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1; }
+static void mine_relay_scan(const hx_pkt_t *pk, int pn, const hx_status_t *st, uint64_t now_ms) {
+    static uint32_t done_ms;                                  // newest packet already looked at
+    if (!st->clock_set) return;
+    uint32_t newest = done_ms;
+    for (int i = 0; i < pn; i++) {
+        const hx_pkt_t *p = &pk[i];
+        if (p->t_ms <= done_ms || p->tx) continue;
+        if (p->t_ms > newest) newest = p->t_ms;
+        uint8_t h[4]; int nb = 0;
+        for (int j = 0; j + 1 < (int)sizeof p->via && p->via[j] && p->via[j + 1] && nb < 4; j += 2) {
+            int a = hexval(p->via[j]), b = hexval(p->via[j + 1]);
+            if (a < 0 || b < 0) { nb = 0; break; }
+            h[nb++] = (uint8_t)(a << 4 | b);
+        }
+        if (nb < 2) continue;
+        uint32_t t = st->clock - (uint32_t)((now_ms - p->t_ms) / 1000);
+        for (int m = 0; m < s_mine_n; m++) if (!memcmp(s_mine[m], h, nb) && t > s_mine_relay[m]) s_mine_relay[m] = t;
+    }
+    done_ms = newest;
+}
+static bool infra(uint8_t type) { return type == 2 || type == 3 || type == 4; }   // repeater, room, sensor: should always be on
+
+// ================= OPS STATE (computed once a second, shown on Home and Map) =================
+typedef struct { lv_color_t c; char tag[16]; char title[40]; char sub[64]; int page; } attn_t;
+typedef struct { char name[HX_NAME_MAX]; char sub[48]; char st[16]; lv_color_t c; } fview_t;
+#define ATTN_MAX 8
+static attn_t s_attn[ATTN_MAX]; static int s_attn_n;
+static fview_t s_fv[MINE_MAX]; static int s_fv_n, s_fv_bad;
+static struct { uint32_t ppm, ppm_avg; int16_t nf, nf_avg; int rpt_heard, rpt_total; int up_on, up_ok; int mins; } s_ops;
+EXT_RAM_BSS_ATTR static hx_contact_t s_oc[HX_CONTACTS_MAX]; static int s_oc_n;
+
+static void attn_add(lv_color_t c, const char *tag, const char *title, const char *sub, int page) {
+    if (s_attn_n >= ATTN_MAX) return;
+    attn_t *a = &s_attn[s_attn_n++];
+    a->c = c; a->page = page;
+    snprintf(a->tag, sizeof a->tag, "%s", tag); snprintf(a->title, sizeof a->title, "%s", title); snprintf(a->sub, sizeof a->sub, "%s", sub);
+}
+
+static void ops_update(const hx_status_t *st, uint64_t now_ms) {
+    // packets per minute from the RX counter, plus per-minute history for the hour average
+    static uint32_t rxs[60]; static int ri, rn;
+    static uint16_t pm[60]; static int32_t nfsum; static int nfcnt; static int16_t nm[60]; static int mi, mn, sec;
+    rxs[ri] = st->rx; ri = (ri + 1) % 60; if (rn < 60) rn++;
+    uint32_t oldest = rn < 60 ? rxs[0] : rxs[ri];
+    s_ops.ppm = st->rx - oldest;
+    if (st->noise_floor) { nfsum += st->noise_floor; nfcnt++; }
+    s_ops.nf = st->noise_floor;
+    if (++sec >= 60) {
+        sec = 0;
+        pm[mi] = (uint16_t)(s_ops.ppm > 65535 ? 65535 : s_ops.ppm);
+        nm[mi] = nfcnt ? (int16_t)(nfsum / nfcnt) : 0; nfsum = 0; nfcnt = 0;
+        mi = (mi + 1) % 60; if (mn < 60) mn++;
+    }
+    s_ops.mins = mn;
+    uint32_t ps = 0; int32_t ns = 0; int nk = 0;
+    for (int i = 0; i < mn; i++) { ps += pm[i]; if (nm[i]) { ns += nm[i]; nk++; } }
+    s_ops.ppm_avg = mn ? ps / mn : 0;
+    s_ops.nf_avg = nk ? (int16_t)(ns / nk) : 0;
+
+    // contacts: repeaters heard in the last hour, and the fleet view
+    s_oc_n = hx_get_contacts(s_oc, HX_CONTACTS_MAX);
+    s_ops.rpt_heard = s_ops.rpt_total = 0;
+    for (int i = 0; i < s_oc_n; i++) if (s_oc[i].type == 2) {
+        s_ops.rpt_total++;
+        if (age_s(st, s_oc[i].last_heard) <= 3600) s_ops.rpt_heard++;
+    }
+    s_attn_n = 0; s_fv_n = 0; s_fv_bad = 0;
+    if (!st->radio_ok) attn_add(C_BAD, "RADIO", "LoRa radio not found", "Check the SX1262 module", P_RADIO);
+    for (int m = 0; m < s_mine_n; m++) {
+        const hx_contact_t *c = NULL;
+        for (int i = 0; i < s_oc_n; i++) if (!memcmp(s_oc[i].pub, s_mine[m], 6)) { c = &s_oc[i]; break; }
+        fview_t *f = &s_fv[s_fv_n++];
+        if (!c) {                                                     // marked but not in contacts any more
+            snprintf(f->name, sizeof f->name, "%02X%02X%02X", s_mine[m][0], s_mine[m][1], s_mine[m][2]);
+            snprintf(f->sub, sizeof f->sub, "Not in contacts"); snprintf(f->st, sizeof f->st, "?"); f->c = C_MUTE; continue;
+        }
+        uint32_t heard = c->last_heard > s_mine_relay[m] ? c->last_heard : s_mine_relay[m];
+        char a[16]; ago(a, sizeof a, st->clock, heard);
+        snprintf(f->name, sizeof f->name, "%s", c->name[0] ? c->name : "(no name)");
+        snprintf(f->sub, sizeof f->sub, "%s \xC2\xB7 heard %s ago", type_name(c->type), a);
+        uint32_t ag = age_s(st, heard); bool quiet = ag != UINT32_MAX && ag > MINE_QUIET_S;
+        if (infra(c->type) && quiet) {
+            snprintf(f->st, sizeof f->st, "Not heard"); f->c = C_BAD; s_fv_bad++;
+            char sub[64]; snprintf(sub, sizeof sub, "%s \xC2\xB7 last heard %s ago", type_name(c->type), a);
+            attn_add(C_BAD, "NOT HEARD", f->name, sub, P_CONTACTS);
+        } else { snprintf(f->st, sizeof f->st, infra(c->type) ? "OK" : ""); f->c = C_MUTE; }
+    }
+    // uplinks (Wi-Fi + MQTT); give them two minutes after boot to connect before calling it a problem
+    net_status_t nst; net_get_status(&nst);
+    mqtt_slot_state_t ms[MQTT_SLOTS]; uint32_t drop; mqtt_obs_get_state(ms, &drop);
+    s_ops.up_on = s_ops.up_ok = 0;
+    for (int i = 0; i < MQTT_SLOTS; i++) if (ms[i].enabled) { s_ops.up_on++; if (ms[i].connected) s_ops.up_ok++; }
+    bool settled = st->uptime_s > 120;
+    if (settled && nst.enabled && nst.have_creds && !nst.connected)
+        attn_add(C_WARN, "WI-FI", "Wi-Fi not connected", nst.note[0] ? nst.note : "Trying again", P_SETTINGS);
+    else if (settled && nst.connected)
+        for (int i = 0; i < MQTT_SLOTS; i++) if (ms[i].enabled && !ms[i].connected)
+            attn_add(C_WARN, "UPLINK DOWN", i == 0 ? "LetsMesh MQTT" : "Custom MQTT server", ms[i].note[0] ? ms[i].note : "Retrying", P_SETTINGS);
+    // noise floor clearly above its own hour average (needs 10 minutes of history)
+    if (s_ops.mins >= 10 && s_ops.nf && s_ops.nf_avg && s_ops.nf >= s_ops.nf_avg + 6) {
+        char sub[64]; snprintf(sub, sizeof sub, "%d dBm now, usually %d dBm", s_ops.nf, s_ops.nf_avg);
+        attn_add(C_WARN, "NOISE", "Noise floor is up", sub, P_RADIO);
+    }
+    if (!st->named) attn_add(C_ACC, "SET UP", "Name this node", "Settings, then send an advert", P_SETTINGS);
+    (void)now_ms;
+}
+
+static void pkt_line(char *out, size_t n, const hx_pkt_t *p, const hx_status_t *st, uint64_t now_ms, bool brief) {
+    char when[16];
+    uint32_t age = (uint32_t)((now_ms - p->t_ms) / 1000);
+    if (st->clock_set) { time_t t = st->clock - age; struct tm tm; localtime_r(&t, &tm); strftime(when, sizeof when, "%H:%M:%S", &tm); }
+    else snprintf(when, sizeof when, "%lus ago", (unsigned long)age);
+    if (p->tx) snprintf(out, n, "%s \xC2\xB7 TX \xC2\xB7 %s", when, ptype_name(p->ptype));
+    else if (brief) snprintf(out, n, "%s  %s  h%u  %.0f dBm", when, ptype_name(p->ptype), p->hops, p->rssi);
+    else snprintf(out, n, "%s \xC2\xB7 %s \xC2\xB7 %u hop%s%s%s \xC2\xB7 %.0f dBm \xC2\xB7 SNR %.1f", when, ptype_name(p->ptype), p->hops, p->hops == 1 ? "" : "s",
+                  p->via[0] ? " via " : "", p->via, p->rssi, p->snr);
+}
+
+// ================= shared widgets =================
+static lv_obj_t *panel(lv_obj_t *p, int x, int y, int w, int h) {
+    lv_obj_t *o = box(p, x, y, w, h, C_CARD);
+    lv_obj_set_style_border_width(o, 0, 0); lv_obj_set_style_radius(o, 8, 0); lv_obj_set_style_pad_all(o, 10, 0);
+    return o;
+}
+static void no_click(lv_obj_t *o) { lv_obj_clear_flag(o, (lv_obj_flag_t)(LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE)); }
+typedef struct { lv_obj_t *row, *name, *sub, *st; } frow_t;
+static void frows_build(lv_obj_t *p, frow_t *r, int n, int y, int w) {
+    for (int i = 0; i < n; i++) {
+        lv_obj_t *o = lv_obj_create(p);
+        lv_obj_set_pos(o, 0, y + i * 46); lv_obj_set_size(o, w, 44);
+        lv_obj_set_style_bg_opa(o, LV_OPA_TRANSP, 0); lv_obj_set_style_border_width(o, 0, 0); lv_obj_set_style_pad_all(o, 0, 0);
+        no_click(o);
+        r[i].row = o;
+        r[i].name = text(o, &hx_f16, C_TEXT, 0, 0, ""); lv_obj_set_width(r[i].name, w - 90); lv_label_set_long_mode(r[i].name, LV_LABEL_LONG_DOT);
+        r[i].sub = text(o, &hx_f14, C_MUTE, 0, 21, ""); lv_obj_set_width(r[i].sub, w - 4); lv_label_set_long_mode(r[i].sub, LV_LABEL_LONG_DOT);
+        r[i].st = text(o, &hx_f14, C_DIM, 0, 2, ""); lv_obj_align(r[i].st, LV_ALIGN_TOP_RIGHT, 0, 2);
+        lv_obj_add_flag(o, LV_OBJ_FLAG_HIDDEN);
+    }
+}
+static void frows_fill(frow_t *r, int n, lv_obj_t *empty) {
+    // problems first, then the rest in the order you marked them
+    int k = 0;
+    for (int pass = 0; pass < 2; pass++)
+        for (int i = 0; i < s_fv_n && k < n; i++) {
+            bool bad = lv_color_eq(s_fv[i].c, C_BAD);
+            if ((pass == 0) != bad) continue;
+            lv_label_set_text(r[k].name, s_fv[i].name); lv_label_set_text(r[k].sub, s_fv[i].sub);
+            lv_label_set_text(r[k].st, s_fv[i].st); lv_obj_set_style_text_color(r[k].st, s_fv[i].c, 0);
+            lv_obj_set_style_text_font(r[k].st, bad ? &hx_f16 : &hx_f14, 0);
+            lv_obj_clear_flag(r[k].row, LV_OBJ_FLAG_HIDDEN); k++;
+        }
+    for (; k < n; k++) lv_obj_add_flag(r[k].row, LV_OBJ_FLAG_HIDDEN);
+    if (s_fv_n) lv_obj_add_flag(empty, LV_OBJ_FLAG_HIDDEN); else lv_obj_clear_flag(empty, LV_OBJ_FLAG_HIDDEN);
+}
+static void goto_cb(lv_event_t *e) { show_page((int)(intptr_t)lv_event_get_user_data(e)); }
+static void attn_cb(lv_event_t *e) { int i = (int)(intptr_t)lv_event_get_user_data(e); if (i >= 0 && i < s_attn_n) show_page(s_attn[i].page); }
 static void advert_cb(lv_event_t *e) {
     hx_status_t st; hx_get_status(&st);
     if (!st.named) { toast("Name this node first (Settings)"); return; }
@@ -141,30 +337,240 @@ static void advert_cb(lv_event_t *e) {
     hx_cmd_advert(flood);
     toast(flood ? "Advert sent across the mesh" : "Advert sent to nearby nodes (zero hop)");
 }
+
+// ================= HOME: ops overview =================
+#define H_DOTS 80
+typedef struct { lv_obj_t *val, *sub; } kpi_t;
+static kpi_t h_k[5];
+static lv_obj_t *h_att_hdr, *h_att_btn[3], *h_att_tag[3], *h_att_title[3], *h_att_sub[3], *h_att_foot;
+static lv_obj_t *h_radar, *h_dot[H_DOTS], *h_me, *h_rlbl;
+static frow_t h_fr[6]; static lv_obj_t *h_fhdr, *h_fempty;
+static lv_obj_t *h_tick[3];
+
 static void build_home(lv_obj_t *pg) {
-    lv_obj_t *c1 = box(pg, 12, 12, 440, 170, C_CARD);
-    text(c1, &lv_font_montserrat_14, C_DIM, 0, 0, "THIS NODE");
-    h_node = text(c1, &lv_font_montserrat_20, C_TEXT, 0, 24, "");
-    button(c1, 0, 96, 200, 46, LV_SYMBOL_GPS " Advert (flood)", advert_cb, (void *)1, true);
-    button(c1, 212, 96, 200, 46, "Zero-hop advert", advert_cb, NULL, false);
+    static const char *kt[5] = {"Packets / min", "Repeaters heard", "Noise floor", "My airtime", "Uplinks"};
+    for (int i = 0; i < 5; i++) {
+        lv_obj_t *t = panel(pg, 10 + i * 182, 10, 172, 96);
+        text(t, &hx_f14, C_DIM, 0, 0, kt[i]);
+        h_k[i].val = text(t, &hx_f24, C_TEXT, 0, 19, "-");
+        h_k[i].sub = text(t, &hx_f14, C_MUTE, 0, 54, "");
+        lv_obj_set_width(h_k[i].sub, 152); lv_label_set_long_mode(h_k[i].sub, LV_LABEL_LONG_DOT);
+    }
+    // needs attention
+    lv_obj_t *a = panel(pg, 10, 116, 280, 348);
+    h_att_hdr = text(a, &hx_f16, C_TEXT, 0, 0, "");
+    for (int i = 0; i < 3; i++) {
+        lv_obj_t *b = lv_button_create(a);
+        lv_obj_set_pos(b, 0, 28 + i * 86); lv_obj_set_size(b, 260, 78);
+        lv_obj_set_style_bg_color(b, lv_color_hex(0x262B31), 0); lv_obj_set_style_shadow_width(b, 0, 0);
+        lv_obj_set_style_radius(b, 8, 0); lv_obj_set_style_border_width(b, 1, 0); lv_obj_set_style_pad_all(b, 8, 0);
+        h_att_tag[i] = text(b, &hx_f14, C_BAD, 0, 0, "");
+        h_att_title[i] = text(b, &hx_f16, C_TEXT, 0, 18, ""); lv_obj_set_width(h_att_title[i], 242); lv_label_set_long_mode(h_att_title[i], LV_LABEL_LONG_DOT);
+        h_att_sub[i] = text(b, &hx_f14, C_DIM, 0, 41, ""); lv_obj_set_width(h_att_sub[i], 242); lv_label_set_long_mode(h_att_sub[i], LV_LABEL_LONG_DOT);
+        lv_obj_add_event_cb(b, attn_cb, LV_EVENT_CLICKED, (void *)(intptr_t)i);
+        lv_obj_add_flag(b, LV_OBJ_FLAG_HIDDEN);
+        h_att_btn[i] = b;
+    }
+    h_att_foot = text(a, &hx_f14, C_MUTE, 0, 308, "");
+    lv_obj_set_width(h_att_foot, 260); lv_label_set_long_mode(h_att_foot, LV_LABEL_LONG_WRAP);
+    // radar: contacts with a position, around you
+    h_radar = panel(pg, 300, 116, 330, 348);
+    lv_obj_set_style_bg_color(h_radar, lv_color_hex(0x1A2026), 0); lv_obj_set_style_pad_all(h_radar, 0, 0);
+    lv_obj_add_event_cb(h_radar, goto_cb, LV_EVENT_CLICKED, (void *)(intptr_t)P_MAP);
+    for (int r = 75; r <= 150; r += 75) {
+        lv_obj_t *c = lv_obj_create(h_radar);
+        lv_obj_set_size(c, r * 2, r * 2); lv_obj_set_pos(c, 165 - r, 174 - r);
+        lv_obj_set_style_radius(c, LV_RADIUS_CIRCLE, 0); lv_obj_set_style_bg_opa(c, LV_OPA_TRANSP, 0);
+        lv_obj_set_style_border_color(c, C_LINE, 0); lv_obj_set_style_border_width(c, 1, 0); no_click(c);
+    }
+    for (int i = 0; i < H_DOTS; i++) {
+        lv_obj_t *d = lv_obj_create(h_radar);
+        lv_obj_set_size(d, 10, 10); lv_obj_set_style_radius(d, 5, 0); lv_obj_set_style_border_width(d, 0, 0);
+        no_click(d); lv_obj_add_flag(d, LV_OBJ_FLAG_HIDDEN); h_dot[i] = d;
+    }
+    h_me = lv_obj_create(h_radar);
+    lv_obj_set_size(h_me, 16, 16); lv_obj_set_pos(h_me, 157, 166); lv_obj_set_style_radius(h_me, 8, 0);
+    lv_obj_set_style_bg_color(h_me, C_ACC, 0); lv_obj_set_style_border_color(h_me, C_BG, 0); lv_obj_set_style_border_width(h_me, 3, 0); no_click(h_me);
+    h_rlbl = text(h_radar, &hx_f14, C_TEXT, 10, 8, "");
+    lv_obj_t *op = text(h_radar, &hx_f14, C_DIM, 0, 0, "Tap to open map"); lv_obj_align(op, LV_ALIGN_BOTTOM_RIGHT, -10, -8);
+    // my fleet
+    lv_obj_t *f = panel(pg, 640, 116, 278, 348);
+    h_fhdr = text(f, &hx_f16, C_TEXT, 0, 0, "My fleet");
+    frows_build(f, h_fr, 6, 28, 258);
+    h_fempty = text(f, &hx_f14, C_DIM, 0, 30, "No devices marked yet.\n\nOpen Fleet and tap Add next to your own repeaters and radios. They show up here with their status.");
+    lv_obj_set_width(h_fempty, 258); lv_label_set_long_mode(h_fempty, LV_LABEL_LONG_WRAP);
+    // live packets
+    lv_obj_t *t = panel(pg, 10, 474, 908, 64); lv_obj_set_style_pad_ver(t, 5, 0);
+    text(t, &hx_f14, C_DIM, 0, 0, "LIVE");
+    for (int i = 0; i < 3; i++) {
+        h_tick[i] = text(t, &hx_f14, i ? C_DIM : C_SOFT, 56, i * 18, "");
+        lv_obj_set_width(h_tick[i], 820); lv_label_set_long_mode(h_tick[i], LV_LABEL_LONG_CLIP);
+    }
+    lv_label_set_text(h_tick[0], "Listening on SMF...");
+}
 
-    lv_obj_t *c2 = box(pg, 464, 12, 440, 170, C_CARD);
-    text(c2, &lv_font_montserrat_14, C_DIM, 0, 0, "RADIO  SMF");
-    h_radio = text(c2, &lv_font_montserrat_18, C_TEXT, 0, 24, "");
+static void home_render(const hx_status_t *st) {
+    char b[96];
+    // KPIs
+    snprintf(b, sizeof b, "%lu", (unsigned long)s_ops.ppm); lv_label_set_text(h_k[0].val, b);
+    if (s_ops.mins >= 5) snprintf(b, sizeof b, "avg %lu over %d min", (unsigned long)s_ops.ppm_avg, s_ops.mins);
+    else snprintf(b, sizeof b, "last 60 s");
+    lv_label_set_text(h_k[0].sub, b);
+    if (st->clock_set) snprintf(b, sizeof b, "%d of %d", s_ops.rpt_heard, s_ops.rpt_total); else snprintf(b, sizeof b, "%d known", s_ops.rpt_total);
+    lv_label_set_text(h_k[1].val, b); lv_label_set_text(h_k[1].sub, st->clock_set ? "in the last hour" : "waiting for clock");
+    if (st->noise_floor) snprintf(b, sizeof b, "%d dBm", st->noise_floor); else snprintf(b, sizeof b, "-");
+    lv_label_set_text(h_k[2].val, b);
+    bool noisy = s_ops.mins >= 10 && s_ops.nf && s_ops.nf_avg && s_ops.nf >= s_ops.nf_avg + 6;
+    lv_obj_set_style_text_color(h_k[2].val, noisy ? C_WARN : C_TEXT, 0);
+    if (s_ops.nf_avg) snprintf(b, sizeof b, "usually %d dBm", s_ops.nf_avg); else snprintf(b, sizeof b, "building a baseline");
+    lv_label_set_text(h_k[2].sub, b);
+    float busy = st->uptime_s ? 100.0f * st->airtime_ms / (st->uptime_s * 1000.0f) : 0;
+    snprintf(b, sizeof b, "%.2f%%", busy); lv_label_set_text(h_k[3].val, b);
+    lv_label_set_text(h_k[3].sub, "of time, since start");
+    net_status_t nst; net_get_status(&nst);
+    if (!nst.connected) { lv_label_set_text(h_k[4].val, "Offline"); lv_label_set_text(h_k[4].sub, nst.enabled ? "Wi-Fi connecting" : "Wi-Fi off"); }
+    else { snprintf(b, sizeof b, "%d of %d", s_ops.up_ok, s_ops.up_on); lv_label_set_text(h_k[4].val, s_ops.up_on ? b : "Wi-Fi"); lv_label_set_text(h_k[4].sub, s_ops.up_on ? "MQTT servers up" : "no MQTT servers on"); }
+    lv_obj_set_style_text_color(h_k[4].val, (nst.connected && s_ops.up_ok < s_ops.up_on && st->uptime_s > 120) ? C_WARN : C_TEXT, 0);
 
-    lv_obj_t *c3 = box(pg, 12, 194, 440, 110, C_CARD);
-    text(c3, &lv_font_montserrat_14, C_DIM, 0, 0, "GPS");
-    h_gps = text(c3, &lv_font_montserrat_18, C_TEXT, 0, 24, "");
+    // needs attention
+    if (s_attn_n) snprintf(b, sizeof b, "Needs attention \xC2\xB7 %d", s_attn_n); else snprintf(b, sizeof b, "Needs attention");
+    lv_label_set_text(h_att_hdr, b);
+    for (int i = 0; i < 3; i++) {
+        if (i >= s_attn_n) { lv_obj_add_flag(h_att_btn[i], LV_OBJ_FLAG_HIDDEN); continue; }
+        const attn_t *a = &s_attn[i];
+        lv_label_set_text(h_att_tag[i], a->tag); lv_obj_set_style_text_color(h_att_tag[i], a->c, 0);
+        lv_label_set_text(h_att_title[i], a->title); lv_label_set_text(h_att_sub[i], a->sub);
+        lv_obj_set_style_border_color(h_att_btn[i], a->c, 0); lv_obj_set_style_border_opa(h_att_btn[i], LV_OPA_50, 0);
+        lv_obj_clear_flag(h_att_btn[i], LV_OBJ_FLAG_HIDDEN);
+    }
+    if (!s_attn_n) lv_label_set_text(h_att_foot, "All normal. Nothing needs you right now.");
+    else if (s_attn_n > 3) { snprintf(b, sizeof b, "+%d more", s_attn_n - 3); lv_label_set_text(h_att_foot, b); }
+    else lv_label_set_text(h_att_foot, "Everything else is normal");
+    lv_obj_set_y(h_att_foot, s_attn_n ? 308 : 30);
 
-    lv_obj_t *c4 = box(pg, 464, 194, 440, 342, C_CARD);
-    text(c4, &lv_font_montserrat_14, C_DIM, 0, 0, "LIVE PACKETS");
-    h_feed = text(c4, &lv_font_montserrat_14, C_TEXT, 0, 22, "");
-    lv_obj_set_width(h_feed, 412); lv_label_set_long_mode(h_feed, LV_LABEL_LONG_CLIP);
+    // radar: centre on our GPS fix, else on the average of positioned contacts
+    double la0 = 0, lo0 = 0; int np = 0;
+    if (st->gps_fix) { la0 = st->lat; lo0 = st->lon; }
+    else { for (int i = 0; i < s_oc_n; i++) if (s_oc[i].lat || s_oc[i].lon) { la0 += s_oc[i].lat / 1e6; lo0 += s_oc[i].lon / 1e6; np++; } if (np) { la0 /= np; lo0 /= np; } }
+    static const int R[] = {5, 10, 25, 50, 100};
+    double kx = cos(la0 * M_PI / 180) * 111.32;
+    static float dist[HX_CONTACTS_MAX]; int nd = 0;
+    for (int i = 0; i < s_oc_n; i++) if ((s_oc[i].lat || s_oc[i].lon) && age_s(st, s_oc[i].last_heard) <= 86400) {
+        double dx = (s_oc[i].lon / 1e6 - lo0) * kx, dy = (s_oc[i].lat / 1e6 - la0) * 110.57;
+        float d = (float)sqrt(dx * dx + dy * dy);
+        int j = nd++; while (j > 0 && dist[j - 1] > d) { dist[j] = dist[j - 1]; j--; } dist[j] = d;   // keep sorted
+    }
+    double far = nd ? dist[(nd * 8) / 10 < nd ? (nd * 8) / 10 : nd - 1] : 0;
+    int rk = R[4]; for (int i = 0; i < 5; i++) if (far <= R[i]) { rk = R[i]; break; }
+    double scale = 150.0 / rk;                                   // px per km
+    int k = 0;
+    for (int pass = 0; pass < 2; pass++)                         // fleet last so it draws on top
+        for (int i = 0; i < s_oc_n && k < H_DOTS; i++) {
+            const hx_contact_t *c = &s_oc[i];
+            if (!c->lat && !c->lon) continue;
+            bool mine = mine_find(c->pub) >= 0;
+            if ((pass == 1) != mine) continue;
+            double dx = (c->lon / 1e6 - lo0) * kx * scale, dy = (c->lat / 1e6 - la0) * 110.57 * scale;
+            if (dx * dx + dy * dy > 160.0 * 160.0) continue;
+            int mi = mine_find(c->pub);
+            uint32_t ag = age_s(st, (mi >= 0 && s_mine_relay[mi] > c->last_heard) ? s_mine_relay[mi] : c->last_heard);
+            bool recent = ag <= 3600, quiet = ag != UINT32_MAX && ag > MINE_QUIET_S;
+            lv_color_t col = mine ? ((infra(c->type) && quiet) ? C_BAD : C_ACC) : (recent ? C_SOFT : C_FAINT);
+            int sz = mine ? 14 : 10;
+            lv_obj_t *d = h_dot[k++];
+            lv_obj_set_size(d, sz, sz); lv_obj_set_style_radius(d, sz / 2, 0);
+            lv_obj_set_pos(d, 165 + (int)dx - sz / 2, 174 - (int)dy - sz / 2);
+            lv_obj_set_style_bg_color(d, col, 0); lv_obj_clear_flag(d, LV_OBJ_FLAG_HIDDEN);
+        }
+    for (; k < H_DOTS; k++) lv_obj_add_flag(h_dot[k], LV_OBJ_FLAG_HIDDEN);
+    if (st->gps_fix) { lv_obj_clear_flag(h_me, LV_OBJ_FLAG_HIDDEN); snprintf(b, sizeof b, "Around you \xC2\xB7 %d km", rk); }
+    else { lv_obj_add_flag(h_me, LV_OBJ_FLAG_HIDDEN); snprintf(b, sizeof b, np ? "No GPS fix \xC2\xB7 %d km" : "No positions yet", rk); }
+    lv_label_set_text(h_rlbl, b);
 
-    lv_obj_t *c5 = box(pg, 12, 316, 440, 220, C_CARD);
-    text(c5, &lv_font_montserrat_14, C_DIM, 0, 0, "LATEST MESSAGES");
-    h_msgs = text(c5, &lv_font_montserrat_16, C_TEXT, 0, 22, "No messages yet");
-    lv_obj_set_width(h_msgs, 412); lv_label_set_long_mode(h_msgs, LV_LABEL_LONG_CLIP);
+    // fleet
+    if (!s_fv_n) snprintf(b, sizeof b, "My fleet");
+    else if (s_fv_bad) snprintf(b, sizeof b, "My fleet \xC2\xB7 %d need%s you", s_fv_bad, s_fv_bad == 1 ? "s" : "");
+    else snprintf(b, sizeof b, "My fleet \xC2\xB7 all OK");
+    lv_label_set_text(h_fhdr, b);
+    frows_fill(h_fr, 6, h_fempty);
+}
+
+static void home_packets(const hx_pkt_t *pk, int pn, const hx_status_t *st, uint64_t now_ms) {
+    char line[128];
+    for (int i = 0; i < 3; i++) {
+        if (i < pn) { pkt_line(line, sizeof line, &pk[i], st, now_ms, false); lv_label_set_text(h_tick[i], line); }
+        else if (i) lv_label_set_text(h_tick[i], "");
+    }
+}
+
+// ================= MAP extras: side drawer (Fleet / Packets) and attention banner =================
+#define MAP_DRAWER 300
+static lv_obj_t *m_kpi, *m_tab[2], *m_fleet, *m_fempty, *m_pk, *m_banner, *m_banner_l;
+static frow_t m_fr[9]; static int m_tabsel;
+static void map_tab_set(int sel) {
+    m_tabsel = sel;
+    for (int i = 0; i < 2; i++) {
+        lv_obj_set_style_bg_color(m_tab[i], i == m_tabsel ? C_LINE : C_CARD, 0);
+        lv_obj_set_style_text_color(lv_obj_get_child(m_tab[i], 0), i == m_tabsel ? C_TEXT : C_DIM, 0);
+    }
+    if (m_tabsel == 0) { lv_obj_clear_flag(m_fleet, LV_OBJ_FLAG_HIDDEN); lv_obj_add_flag(m_pk, LV_OBJ_FLAG_HIDDEN); }
+    else { lv_obj_add_flag(m_fleet, LV_OBJ_FLAG_HIDDEN); lv_obj_clear_flag(m_pk, LV_OBJ_FLAG_HIDDEN); }
+}
+static void map_tab_cb(lv_event_t *e) { map_tab_set((int)(intptr_t)lv_event_get_user_data(e)); }
+static void build_map_extras(lv_obj_t *pg) {
+    int mw = CONTENT_W - MAP_DRAWER;
+    lv_obj_t *d = box(pg, mw, 0, MAP_DRAWER, CONTENT_H, C_CARD);
+    lv_obj_set_style_radius(d, 0, 0); lv_obj_set_style_border_width(d, 0, 0); lv_obj_set_style_pad_all(d, 10, 0);
+    m_kpi = text(d, &hx_f14, C_SOFT, 0, 0, ""); lv_obj_set_width(m_kpi, 280);
+    for (int i = 0; i < 2; i++) {
+        m_tab[i] = button(d, i * 142, 44, 138, 44, i ? "Packets" : "Fleet", map_tab_cb, (void *)(intptr_t)i, false);
+        lv_obj_set_style_text_font(lv_obj_get_child(m_tab[i], 0), &hx_f16, 0);
+    }
+    m_fleet = lv_obj_create(d);
+    lv_obj_set_pos(m_fleet, 0, 100); lv_obj_set_size(m_fleet, 280, 428);
+    lv_obj_set_style_bg_opa(m_fleet, LV_OPA_TRANSP, 0); lv_obj_set_style_border_width(m_fleet, 0, 0); lv_obj_set_style_pad_all(m_fleet, 0, 0); no_click(m_fleet);
+    frows_build(m_fleet, m_fr, 9, 0, 280);
+    m_fempty = text(m_fleet, &hx_f14, C_DIM, 0, 0, "No devices marked yet. Open Fleet and tap Add next to your own nodes.");
+    lv_obj_set_width(m_fempty, 280); lv_label_set_long_mode(m_fempty, LV_LABEL_LONG_WRAP);
+    m_pk = text(d, &hx_f14, C_SOFT, 0, 100, "Listening on SMF...");
+    lv_obj_set_size(m_pk, 280, 428); lv_label_set_long_mode(m_pk, LV_LABEL_LONG_CLIP);
+    map_tab_set(0);
+    m_banner = lv_button_create(pg);
+    lv_obj_set_pos(m_banner, 12, CONTENT_H - 48 - 36); lv_obj_set_size(m_banner, mw - 24 - 220, 48);
+    lv_obj_set_style_bg_color(m_banner, lv_color_hex(0x262B31), 0); lv_obj_set_style_shadow_width(m_banner, 0, 0);
+    lv_obj_set_style_border_width(m_banner, 1, 0); lv_obj_set_style_radius(m_banner, 10, 0);
+    m_banner_l = text(m_banner, &hx_f16, C_TEXT, 0, 0, ""); lv_obj_set_width(m_banner_l, mw - 24 - 220 - 32);
+    lv_label_set_long_mode(m_banner_l, LV_LABEL_LONG_DOT); lv_obj_align(m_banner_l, LV_ALIGN_LEFT_MID, 0, 0);
+    lv_obj_add_event_cb(m_banner, goto_cb, LV_EVENT_CLICKED, (void *)(intptr_t)P_HOME);
+    lv_obj_add_flag(m_banner, LV_OBJ_FLAG_HIDDEN);
+}
+static void map_extras_render(const hx_status_t *st) {
+    char b[160];
+    snprintf(b, sizeof b, "%lu pkt/min \xC2\xB7 %d/%d repeaters\nnoise %d dBm \xC2\xB7 uplinks %d/%d", (unsigned long)s_ops.ppm, s_ops.rpt_heard, s_ops.rpt_total,
+             st->noise_floor, s_ops.up_ok, s_ops.up_on);
+    lv_label_set_text(m_kpi, b);
+    frows_fill(m_fr, 9, m_fempty);
+    if (s_attn_n) {
+        if (s_attn_n == 1) snprintf(b, sizeof b, "%s: %s", s_attn[0].tag, s_attn[0].title);
+        else snprintf(b, sizeof b, "%d need attention \xC2\xB7 %s \xC2\xB7 %s", s_attn_n, s_attn[0].title, s_attn[1].title);
+        lv_label_set_text(m_banner_l, b);
+        lv_obj_set_style_border_color(m_banner, s_attn[0].c, 0);
+        lv_obj_clear_flag(m_banner, LV_OBJ_FLAG_HIDDEN); lv_obj_move_foreground(m_banner);
+    } else lv_obj_add_flag(m_banner, LV_OBJ_FLAG_HIDDEN);
+}
+static void map_packets(const hx_pkt_t *pk, int pn, const hx_status_t *st, uint64_t now_ms) {
+    static char buf[2400]; size_t o = 0; buf[0] = 0;
+    char line[128];
+    for (int i = 0; i < pn && i < 22 && o < sizeof buf - 130; i++) { pkt_line(line, sizeof line, &pk[i], st, now_ms, true); o += snprintf(buf + o, sizeof buf - o, "%s\n", line); }
+    lv_label_set_text(m_pk, pn ? buf : "Listening on SMF...");
+}
+
+// ================= placeholders for areas still being built =================
+static void build_note(lv_obj_t *pg, const char *title, const char *body) {
+    lv_obj_t *c = panel(pg, 10, 10, CONTENT_W - 20, 200);
+    text(c, &hx_f24, C_TEXT, 0, 0, title);
+    lv_obj_t *l = text(c, &hx_f16, C_DIM, 0, 44, body);
+    lv_obj_set_width(l, CONTENT_W - 60); lv_label_set_long_mode(l, LV_LABEL_LONG_WRAP);
 }
 
 // ================= CHAT =================
@@ -198,10 +604,10 @@ static void chat_render(void) {
         const char *st = m->outgoing ? (m->state == HX_ST_ACKED ? "  " LV_SYMBOL_OK " delivered" : m->state == HX_ST_FAILED ? "  failed" : "  sent") : "";
         if (m->outgoing) snprintf(meta, sizeof meta, "You%s", st);
         else snprintf(meta, sizeof meta, "%s  -  %u hop%s  SNR %.1f", m->from[0] ? m->from : "?", m->hops, m->hops == 1 ? "" : "s", m->snr);
-        lv_obj_t *l1 = text(b, &lv_font_montserrat_14, m->outgoing ? C_ACC : C_DIM, 0, 0, meta);
+        lv_obj_t *l1 = text(b, &hx_f14, m->outgoing ? C_ACC : C_DIM, 0, 0, meta);
         lv_obj_t *l2 = lv_label_create(b);
         lv_label_set_text(l2, m->text); lv_obj_set_width(l2, LV_PCT(100)); lv_label_set_long_mode(l2, LV_LABEL_LONG_WRAP);
-        lv_obj_set_style_text_font(l2, &lv_font_montserrat_18, 0); lv_obj_set_style_text_color(l2, C_TEXT, 0);
+        lv_obj_set_style_text_font(l2, &hx_f18, 0); lv_obj_set_style_text_color(l2, C_TEXT, 0);
         lv_obj_align_to(l2, l1, LV_ALIGN_OUT_BOTTOM_LEFT, 0, 4);
     }
     lv_obj_update_layout(c_view);
@@ -220,7 +626,7 @@ static void chat_list_render(void) {
         lv_obj_set_size(b, LV_PCT(100), 52);
         lv_obj_set_style_bg_color(b, (c_chan == i) ? C_LINE : C_CARD, 0); lv_obj_set_style_shadow_width(b, 0, 0);
         lv_obj_t *l = lv_label_create(b); lv_label_set_text(l, names[i]);
-        lv_obj_set_style_text_font(l, &lv_font_montserrat_18, 0); lv_obj_set_style_text_color(l, C_TEXT, 0);
+        lv_obj_set_style_text_font(l, &hx_f18, 0); lv_obj_set_style_text_color(l, C_TEXT, 0);
         lv_obj_align(l, LV_ALIGN_LEFT_MID, 4, 0);
         lv_obj_add_event_cb(b, conv_cb, LV_EVENT_CLICKED, (void *)(intptr_t)i);
     }
@@ -254,7 +660,7 @@ static void build_chat(lv_obj_t *pg) {
     lv_obj_set_flex_flow(c_list, LV_FLEX_FLOW_COLUMN); lv_obj_set_style_pad_row(c_list, 6, 0); lv_obj_set_style_pad_all(c_list, 8, 0);
 
     lv_obj_t *right = box(pg, 244, 12, CONTENT_W - 256, CONTENT_H - 24, C_CARD);
-    c_head = text(right, &lv_font_montserrat_20, C_ACC, 0, 0, c_title);
+    c_head = text(right, &hx_f20, C_ACC, 0, 0, c_title);
     c_view = lv_obj_create(right);
     lv_obj_set_pos(c_view, 0, 34); lv_obj_set_size(c_view, LV_PCT(100), CONTENT_H - 24 - 24 - 34 - 64);
     lv_obj_set_style_bg_opa(c_view, LV_OPA_TRANSP, 0); lv_obj_set_style_border_width(c_view, 0, 0); lv_obj_set_style_pad_all(c_view, 0, 0);
@@ -274,18 +680,32 @@ static void contact_cb(lv_event_t *e) {
     if (k_buf[i].type != 1) { toast("Messages go to chat nodes. Repeater login comes in a later build."); return; }
     ui_open_dm(k_buf[i].pub, k_buf[i].name);
 }
+static void contacts_render(void);
+static void mine_cb(lv_event_t *e) {
+    int i = (int)(intptr_t)lv_event_get_user_data(e);
+    if (i < 0 || i >= k_n) return;
+    bool on = mine_toggle(k_buf[i].pub);
+    toast(on ? "Added to your fleet" : "Removed from your fleet");
+    contacts_render();
+}
 static void contacts_render(void) {
     hx_status_t st; hx_get_status(&st);
     k_n = hx_get_contacts(k_buf, HX_UI_CONTACTS);
-    char hdr[48]; snprintf(hdr, sizeof hdr, "%d contacts heard", k_n); lv_label_set_text(k_count, hdr);
+    char hdr[96]; snprintf(hdr, sizeof hdr, "My fleet: %d marked  \xC2\xB7  %d contacts heard", s_mine_n, k_n); lv_label_set_text(k_count, hdr);
     lv_obj_clean(k_list);
-    int show = k_n < 120 ? k_n : 120;                               // keep the widget count sane
-    for (int i = 0; i < show; i++) {
+    int shown = 0;
+    for (int pass = 0; pass < 2; pass++)                            // your own devices first
+    for (int i = 0; i < k_n && shown < 120; i++) {                  // keep the widget count sane
         const hx_contact_t *c = &k_buf[i];
+        bool mine = mine_find(c->pub) >= 0;
+        if ((pass == 0) != mine) continue;
+        shown++;
         lv_obj_t *b = lv_button_create(k_list);
         lv_obj_set_size(b, LV_PCT(100), 56);
         lv_obj_set_style_bg_color(b, C_CARD, 0); lv_obj_set_style_shadow_width(b, 0, 0);
-        char a[16]; ago(a, sizeof a, st.clock, c->last_heard);
+        int mi = mine_find(c->pub);
+        uint32_t heard = (mi >= 0 && s_mine_relay[mi] > c->last_heard) ? s_mine_relay[mi] : c->last_heard;
+        char a[16]; ago(a, sizeof a, st.clock, heard);
         char dist[24] = "";
         if (st.gps_fix && (c->lat || c->lon)) snprintf(dist, sizeof dist, "  %.1f mi", miles(st.lat, st.lon, c->lat / 1e6, c->lon / 1e6));
         char route[24];
@@ -293,15 +713,22 @@ static void contacts_render(void) {
         else snprintf(route, sizeof route, "%u hop%s", c->path_len & 63, (c->path_len & 63) == 1 ? "" : "s");
         char line[128];
         snprintf(line, sizeof line, "%s", c->name[0] ? c->name : "(no name)");
-        lv_obj_t *l = text(b, &lv_font_montserrat_18, C_TEXT, 4, 2, line);
+        lv_obj_t *l = text(b, &hx_f18, C_TEXT, 4, 2, line);
         snprintf(line, sizeof line, "%s  -  %02X%02X  -  %s  -  heard %s ago%s", type_name(c->type), c->pub[0], c->pub[1], route, a, dist);
-        text(b, &lv_font_montserrat_14, C_DIM, 4, 26, line);
+        text(b, &hx_f14, C_DIM, 4, 26, line);
         (void)l;
+        if (mine) lv_obj_set_style_border_color(b, C_ACC, 0), lv_obj_set_style_border_width(b, 1, 0);
+        lv_obj_t *mb = lv_button_create(b);
+        lv_obj_set_size(mb, 120, 44); lv_obj_align(mb, LV_ALIGN_RIGHT_MID, 0, 0); lv_obj_set_style_shadow_width(mb, 0, 0);
+        lv_obj_set_style_bg_color(mb, mine ? C_LINE : C_BG, 0); lv_obj_set_style_radius(mb, 8, 0);
+        lv_obj_t *ml = lv_label_create(mb); lv_label_set_text(ml, mine ? LV_SYMBOL_OK " Mine" : "Add"); lv_obj_center(ml);
+        lv_obj_set_style_text_font(ml, &hx_f16, 0); lv_obj_set_style_text_color(ml, mine ? C_ACC : C_DIM, 0);
+        lv_obj_add_event_cb(mb, mine_cb, LV_EVENT_CLICKED, (void *)(intptr_t)i);
         lv_obj_add_event_cb(b, contact_cb, LV_EVENT_CLICKED, (void *)(intptr_t)i);
     }
 }
 static void build_contacts(lv_obj_t *pg) {
-    k_count = text(pg, &lv_font_montserrat_20, C_ACC, 16, 12, "");
+    k_count = text(pg, &hx_f20, C_ACC, 16, 12, "");
     k_list = lv_obj_create(pg);
     lv_obj_set_pos(k_list, 12, 48); lv_obj_set_size(k_list, CONTENT_W - 24, CONTENT_H - 60);
     lv_obj_set_style_bg_opa(k_list, LV_OPA_TRANSP, 0); lv_obj_set_style_border_width(k_list, 0, 0); lv_obj_set_style_pad_all(k_list, 0, 0);
@@ -312,8 +739,10 @@ static void build_contacts(lv_obj_t *pg) {
 static lv_obj_t *r_stats, *r_table, *r_chart; static lv_chart_series_t *r_ser;
 static void build_radio(lv_obj_t *pg) {
     lv_obj_t *c = box(pg, 12, 12, CONTENT_W - 24, 160, C_CARD);
-    text(c, &lv_font_montserrat_14, C_DIM, 0, 0, "SMF  909.875 MHz  -  62.5 kHz  -  SF9  -  CR 4/5  -  22 dBm  -  2-byte path hashes");
-    r_stats = text(c, &lv_font_montserrat_18, C_TEXT, 0, 24, "");
+    text(c, &hx_f14, C_DIM, 0, 0, "SMF  909.875 MHz  -  62.5 kHz  -  SF9  -  CR 4/5  -  22 dBm  -  2-byte path hashes");
+    r_stats = text(c, &hx_f18, C_TEXT, 0, 24, "");
+    button(c, 0, 84, 200, 46, LV_SYMBOL_GPS " Advert (flood)", advert_cb, (void *)1, true);
+    button(c, 212, 84, 200, 46, "Zero-hop advert", advert_cb, NULL, false);
     r_chart = lv_chart_create(c);
     lv_obj_set_pos(r_chart, 520, 22); lv_obj_set_size(r_chart, 360, 100);
     lv_chart_set_type(r_chart, LV_CHART_TYPE_LINE); lv_chart_set_point_count(r_chart, 90);
@@ -322,11 +751,11 @@ static void build_radio(lv_obj_t *pg) {
     lv_obj_set_style_size(r_chart, 0, 0, LV_PART_INDICATOR);
     r_ser = lv_chart_add_series(r_chart, C_ACC, LV_CHART_AXIS_PRIMARY_Y);
     for (int i = 0; i < 90; i++) lv_chart_set_value_by_id(r_chart, r_ser, i, LV_CHART_POINT_NONE);
-    text(c, &lv_font_montserrat_14, C_DIM, 520, 124, "noise floor, last 90 s (-130..-90 dBm)");
+    text(c, &hx_f14, C_DIM, 520, 124, "noise floor, last 90 s (-130..-90 dBm)");
 
     lv_obj_t *t = box(pg, 12, 184, CONTENT_W - 24, CONTENT_H - 196, C_CARD);
-    text(t, &lv_font_montserrat_14, C_DIM, 0, 0, "   when    dir  type        route   hops  via     RSSI    SNR   bytes");
-    r_table = text(t, &lv_font_montserrat_16, C_TEXT, 0, 22, "");
+    text(t, &hx_f14, C_DIM, 0, 0, "   when    dir  type        route   hops  via     RSSI    SNR   bytes");
+    r_table = text(t, &hx_f16, C_TEXT, 0, 22, "");
     lv_obj_set_width(r_table, CONTENT_W - 48); lv_label_set_long_mode(r_table, LV_LABEL_LONG_CLIP);
 }
 
@@ -337,7 +766,7 @@ static bool s_sound = true;
 static void save_name_cb(lv_event_t *) {
     const char *t = lv_textarea_get_text(s_name_ta);
     if (!t || strlen(t) < 2) { toast("Use at least 2 characters"); return; }
-    hx_cmd_set_name(t); kb_hide(); toast("Name saved. Tap Advert on Home to announce it.");
+    hx_cmd_set_name(t); kb_hide(); toast("Name saved. Tap Advert in Tools to announce it.");
 }
 static void add_tag_cb(lv_event_t *) {
     const char *t = lv_textarea_get_text(s_tag_ta);
@@ -348,30 +777,30 @@ static void bright_cb(lv_event_t *e) { hw_backlight((uint8_t)lv_slider_get_value
 static void sound_cb(lv_event_t *e) { s_sound = lv_obj_has_state((lv_obj_t *)lv_event_get_target(e), LV_STATE_CHECKED); if (s_sound) hw_beep(1200, 80); }
 static void build_settings(lv_obj_t *pg) {
     lv_obj_t *c1 = box(pg, 12, 12, 440, 150, C_CARD);
-    text(c1, &lv_font_montserrat_14, C_DIM, 0, 0, "NODE NAME (shown to the mesh)");
+    text(c1, &hx_f14, C_DIM, 0, 0, "NODE NAME (shown to the mesh)");
     s_name_ta = field(c1, 0, 26, 290, "e.g. BLUFFS CONSOLE", 31);
     button(c1, 302, 26, 110, 48, "Save", save_name_cb, NULL, true);
 
     lv_obj_t *c2 = box(pg, 464, 12, 440, 150, C_CARD);
-    text(c2, &lv_font_montserrat_14, C_DIM, 0, 0, "ADD #HASHTAG CHANNEL");
+    text(c2, &hx_f14, C_DIM, 0, 0, "ADD #HASHTAG CHANNEL");
     s_tag_ta = field(c2, 0, 26, 290, "#test", 31);
     button(c2, 302, 26, 110, 48, "Add", add_tag_cb, NULL, true);
 
     lv_obj_t *c3 = box(pg, 12, 174, 440, 150, C_CARD);
-    text(c3, &lv_font_montserrat_14, C_DIM, 0, 0, "SCREEN AND SOUND");
-    text(c3, &lv_font_montserrat_16, C_TEXT, 0, 32, "Brightness");
+    text(c3, &hx_f14, C_DIM, 0, 0, "SCREEN AND SOUND");
+    text(c3, &hx_f16, C_TEXT, 0, 32, "Brightness");
     lv_obj_t *sl = lv_slider_create(c3); lv_obj_set_pos(sl, 110, 36); lv_obj_set_width(sl, 290);
     lv_slider_set_range(sl, 5, 100); lv_slider_set_value(sl, 80, LV_ANIM_OFF);
     lv_obj_add_event_cb(sl, bright_cb, LV_EVENT_VALUE_CHANGED, NULL);
-    text(c3, &lv_font_montserrat_16, C_TEXT, 0, 82, "Message chime");
+    text(c3, &hx_f16, C_TEXT, 0, 82, "Message chime");
     lv_obj_t *sw = lv_switch_create(c3); lv_obj_set_pos(sw, 140, 78); lv_obj_add_state(sw, LV_STATE_CHECKED);
     lv_obj_add_event_cb(sw, sound_cb, LV_EVENT_VALUE_CHANGED, NULL);
 
     build_wifi_card(pg);
 
     lv_obj_t *c4 = box(pg, 464, 174, 440, 362, C_CARD);
-    text(c4, &lv_font_montserrat_14, C_DIM, 0, 0, "ABOUT");
-    s_about = text(c4, &lv_font_montserrat_16, C_TEXT, 0, 26, "");
+    text(c4, &hx_f14, C_DIM, 0, 0, "ABOUT");
+    s_about = text(c4, &hx_f16, C_TEXT, 0, 26, "");
     lv_obj_set_width(s_about, 412); lv_label_set_long_mode(s_about, LV_LABEL_LONG_WRAP);
 }
 
@@ -420,12 +849,12 @@ static void wifi_join_cb(lv_event_t *) {
 static void wifi_forget_cb(lv_event_t *) { net_forget(); toast("Wi-Fi network forgotten"); }
 static void build_wifi_card(lv_obj_t *pg) {
     lv_obj_t *c = box(pg, 12, 336, 440, 200, C_CARD);
-    text(c, &lv_font_montserrat_14, C_DIM, 0, 0, "WI-FI AND WEB DASHBOARD");
+    text(c, &hx_f14, C_DIM, 0, 0, "WI-FI AND WEB DASHBOARD");
     w_switch = lv_switch_create(c); lv_obj_set_pos(w_switch, 352, -4);
     lv_obj_add_event_cb(w_switch, wifi_switch_cb, LV_EVENT_VALUE_CHANGED, NULL);
-    w_status = text(c, &lv_font_montserrat_16, C_TEXT, 0, 26, "");
+    w_status = text(c, &hx_f16, C_TEXT, 0, 26, "");
     lv_obj_set_width(w_status, 412); lv_label_set_long_mode(w_status, LV_LABEL_LONG_WRAP);
-    w_code = text(c, &lv_font_montserrat_18, C_ACC, 0, 76, "");
+    w_code = text(c, &hx_f18, C_ACC, 0, 76, "");
     button(c, 0, 122, 150, 44, "Choose network", wifi_open_cb, NULL, false);
     button(c, 160, 122, 110, 44, "Forget", wifi_forget_cb, NULL, false);
     button(c, 280, 122, 132, 44, "New code", new_code_cb, NULL, false);
@@ -435,12 +864,12 @@ static void build_wifi_picker(lv_obj_t *scr) {
     lv_obj_set_size(s_wifi, 1024, 600); lv_obj_set_pos(s_wifi, 0, 0);
     lv_obj_set_style_bg_color(s_wifi, C_BG, 0); lv_obj_set_style_border_width(s_wifi, 0, 0); lv_obj_set_style_radius(s_wifi, 0, 0);
     lv_obj_clear_flag(s_wifi, LV_OBJ_FLAG_SCROLLABLE);
-    text(s_wifi, &lv_font_montserrat_24, C_ACC, 20, 14, "Choose a Wi-Fi network");
-    w_scanlbl = text(s_wifi, &lv_font_montserrat_16, C_DIM, 20, 50, "");
+    text(s_wifi, &hx_f24, C_ACC, 20, 14, "Choose a Wi-Fi network");
+    w_scanlbl = text(s_wifi, &hx_f16, C_DIM, 20, 50, "");
     w_list = lv_list_create(s_wifi);
     lv_obj_set_pos(w_list, 20, 80); lv_obj_set_size(w_list, 480, 500);
     lv_obj_set_style_bg_color(w_list, C_CARD, 0); lv_obj_set_style_border_color(w_list, C_LINE, 0);
-    w_sel = text(s_wifi, &lv_font_montserrat_18, C_TEXT, 520, 84, "");
+    w_sel = text(s_wifi, &hx_f18, C_TEXT, 520, 84, "");
     lv_obj_set_width(w_sel, 480); lv_label_set_long_mode(w_sel, LV_LABEL_LONG_DOT);
     w_pass = field(s_wifi, 520, 120, 330, "Wi-Fi password", 63);
     lv_textarea_set_password_mode(w_pass, true);
@@ -448,7 +877,7 @@ static void build_wifi_picker(lv_obj_t *scr) {
     button(s_wifi, 862, 120, 140, 48, "Join", wifi_join_cb, NULL, true);
     button(s_wifi, 520, 190, 140, 48, "Rescan", wifi_rescan_cb, NULL, false);
     button(s_wifi, 862, 14, 140, 48, "Close", wifi_close_cb, NULL, false);
-    text(s_wifi, &lv_font_montserrat_14, C_DIM, 680, 196, "2.4 GHz, WPA2/WPA3 only");
+    text(s_wifi, &hx_f14, C_DIM, 680, 196, "2.4 GHz, WPA2/WPA3 only");
     lv_obj_add_flag(s_wifi, LV_OBJ_FLAG_HIDDEN);
 }
 static void wifi_fill_list(void) {
@@ -461,7 +890,7 @@ static void wifi_fill_list(void) {
         else if (w_aps[i].rssi) snprintf(t, sizeof t, "%.32s  (%d dBm)", w_aps[i].ssid, w_aps[i].rssi);
         else snprintf(t, sizeof t, "%.32s", w_aps[i].ssid);
         lv_obj_t *b = lv_list_add_button(w_list, w_aps[i].secure_ok ? LV_SYMBOL_WIFI : LV_SYMBOL_CLOSE, t);
-        lv_obj_set_style_text_font(b, &lv_font_montserrat_18, 0);
+        lv_obj_set_style_text_font(b, &hx_f18, 0);
         lv_obj_set_style_bg_color(b, C_CARD, 0); lv_obj_set_style_text_color(b, w_aps[i].secure_ok ? C_TEXT : C_DIM, 0);
         lv_obj_add_event_cb(b, wifi_pick_cb, LV_EVENT_CLICKED, (void *)(intptr_t)i);
     }
@@ -475,8 +904,8 @@ static void build_ota_prompt(lv_obj_t *scr) {
     lv_obj_set_style_border_width(s_ota, 0, 0); lv_obj_set_style_radius(s_ota, 0, 0); lv_obj_clear_flag(s_ota, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_t *c = box(s_ota, 212, 150, 600, 300, C_CARD);
     lv_obj_set_style_border_color(c, C_WARN, 0); lv_obj_set_style_border_width(c, 2, 0);
-    text(c, &lv_font_montserrat_24, C_WARN, 0, 0, "Install firmware update?");
-    o_text = text(c, &lv_font_montserrat_18, C_TEXT, 0, 44, "");
+    text(c, &hx_f24, C_WARN, 0, 0, "Install firmware update?");
+    o_text = text(c, &hx_f18, C_TEXT, 0, 44, "");
     lv_obj_set_width(o_text, 570); lv_label_set_long_mode(o_text, LV_LABEL_LONG_WRAP);
     o_btns = lv_obj_create(c); lv_obj_set_pos(o_btns, 0, 196); lv_obj_set_size(o_btns, 572, 60);
     lv_obj_set_style_bg_opa(o_btns, LV_OPA_TRANSP, 0); lv_obj_set_style_border_width(o_btns, 0, 0); lv_obj_set_style_pad_all(o_btns, 0, 0);
@@ -535,9 +964,9 @@ static void build_setup(lv_obj_t *scr) {
     lv_obj_set_size(s_setup, 1024, 600); lv_obj_set_pos(s_setup, 0, 0);
     lv_obj_set_style_bg_color(s_setup, C_BG, 0); lv_obj_set_style_border_width(s_setup, 0, 0); lv_obj_set_style_radius(s_setup, 0, 0);
     lv_obj_clear_flag(s_setup, LV_OBJ_FLAG_SCROLLABLE);
-    text(s_setup, &lv_font_montserrat_36, C_ACC, 300, 40, "HOPTICS");
-    text(s_setup, &lv_font_montserrat_20, C_TEXT, 300, 96, "Name this node to join the mesh");
-    text(s_setup, &lv_font_montserrat_14, C_DIM, 300, 128, "Others will see this name. Nothing is transmitted until you send an advert.");
+    text(s_setup, &hx_f36, C_ACC, 300, 40, "HOPTICS");
+    text(s_setup, &hx_f20, C_TEXT, 300, 96, "Name this node to join the mesh");
+    text(s_setup, &hx_f14, C_DIM, 300, 128, "Others will see this name. Nothing is transmitted until you send an advert.");
     setup_ta = field(s_setup, 300, 170, 300, "e.g. BLUFFS CONSOLE", 31);
     button(s_setup, 612, 170, 112, 48, "Start", setup_save_cb, NULL, true);
     lv_obj_add_event_cb(setup_ta, setup_save_cb, LV_EVENT_READY, NULL);
@@ -573,30 +1002,20 @@ static void refresh(lv_timer_t *) {
         if (!nm[i].outgoing && s_sound) { if (nm[i].kind == HX_MSG_DM) { hw_beep(988, 90); hw_beep(1319, 140); } else hw_beep(1047, 70); }
     }
 
-    // home
+    // ops picture (Home + Map) once a second
     uint32_t up = st.uptime_s;
     float busy = up ? 100.0f * st.airtime_ms / (up * 1000.0f) : 0;
-    snprintf(buf, sizeof buf, "%s\nID %s", st.named ? st.name : "(unnamed: set in Settings)", st.pub_hex);
-    lv_label_set_text(h_node, buf);
-    snprintf(buf, sizeof buf, "Received %lu   Sent %lu   Errors %lu\nNoise floor %d dBm\nAirtime used %.2f%%\nUp %luh %02lum",
-             (unsigned long)st.rx, (unsigned long)st.tx, (unsigned long)st.rx_err, st.noise_floor, busy,
-             (unsigned long)(up / 3600), (unsigned long)(up / 60 % 60));
-    lv_label_set_text(h_radio, buf);
-    if (st.gps_fix) snprintf(buf, sizeof buf, "Fix, %u satellites, HDOP %.1f\n%.4f, %.4f", st.sats, st.hdop, st.lat, st.lon);
-    else snprintf(buf, sizeof buf, "No fix yet (%u satellites)", st.sats);
-    lv_label_set_text(h_gps, buf);
+    { static uint64_t ot = 0; if (now_ms - ot >= 1000) { ot = now_ms; ops_update(&st, now_ms);
+        if (s_page == P_HOME) home_render(&st);
+        if (s_page == P_MAP) map_extras_render(&st); } }
 
     if (changed) {
         EXT_RAM_BSS_ATTR static hx_pkt_t pk[HX_PKT_HIST];
         int pn = hx_get_packets(pk, HX_PKT_HIST);
-        // home feed (14 lines) and radio table (16 lines)
-        size_t o = 0; buf[0] = 0;
-        for (int i = 0; i < pn && i < 14 && o < sizeof buf - 64; i++) {
-            const hx_pkt_t *p = &pk[i];
-            if (p->tx) o += snprintf(buf + o, sizeof buf - o, "TX  %-8s\n", ptype_name(p->ptype));
-            else o += snprintf(buf + o, sizeof buf - o, "RX  %-8s h%-2u via %-4s %4.0f dBm  %5.1f dB\n", ptype_name(p->ptype), p->hops, p->via[0] ? p->via : "-", p->rssi, p->snr);
-        }
-        lv_label_set_text(h_feed, pn ? buf : "Listening on SMF...");
+        mine_relay_scan(pk, pn, &st, now_ms);
+        home_packets(pk, pn, &st, now_ms);
+        map_packets(pk, pn, &st, now_ms);
+        size_t o = 0;
         static char tb[2048]; o = 0; tb[0] = 0;
         for (int i = 0; i < pn && i < 16 && o < sizeof tb - 100; i++) {
             const hx_pkt_t *p = &pk[i];
@@ -606,17 +1025,6 @@ static void refresh(lv_timer_t *) {
             else o += snprintf(tb + o, sizeof tb - o, "%6lus   RX   %-10s  %-8s %3u   %-6s %6.1f %6.1f %5u\n", (unsigned long)age, ptype_name(p->ptype), rt[p->route & 3], p->hops, p->via[0] ? p->via : "-", p->rssi, p->snr, p->len);
         }
         lv_label_set_text(r_table, tb);
-
-        EXT_RAM_BSS_ATTR static hx_msg_t mm[HX_MSG_HIST];
-        int mn = hx_get_messages(mm, HX_MSG_HIST, 0);
-        o = 0; buf[0] = 0;
-        char names[HX_UI_CHANNELS][HX_NAME_MAX]; int cn = hx_get_channels(names, HX_UI_CHANNELS);
-        for (int i = mn - 1, k = 0; i >= 0 && k < 6 && o < sizeof buf - 80; i--, k++) {
-            const hx_msg_t *m = &mm[i];
-            const char *where = m->kind == HX_MSG_DM ? "DM" : (m->chan >= 0 && m->chan < cn ? names[m->chan] : "?");
-            o += snprintf(buf + o, sizeof buf - o, "[%s] %s: %.60s\n", where, m->outgoing ? "You" : (m->from[0] ? m->from : "?"), m->text);
-        }
-        if (mn) lv_label_set_text(h_msgs, buf);
 
         if (s_page == P_CHAT) chat_render();
         if (s_page == P_CONTACTS) contacts_render();
@@ -637,12 +1045,19 @@ static void refresh(lv_timer_t *) {
     }
     // re-render chat/contacts when you switch to them
     static int last_page = -1;
-    if (s_page != last_page) { last_page = s_page; if (s_page == P_CHAT) { chat_list_render(); chat_render(); } if (s_page == P_CONTACTS) contacts_render(); }
+    if (s_page != last_page) {
+        last_page = s_page;
+        if (s_page == P_CHAT) { chat_list_render(); chat_render(); }
+        if (s_page == P_CONTACTS) contacts_render();
+        if (s_page == P_HOME) home_render(&st);
+        if (s_page == P_MAP) map_extras_render(&st);
+    }
 }
 
 // ================= build =================
 void ui_start(void) {
     lvgl_port_lock(0);
+    hx_fonts_init();                                   // before any label is created
     lv_obj_t *scr = lv_screen_active();
     lv_obj_set_style_bg_color(scr, C_BG, 0); lv_obj_clear_flag(scr, LV_OBJ_FLAG_SCROLLABLE);
 
@@ -651,9 +1066,9 @@ void ui_start(void) {
     lv_obj_set_pos(top, 0, 0); lv_obj_set_size(top, 1024, TOP_H);
     lv_obj_set_style_bg_color(top, C_RAIL, 0); lv_obj_set_style_border_width(top, 0, 0); lv_obj_set_style_radius(top, 0, 0);
     lv_obj_clear_flag(top, LV_OBJ_FLAG_SCROLLABLE);
-    text(top, &lv_font_montserrat_24, C_ACC, 0, -2, "HOPTICS");
-    s_top_name = text(top, &lv_font_montserrat_18, C_TEXT, 150, 2, "");
-    s_top_right = text(top, &lv_font_montserrat_16, C_DIM, 520, 4, "");
+    text(top, &hx_f24, C_ACC, 0, -2, "HOPTICS");
+    s_top_name = text(top, &hx_f18, C_TEXT, 150, 2, "");
+    s_top_right = text(top, &hx_f16, C_DIM, 520, 4, "");
 
     // rail
     lv_obj_t *rail = lv_obj_create(scr);
@@ -662,10 +1077,10 @@ void ui_start(void) {
     lv_obj_set_style_pad_all(rail, 6, 0); lv_obj_clear_flag(rail, LV_OBJ_FLAG_SCROLLABLE);
     for (int i = 0; i < P_COUNT; i++) {
         lv_obj_t *b = lv_button_create(rail);
-        lv_obj_set_pos(b, 0, i * 90); lv_obj_set_size(b, RAIL_W - 12, 84);
+        lv_obj_set_pos(b, 0, i * 67); lv_obj_set_size(b, RAIL_W - 12, 62);
         lv_obj_set_style_bg_color(b, C_RAIL, 0); lv_obj_set_style_shadow_width(b, 0, 0); lv_obj_set_style_radius(b, 12, 0);
         lv_obj_t *l = lv_label_create(b); lv_label_set_text(l, NAV[i]); lv_obj_center(l);
-        lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0); lv_obj_set_style_text_font(l, &lv_font_montserrat_16, 0);
+        lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0); lv_obj_set_style_text_font(l, &hx_f14, 0);
         lv_obj_add_event_cb(b, nav_cb, LV_EVENT_CLICKED, (void *)(intptr_t)i);
         s_nav[i] = b;
     }
@@ -677,9 +1092,17 @@ void ui_start(void) {
         lv_obj_set_style_pad_all(pg, 0, 0); lv_obj_clear_flag(pg, LV_OBJ_FLAG_SCROLLABLE);
         s_pages[i] = pg;
     }
+    mine_load();
     build_home(s_pages[P_HOME]); build_chat(s_pages[P_CHAT]); build_contacts(s_pages[P_CONTACTS]);
     build_radio(s_pages[P_RADIO]); build_settings(s_pages[P_SETTINGS]);
-    map_build(s_pages[P_MAP], CONTENT_W, CONTENT_H);
+    map_build(s_pages[P_MAP], CONTENT_W - MAP_DRAWER, CONTENT_H);
+    build_map_extras(s_pages[P_MAP]);
+    build_note(s_pages[P_REGION], "Region feed",
+               "Coming next: what every SMF observer hears, pulled from CoreScope. Busiest repeaters, live packets from the whole region, "
+               "and which observers are online, not just what this antenna hears.");
+    build_note(s_pages[P_ALERTS], "Alerts",
+               "Weather, power outage and fire alerts for your area will show up here, ready to review. "
+               "Nothing is ever sent to the mesh until you read it and tap Send to #alerts.");
 
     // keyboard (shared)
     s_kb = lv_keyboard_create(scr);
@@ -696,7 +1119,7 @@ void ui_start(void) {
 
     s_toast = lv_label_create(scr);
     lv_obj_set_style_bg_color(s_toast, C_ACC, 0); lv_obj_set_style_bg_opa(s_toast, LV_OPA_COVER, 0);
-    lv_obj_set_style_text_color(s_toast, C_BG, 0); lv_obj_set_style_text_font(s_toast, &lv_font_montserrat_18, 0);
+    lv_obj_set_style_text_color(s_toast, C_BG, 0); lv_obj_set_style_text_font(s_toast, &hx_f18, 0);
     lv_obj_set_style_pad_all(s_toast, 12, 0); lv_obj_set_style_radius(s_toast, 10, 0);
     lv_obj_align(s_toast, LV_ALIGN_TOP_MID, 0, 60); lv_obj_add_flag(s_toast, LV_OBJ_FLAG_HIDDEN);
 

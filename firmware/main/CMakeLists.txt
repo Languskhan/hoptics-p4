@@ -1,4 +1,5 @@
-idf_component_register(SRCS "main.cpp" "node.cpp" "hw.cpp" "ui.cpp" "net.cpp" "web.cpp" "mqtt_obs.cpp" "map.cpp"
+idf_component_register(EMBED_FILES "fonts/emoji20.bin"
+                       SRCS "main.cpp" "node.cpp" "hw.cpp" "ui.cpp" "net.cpp" "web.cpp" "mqtt_obs.cpp" "map.cpp" "fonts.cpp" "fonts/hx_extra_14.c" "fonts/hx_extra_16.c" "fonts/hx_extra_18.c" "fonts/hx_extra_20.c" "fonts/hx_extra_24.c" "fonts/hx_extra_36.c"
                        INCLUDE_DIRS "."
                        REQUIRES meshcore compat rweather_crypto jgromes__radiolib esp_driver_gpio esp_driver_spi
                                 esp_timer nvs_flash esp_system esp_lcd esp_driver_ledc esp_driver_i2c esp_driver_i2s esp_driver_uart esp_psram
