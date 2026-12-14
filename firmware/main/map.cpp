@@ -7,6 +7,7 @@
 #include <math.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include "esp_attr.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "freertos/semphr.h"
@@ -63,7 +64,7 @@ static int s_w, s_h, s_cols, s_rows, s_z = 9;
 static double s_cx, s_cy;
 static bool s_visible, s_user_moved, s_have_center;
 typedef struct { lv_obj_t *dot, *lbl; } mark_t;
-static mark_t s_mk[NMARK];
+EXT_RAM_BSS_ATTR static mark_t s_mk[NMARK];
 static lv_obj_t *s_me;
 static hx_contact_t *s_ct; static int s_ct_n;
 static volatile int s_loading;
@@ -224,7 +225,7 @@ static void relayout(void) {
     // markers: your fleet first (bigger, accent colour, always labelled), then everyone else.
     // A label is skipped if it would overlap one already placed or sit under the zoom buttons.
     int m = 0, nr = 0, nm = 0;
-    static lv_area_t used[NMARK];
+    EXT_RAM_BSS_ATTR static lv_area_t used[NMARK];
     struct { int x, y; mark_t *k; int used_i; } mp[16];      // fleet markers placed so far (to merge stacked ones)
     for (int pass = 0; pass < 2; pass++)
     for (int i = 0; i < s_ct_n && m < NMARK; i++) {

@@ -52,6 +52,7 @@ typedef struct {
     bool radio_ok, named;
     float freq, bw; uint8_t sf, cr; int8_t tx_power; uint8_t path_hash;
     uint32_t rx, tx, rx_err, airtime_ms, uptime_s;
+    uint32_t rx_err_weak, rx_err_strong;   // receive errors split by SNR (weak = far node at the edge of range)
     int16_t noise_floor;
     // GPS
     bool gps_fix; double lat, lon; uint8_t sats; float hdop;
