@@ -6,11 +6,11 @@ static const char WEB_INDEX[] = R"HX(<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Hoptics P4 Console</title><link rel="stylesheet" href="/app.css"></head>
 <body>
-<header><b>HOPTICS</b> <span id="hname"></span><button id="logout" hidden>Sign out</button></header>
+<header><b>HOPTICS</b> <span id="hname"></span> <span id="stale"></span><button id="logout" hidden>Sign out</button></header>
 <main>
 <section id="login" class="card" hidden>
  <h2>Sign in</h2>
- <p>Enter the access code shown on the device under <b>Settings &rarr; Wi-Fi and web</b>.</p>
+ <p>Enter the access code shown on the device under <b>Settings &rarr; Wi-Fi and web dashboard</b>.</p>
  <form id="lf"><input id="code" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="16" placeholder="XXXXX-XXXXX"><button>Sign in</button></form>
  <p id="lmsg" class="msg"></p>
 </section>
@@ -47,7 +47,7 @@ static const char WEB_INDEX[] = R"HX(<!doctype html>
 
 static const char WEB_CSS[] = R"HX(body{margin:0;background:#0b0f14;color:#d8e1ea;font:15px system-ui,sans-serif}
 header{background:#0e151d;padding:12px 16px;display:flex;gap:12px;align-items:center}header b{color:#22d3ee;font-size:20px}
-header button{margin-left:auto}main{padding:16px;max-width:1100px;margin:auto}
+header button{margin-left:auto}#stale{color:#f2a93b;font-size:14px}main{padding:16px;max-width:1100px;margin:auto}
 .card{background:#121a24;border:1px solid #1f2c3a;border-radius:12px;padding:14px;margin-bottom:14px}
 .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:14px}.grid .card{margin:0}
 h2,h3{margin:0 0 8px;color:#7a8a9a;font-size:14px;letter-spacing:.05em;text-transform:uppercase}
@@ -68,13 +68,14 @@ function row(tb,cells){const tr=document.createElement('tr');for(const c of cell
 function ago(s){if(s<0)return'-';if(s<90)return s+'s';if(s<5400)return Math.floor(s/60)+'m';if(s<172800)return Math.floor(s/3600)+'h';return Math.floor(s/86400)+'d';}
 async function tick(){
  if(busy)return;
- let r;try{r=await fetch('/api/status',{cache:'no-store'});}catch(e){return;}
+ let r;try{r=await fetch('/api/status',{cache:'no-store'});}catch(e){$('stale').textContent='Connection to the device lost, retrying...';return;}
+ $('stale').textContent='';
  if(r.status===401){show(false);return;}
  const s=await r.json();
  $('hname').textContent=s.name||'';
  $('node').textContent=`${s.name||'(unnamed)'}\nID ${s.id}\nVersion ${s.ver}\nUp ${Math.floor(s.up/3600)}h ${Math.floor(s.up/60)%60}m`;
  const R=s.radio;$('radio').textContent=`${R.ok?'SMF':'RADIO NOT FOUND'} ${R.freq} MHz / ${R.bw} kHz / SF${R.sf} / CR${R.cr}, ${R.pwr} dBm\nReceived ${R.rx}  Sent ${R.tx}  Errors ${R.err}`+(R.err?` (${R.err_weak} weak signal, ${R.err_strong} strong signal)`:``)+`\nNoise floor ${R.noise} dBm\nAirtime ${R.air.toFixed(2)}%`;
- const G=s.gps;$('gps').textContent=G.fix?`Fix, ${G.sats} satellites, HDOP ${G.hdop.toFixed(1)}\n${G.lat.toFixed(5)}, ${G.lon.toFixed(5)}`:`No fix (${G.sats} satellites)`;
+ const G=s.gps;$('gps').textContent=G.fix?`Fix, ${G.sats} used of ${G.view} in view, HDOP ${G.hdop.toFixed(1)}\n${G.lat.toFixed(5)}, ${G.lon.toFixed(5)}`:(G.data?`Searching for a fix \u00b7 ${G.view} satellites in view`:`No GPS data (check the GPS wiring and power)`);
  $('sys').textContent=`Wi-Fi ${s.wifi.ssid} ${s.wifi.ip}\nRunning ${s.app.run}, next update to ${s.app.next}\nFree RAM ${Math.round(s.heap.int/1024)} KB (lowest ${Math.round(s.heap.int_min/1024)} KB, biggest block ${Math.round(s.heap.int_big/1024)} KB), PSRAM ${Math.round(s.heap.ps/1024)} KB`+(s.diag?`\nLast restart: ${s.diag.resets[0]||'?'} (restart #${s.diag.boots})`+(s.diag.resets.length>1?`\nBefore that: ${s.diag.resets.slice(1).join(', ')}`:'')+`\nWi-Fi drops ${s.diag.wifi_drops}, rejoins ${s.diag.rejoins}`:'');
  const pk=$('pk');pk.replaceChildren();for(const p of s.packets)row(pk,[ago(p.age),p.tx?'TX':'RX',p.type,p.hops,p.via||'-',p.tx?'':p.rssi.toFixed(0),p.tx?'':p.snr.toFixed(1),p.len]);
  const ct=$('ct');ct.replaceChildren();for(const c of s.contacts)row(ct,[c.name,c.type,c.hops===255?'flood':c.hops,ago(c.heard)]);
@@ -101,7 +102,7 @@ function ota(o){const m=$('omsg'),c=$('cancel');c.hidden=true;
 $('lf').addEventListener('submit',async e=>{e.preventDefault();$('lmsg').textContent='';
  const r=await fetch('/api/login',{method:'POST',headers:H,body:$('code').value.trim()});
  const j=await r.json().catch(()=>({}));
- if(r.ok){$('code').value='';show(true);}else $('lmsg').textContent=j.wait?`Wrong code. Try again in ${j.wait} s.`:'Wrong code.';});
+ if(r.ok){$('code').value='';show(true);}else $('lmsg').textContent=j.wait?`Too many wrong codes. Try again in ${j.wait} s, or tap New code on the device to unlock now.`:'Wrong code.';});
 $('logout').addEventListener('click',async()=>{await fetch('/api/logout',{method:'POST',headers:H});show(false);});
 $('cancel').addEventListener('click',()=>fetch('/api/ota/cancel',{method:'POST',headers:H}).then(tick));
 $('up').addEventListener('click',()=>{const f=$('fw').files[0];if(!f){$('omsg').textContent='Choose the .bin file first.';return;}

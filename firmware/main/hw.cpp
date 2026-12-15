@@ -220,6 +220,8 @@ static void gps_task(void *) {
             }
         }
         ESP_LOGI(TAG, "GPS at %d baud", baud);
+        hx_node_set_gps_link(true, 0);
+        int gp_view = 0, gl_view = 0;                       // in view per system (GP = GPS, others summed)
         int fix = 0, sats = 0; float hdop = 99; double lat = NAN, lon = NAN; int64_t last_ok = esp_timer_get_time();
         while (baud) {
             int r = uart_read_bytes(UART_NUM_1, buf, sizeof buf, pdMS_TO_TICKS(200));
@@ -236,6 +238,11 @@ static void gps_task(void *) {
                             lat = nmea_deg(f[2], f[3]); lon = nmea_deg(f[4], f[5]);
                             bool ok = fix > 0 && !isnan(lat) && !isnan(lon);
                             hx_node_set_position(ok, ok ? lat : 0, ok ? lon : 0, (uint8_t)(sats < 0 ? 0 : sats > 99 ? 99 : sats), hdop);
+                        } else if (!strcmp(type, "GSV") && n >= 4 && !strcmp(f[2], "1")) {
+                            // First GSV sentence of each cycle carries the total in view for that system
+                            int v = atoi(f[3]); if (v < 0) v = 0; if (v > 99) v = 99;
+                            if (f[0][1] == 'G' && f[0][2] == 'P') gp_view = v; else gl_view = v;   // $GPGSV vs $GLGSV/$GAGSV/$BDGSV...
+                            int tot = gp_view + gl_view; hx_node_set_gps_link(true, (uint8_t)(tot > 99 ? 99 : tot));
                         } else if (!strcmp(type, "RMC") && n >= 10 && f[2][0] == 'A' && strlen(f[1]) >= 6 && strlen(f[9]) == 6) {
                             int hh = dig2(f[1]), mi = dig2(f[1] + 2), ss = dig2(f[1] + 4);
                             int dd = dig2(f[9]), mo = dig2(f[9] + 2), yy = dig2(f[9] + 4);
@@ -250,7 +257,7 @@ static void gps_task(void *) {
                 } else if (ll + 1 < sizeof line) line[ll++] = ch;
                 else ll = 0;
             }
-            if (esp_timer_get_time() - last_ok > 10000000) { baud = 0; hx_node_set_position(false, 0, 0, 0, 99); }   // unplugged: search again
+            if (esp_timer_get_time() - last_ok > 10000000) { baud = 0; hx_node_set_position(false, 0, 0, 0, 99); hx_node_set_gps_link(false, 0); }   // unplugged: search again
         }
     }
 }

@@ -302,6 +302,14 @@ extern "C" bool mqtt_obs_set_cfg(const mqtt_cfg_t *in, const char *new_pass, cha
     for (const char *c = in->c_user; *c; c++) if ((unsigned char)*c < 0x21 || (unsigned char)*c > 0x7E) { snprintf(err, en, "Username has spaces or odd characters"); return false; }
     if (new_pass && strlen(new_pass) >= sizeof s_cpass) { snprintf(err, en, "Password too long"); return false; }
     xSemaphoreTake(s_lock, portMAX_DELAY);
+    // The saved password must never follow a change of server or username: otherwise a signed-in browser could
+    // point the custom server at its own machine and receive the real password.
+    bool moved = strcmp(in->c_url, s_cfg.c_url) || strcmp(in->c_user, s_cfg.c_user);
+    if (moved && !new_pass && s_cpass[0] && in->c_auth == MQTT_AUTH_USERPASS) {
+        xSemaphoreGive(s_lock);
+        snprintf(err, en, "Re-enter the password when you change the server or username"); return false;
+    }
+    if (moved && !new_pass) memset(s_cpass, 0, sizeof s_cpass);   // other sign-in types: drop the old password
     s_cfg.on = in->on; s_cfg.lm_on = in->lm_on; s_cfg.c_on = in->c_on; s_cfg.c_auth = in->c_auth;
     strlcpy(s_cfg.iata, in->iata, sizeof s_cfg.iata); strlcpy(s_cfg.c_url, in->c_url, sizeof s_cfg.c_url); strlcpy(s_cfg.c_user, in->c_user, sizeof s_cfg.c_user);
     if (new_pass) { memset(s_cpass, 0, sizeof s_cpass); strlcpy(s_cpass, new_pass, sizeof s_cpass); }

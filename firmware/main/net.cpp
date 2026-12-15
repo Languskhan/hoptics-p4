@@ -207,7 +207,7 @@ static void net_task(void *) {
             static bool sntp_on = false;                  // internet time (GPS also sets it); used for MQTT logins
             if (!sntp_on) {
                 esp_sntp_config_t sc = ESP_NETIF_SNTP_DEFAULT_CONFIG("pool.ntp.org");
-                sc.sync_cb = [](struct timeval *tv) { if (tv) hx_node_set_time((uint32_t)tv->tv_sec); };
+                sc.sync_cb = [](struct timeval *tv) { if (tv) hx_node_set_time_ntp((uint32_t)tv->tv_sec); };
                 sntp_on = esp_netif_sntp_init(&sc) == ESP_OK;
             }
         }

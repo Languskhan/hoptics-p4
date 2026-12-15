@@ -19,6 +19,8 @@
 #include "nvs.h"
 #include "esp_attr.h"
 #include "esp_heap_caps.h"
+#include "esp_app_desc.h"
+#include <time.h>
 
 #include <RadioLib.h>
 #include <Mesh.h>
@@ -147,6 +149,10 @@ static hx_pkt_t s_pkts[HX_PKT_HIST]; static int s_pkt_head = 0, s_pkt_count = 0;
 static uint8_t s_watch[HX_WATCH_MAX][6]; static uint32_t s_watch_seen[HX_WATCH_MAX]; static int s_watch_n;   // under s_lock
 static uint32_t s_changes = 0;                        // bumped atomically, read by the UI
 static inline void bump(void) { __atomic_add_fetch(&s_changes, 1, __ATOMIC_RELAXED); }
+// Narrower versions so the UI only rebuilds a list when that list changed (not on every packet heard)
+static uint32_t s_ver_msgs = 0, s_ver_contacts = 0;
+static inline void bump_msgs(void) { __atomic_add_fetch(&s_ver_msgs, 1, __ATOMIC_RELAXED); bump(); }
+static inline void bump_contacts(void) { __atomic_add_fetch(&s_ver_contacts, 1, __ATOMIC_RELAXED); bump(); }
 
 // "Fancy text" letters (math bold/script/double-struck..., small caps, a few look-alikes) have no glyph in
 // any font we carry, so show them as the plain letter they imitate. Returns 0 if cp is not one of them.
@@ -211,6 +217,7 @@ static hx_msg_t *msg_push_locked(void) {
 }
 
 // ---------------- the mesh ----------------
+static void hx_mark_last_dm_failed(void);
 class HxMesh : public BaseChatMesh {
 public:
     HxMesh(mesh::Radio &radio, mesh::MillisecondClock &ms, mesh::RNG &rng, mesh::RTCClock &rtc,
@@ -374,14 +381,14 @@ protected:
     void logRx(mesh::Packet *pkt, int len, float score) override { logPkt(pkt, len, false); }
     void logTx(mesh::Packet *pkt, int len) override { logPkt(pkt, len, true); }
 
-    void onDiscoveredContact(ContactInfo &, bool is_new, uint8_t, const uint8_t *) override { contacts_dirty = true; bump(); }
-    void onContactPathUpdated(const ContactInfo &) override { contacts_dirty = true; bump(); }
+    void onDiscoveredContact(ContactInfo &, bool is_new, uint8_t, const uint8_t *) override { contacts_dirty = true; bump_contacts(); }
+    void onContactPathUpdated(const ContactInfo &) override { contacts_dirty = true; bump_contacts(); }
     ContactInfo *processAck(const uint8_t *data) override {
         uint32_t ack; memcpy(&ack, data, 4);
         xSemaphoreTake(s_lock, portMAX_DELAY);
         for (int i = 0; i < s_msg_count; i++) {
             hx_msg_t *m = &s_msgs[(s_msg_head + HX_MSG_HIST - 1 - i) % HX_MSG_HIST];
-            if (m->outgoing && m->ack == ack && m->state == HX_ST_SENT) { m->state = HX_ST_ACKED; bump(); break; }
+            if (m->outgoing && m->ack == ack && m->state == HX_ST_SENT) { m->state = HX_ST_ACKED; bump_msgs(); break; }
         }
         xSemaphoreGive(s_lock);
         return checkConnectionsAck(data);
@@ -402,7 +409,7 @@ protected:
             char who[HX_NAME_MAX] = {0}; memcpy(who, text, sep - text);
             clean_text(m->from, sizeof m->from, who); clean_text(m->text, sizeof m->text, sep + 2);
         } else clean_text(m->text, sizeof m->text, text);
-        bump();
+        bump_msgs();
         xSemaphoreGive(s_lock);
     }
     void onChannelDataRecv(const mesh::GroupChannel &, mesh::Packet *, uint16_t, const uint8_t *, size_t) override {}
@@ -413,7 +420,20 @@ protected:
         uint8_t hops = path_len & 63;
         return SEND_TIMEOUT_BASE_MILLIS + (uint32_t)((air * DIRECT_SEND_PERHOP_FACTOR + DIRECT_SEND_PERHOP_EXTRA_MILLIS) * (hops + 1));
     }
-    void onSendTimeout() override {}
+    // MeshCore gave up waiting for the ACK of the last DM: mark the newest still-unacked DM as failed
+    void onSendTimeout() override { hx_mark_last_dm_failed(); }
+    // Contacts heard before the clock was set carry times from the RTC's built-in start date; move them
+    // forward by the jump so they don't look years old (and don't get evicted first) once the clock is right.
+public:
+    void shiftEarlyTimes(uint32_t before, int64_t delta) {
+        ContactInfo c;
+        for (int i = MAX_ANON_CONTACTS; i < getTotalContactSlots(); i++) {
+            if (!getContactByIdx(i, c) || !c.lastmod || c.lastmod >= before) continue;
+            ContactInfo *p = lookupContactByPubKey(c.id.pub_key, PUB_KEY_SIZE);
+            if (p) p->lastmod = (uint32_t)((int64_t)p->lastmod + delta);
+        }
+        contacts_dirty = true; bump_contacts();
+    }
 
 private:
     void storeDm(const ContactInfo &from, mesh::Packet *pkt, const char *text) {
@@ -422,7 +442,7 @@ private:
         m->kind = HX_MSG_DM; memcpy(m->peer, from.id.pub_key, 6); m->t = getRTCClock()->getCurrentTime();
         m->hops = pkt->isRouteFlood() ? pkt->getPathHashCount() : 0; m->snr = pkt->getSNR();
         clean_text(m->from, sizeof m->from, from.name); clean_text(m->text, sizeof m->text, text);
-        bump();
+        bump_msgs();
         xSemaphoreGive(s_lock);
     }
     void logPkt(mesh::Packet *pkt, int len, bool tx) {
@@ -523,9 +543,44 @@ extern "C" void hx_node_set_position(bool fix, double lat, double lon, uint8_t s
     if (fix && lat >= -90 && lat <= 90 && lon >= -180 && lon <= 180) { s_st.lat = lat; s_st.lon = lon; s_lat = lat; s_lon = lon; s_have_pos = true; }
     xSemaphoreGive(s_lock);
 }
+extern "C" void hx_node_set_gps_link(bool data, uint8_t in_view) {
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    s_st.gps_data = data; s_st.gps_view = in_view;
+    xSemaphoreGive(s_lock);
+}
 static volatile uint32_t s_gps_time;
-extern "C" void hx_node_set_time(uint32_t t) {
-    if (t <= 1700000000u || t >= 4000000000u) return;
+// Plausible-time window: never before this firmware was built, never more than 5 years after. A spoofed clock in
+// the future would make the rest of the mesh reject this node's real adverts as replays until that date.
+static uint32_t build_epoch(void) {
+    static uint32_t e;
+    if (e) return e;
+    const esp_app_desc_t *d = esp_app_get_description();         // date like "Dec 15 2026"
+    static const char *mon = "JanFebMarAprMayJunJulAugSepOctNovDec";
+    char m[4] = {0}; int day = 0, yr = 0; const char *p = strstr(mon, (memcpy(m, d->date, 3), m));
+    if (p && sscanf(d->date + 3, "%d %d", &day, &yr) == 2 && yr >= 2024) {
+        struct tm tm = {}; tm.tm_year = yr - 1900; tm.tm_mon = (int)((p - mon) / 3); tm.tm_mday = day;
+        time_t t = mktime(&tm); e = t > 1700000000 ? (uint32_t)t - 86400 : 1700000000u;
+    } else e = 1700000000u;
+    return e;
+}
+static bool time_plausible(uint32_t t) { uint32_t b = build_epoch(); return t >= b && t <= b + 5u * 365u * 86400u; }
+static volatile int64_t s_gps_set_us;                              // when GPS last set the clock (0 = never)
+static void set_time_any(uint32_t t);
+// Internet time is unauthenticated: use it only when GPS hasn't set the clock in the last hour, and once the
+// clock is set, ignore jumps of more than an hour (GPS can still correct anything).
+extern "C" void hx_node_set_time_ntp(uint32_t t) {
+    if (!time_plausible(t)) { ESP_LOGW(TAG, "ignoring internet time %lu (implausible)", (unsigned long)t); return; }
+    if (s_gps_set_us && esp_timer_get_time() - s_gps_set_us < 3600LL * 1000000) return;
+    time_t now = time(NULL);
+    if (now > 1700000000 && ((time_t)t - now > 3600 || now - (time_t)t > 3600)) { ESP_LOGW(TAG, "ignoring internet time jump of %lld s", (long long)((time_t)t - now)); return; }
+    set_time_any(t);
+}
+extern "C" void hx_node_set_time(uint32_t t) {                    // from GPS
+    if (!time_plausible(t)) return;
+    s_gps_set_us = esp_timer_get_time();
+    set_time_any(t);
+}
+static void set_time_any(uint32_t t) {
     s_gps_time = t;
     time_t now = time(NULL);
     if (now < 1700000000 || now - (time_t)t > 2 || (time_t)t - now > 2) { struct timeval tv = { (time_t)t, 0 }; settimeofday(&tv, NULL); }
@@ -548,7 +603,7 @@ static void handle(const cmd_t &c) {
         m->kind = HX_MSG_CHAN; m->chan = c.chan; m->outgoing = true; m->t = s_rtc.getCurrentTime();
         m->state = ok ? HX_ST_SENT : HX_ST_FAILED;
         memcpy(m->from, s_mesh->node_name, HX_NAME_MAX); memcpy(m->text, text, sizeof m->text);
-        bump();
+        bump_msgs();
         xSemaphoreGive(s_lock);
         break;
     }
@@ -561,7 +616,7 @@ static void handle(const cmd_t &c) {
         m->kind = HX_MSG_DM; memcpy(m->peer, c.pub, 6); m->outgoing = true; m->t = s_rtc.getCurrentTime(); m->ack = ack;
         m->state = r == MSG_SEND_FAILED ? HX_ST_FAILED : HX_ST_SENT;
         memcpy(m->from, s_mesh->node_name, HX_NAME_MAX); memcpy(m->text, text, sizeof m->text);
-        bump();
+        bump_msgs();
         xSemaphoreGive(s_lock);
         break;
     }
@@ -576,7 +631,13 @@ static void mesh_task(void *) {
     for (;;) {
         cmd_t c;
         while (xQueueReceive(s_q, &c, 0) == pdTRUE) handle(c);
-        if (s_gps_time) { s_rtc.setCurrentTime(s_gps_time); s_gps_time = 0; xSemaphoreTake(s_lock, portMAX_DELAY); s_st.clock_set = true; xSemaphoreGive(s_lock); }
+        if (s_gps_time) {
+            uint32_t old = s_rtc.getCurrentTime(), nt = s_gps_time; s_gps_time = 0;
+            bool first = !s_st.clock_set;                         // only this task writes clock_set
+            s_rtc.setCurrentTime(nt);
+            if (first && old < 1700000000u) s_mesh->shiftEarlyTimes(1700000000u, (int64_t)nt - (int64_t)old);
+            xSemaphoreTake(s_lock, portMAX_DELAY); s_st.clock_set = true; xSemaphoreGive(s_lock);
+        }
         s_mesh->loop();
         s_rtc.tick();
         int64_t now = esp_timer_get_time();
@@ -616,6 +677,16 @@ extern "C" bool hx_node_start(void) {
 // ---------------- snapshot reads ----------------
 extern "C" void hx_get_status(hx_status_t *o) { xSemaphoreTake(s_lock, portMAX_DELAY); *o = s_st; xSemaphoreGive(s_lock); }
 extern "C" uint32_t hx_change_counter(void) { return __atomic_load_n(&s_changes, __ATOMIC_RELAXED); }
+static void hx_mark_last_dm_failed(void) {
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    for (int k = 0; k < s_msg_count; k++) {                       // newest first
+        hx_msg_t *m = &s_msgs[(s_msg_head - 1 - k + HX_MSG_HIST) % HX_MSG_HIST];
+        if (m->kind == HX_MSG_DM && m->outgoing && m->state == HX_ST_SENT) { m->state = HX_ST_FAILED; bump_msgs(); break; }
+    }
+    xSemaphoreGive(s_lock);
+}
+extern "C" uint32_t hx_msgs_version(void) { return __atomic_load_n(&s_ver_msgs, __ATOMIC_RELAXED); }
+extern "C" uint32_t hx_contacts_version(void) { return __atomic_load_n(&s_ver_contacts, __ATOMIC_RELAXED); }
 
 extern "C" int hx_get_messages(hx_msg_t *out, int max, uint32_t since) {
     int n = 0;

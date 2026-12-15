@@ -110,6 +110,13 @@ static void mkdirs(int z, int x) {
 // are R,G,B,A per pixel in buf->data with stride 4*w. It must be freed with lv_draw_buf_destroy.
 extern "C" unsigned lodepng_decode32(unsigned char **out, unsigned *w, unsigned *h, const unsigned char *in, size_t insize);
 static bool decode(const uint8_t *png, int n, uint16_t *out) {
+    // Check the PNG signature and that the header says 256x256 before decoding: lodepng would otherwise allocate
+    // whatever size a damaged or hostile file claims.
+    static const uint8_t SIG[8] = {0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A};
+    if (n < 24 || memcmp(png, SIG, 8) || memcmp(png + 12, "IHDR", 4)) return false;
+    uint32_t pw = ((uint32_t)png[16] << 24) | ((uint32_t)png[17] << 16) | ((uint32_t)png[18] << 8) | png[19];
+    uint32_t ph = ((uint32_t)png[20] << 24) | ((uint32_t)png[21] << 16) | ((uint32_t)png[22] << 8) | png[23];
+    if (pw != TS || ph != TS) return false;
     unsigned char *o = NULL; unsigned w = 0, h = 0;
     unsigned e = lodepng_decode32(&o, &w, &h, png, (size_t)n);
     lv_draw_buf_t *b = (lv_draw_buf_t *)o;
