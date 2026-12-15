@@ -916,11 +916,13 @@ static void build_contacts(lv_obj_t *pg) {
 }
 
 // ================= RADIO =================
-static lv_obj_t *r_stats, *r_table, *r_chart; static lv_chart_series_t *r_ser;
+static lv_obj_t *r_stats, *r_hdr, *r_table, *r_chart; static lv_chart_series_t *r_ser;
 static void build_radio(lv_obj_t *pg) {
     lv_obj_t *c = box(pg, 12, 12, CONTENT_W - 24, 160, C_CARD);
-    text(c, &hx_f14, C_DIM, 0, 0, "SMF  909.875 MHz  -  62.5 kHz  -  SF9  -  CR 4/5  -  22 dBm  -  2-byte path hashes");
-    r_stats = text(c, &hx_f18, C_TEXT, 0, 24, "");
+    r_hdr = text(c, &hx_f14, C_DIM, 0, 0, "");                   // live radio settings
+    lv_obj_set_width(r_hdr, 500); lv_label_set_long_mode(r_hdr, LV_LABEL_LONG_DOT);
+    r_stats = text(c, &hx_f16, C_TEXT, 0, 24, "");               // stays left of the noise chart
+    lv_obj_set_width(r_stats, 500); lv_label_set_long_mode(r_stats, LV_LABEL_LONG_DOT);
     button(c, 0, 84, 200, 46, LV_SYMBOL_GPS " Advert (flood)", advert_cb, (void *)1, true);
     button(c, 212, 84, 200, 46, "Zero-hop advert", advert_cb, NULL, false);
     r_chart = lv_chart_create(c);
@@ -1255,11 +1257,16 @@ static void refresh(lv_timer_t *) {
     static uint64_t last_chart = 0;
     if (now_ms - last_chart >= 1000) {
         last_chart = now_ms;
-        snprintf(buf, sizeof buf, "Received %lu  -  Sent %lu  -  Errors: %lu weak signal, %lu strong (likely interference)\n"
-                 "Noise floor %d dBm  -  Airtime used %.2f%% since start  -  %.3f MHz  BW %.1f  SF%u  CR%u  %d dBm",
-                 (unsigned long)st.rx, (unsigned long)st.tx, (unsigned long)st.rx_err_weak, (unsigned long)st.rx_err_strong,
-                 st.noise_floor, busy, st.freq, st.bw, st.sf, st.cr, st.tx_power);
-        if (s_page == P_RADIO) set_text_if(r_stats, buf);
+        if (s_page == P_RADIO) {
+            snprintf(buf, sizeof buf, "Received %lu \xC2\xB7 Sent %lu \xC2\xB7 Errors %lu weak, %lu strong\n"
+                     "Noise floor %d dBm \xC2\xB7 Airtime %.2f%% since start",
+                     (unsigned long)st.rx, (unsigned long)st.tx, (unsigned long)st.rx_err_weak, (unsigned long)st.rx_err_strong,
+                     st.noise_floor, busy);
+            set_text_if(r_stats, buf);
+            snprintf(buf, sizeof buf, "%.3f MHz \xC2\xB7 %.1f kHz \xC2\xB7 SF%u \xC2\xB7 CR 4/%u \xC2\xB7 %d dBm \xC2\xB7 %u-byte path hashes",
+                     st.freq, st.bw, st.sf, st.cr, st.tx_power, (unsigned)(st.path_hash ? st.path_hash : 2));
+            set_text_if(r_hdr, buf);
+        }
         lv_chart_set_next_value(r_chart, r_ser, st.noise_floor ? st.noise_floor : LV_CHART_POINT_NONE);
         if (s_page == P_SETTINGS) {
             snprintf(buf, sizeof buf, "Hoptics P4 Console %s\nBoard: CrowPanel Advanced 10.1 (ESP32-P4)\n"
