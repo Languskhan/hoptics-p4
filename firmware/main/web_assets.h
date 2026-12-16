@@ -37,6 +37,11 @@ static const char WEB_INDEX[] = R"HX(<!doctype html>
   <div class="row"><input id="m_user" placeholder="username" maxlength="63" autocomplete="off"> <input id="m_pass" type="password" placeholder="password" maxlength="95" autocomplete="new-password"> <label><input type="checkbox" id="m_clr"> clear saved password</label></div>
   <button id="m_save">Save</button> <span id="m_msg" class="msg"></span>
  </div>
+ <div class="card"><h3>Field tests</h3>
+  <p>Coverage tests saved on the device's SD card. They hold GPS positions: they never leave the device unless you download them here.</p>
+  <button id="ft_r">Refresh</button> <span id="ft_m" class="msg"></span>
+  <table><thead><tr><th>File</th><th>Size</th><th></th></tr></thead><tbody id="ft"></tbody></table>
+ </div>
  <div class="card"><h3>Live packets</h3><table><thead><tr><th>Age</th><th>Dir</th><th>Type</th><th>Hops</th><th>Via</th><th>RSSI</th><th>SNR</th><th>Bytes</th></tr></thead><tbody id="pk"></tbody></table></div>
  <div class="card"><h3>Contacts</h3><table><thead><tr><th>Name</th><th>Type</th><th>Hops</th><th>Heard</th></tr></thead><tbody id="ct"></tbody></table></div>
 </section>
@@ -55,7 +60,7 @@ pre{margin:0;font:14px ui-monospace,monospace;white-space:pre-wrap}
 table{width:100%;border-collapse:collapse;font:13px ui-monospace,monospace}th,td{text-align:left;padding:3px 6px;border-bottom:1px solid #1f2c3a}
 th{color:#7a8a9a}input{background:#0b0f14;color:#d8e1ea;border:1px solid #1f2c3a;border-radius:8px;padding:8px}
 button{background:#22d3ee;color:#0b0f14;border:0;border-radius:8px;padding:8px 14px;font-weight:600;cursor:pointer}
-button:disabled{opacity:.5}progress{width:100%;margin-top:8px}.msg{color:#f59e0b;min-height:1em}code{color:#22d3ee}.row{margin:6px 0;display:flex;gap:10px;flex-wrap:wrap;align-items:center}select{background:#0b0f14;color:#d8e1ea;border:1px solid #1f2c3a;border-radius:8px;padding:8px}
+button:disabled{opacity:.5}progress{width:100%;margin-top:8px}.msg{color:#f59e0b;min-height:1em}code{color:#22d3ee}a{color:#22d3ee}.row{margin:6px 0;display:flex;gap:10px;flex-wrap:wrap;align-items:center}select{background:#0b0f14;color:#d8e1ea;border:1px solid #1f2c3a;border-radius:8px;padding:8px}
 )HX";
 
 static const char WEB_JS[] = R"HX('use strict';
@@ -63,7 +68,7 @@ const $=id=>document.getElementById(id);
 const H={'X-Hoptics':'1'};
 let timer=null,busy=false;
 function show(logged){$('login').hidden=logged;$('dash').hidden=!logged;$('logout').hidden=!logged;
- if(logged&&!timer){tick();mload();timer=setInterval(tick,2000);} if(!logged&&timer){clearInterval(timer);timer=null;}}
+ if(logged&&!timer){tick();mload();ftload();timer=setInterval(tick,2000);} if(!logged&&timer){clearInterval(timer);timer=null;}}
 function row(tb,cells){const tr=document.createElement('tr');for(const c of cells){const td=document.createElement('td');td.textContent=c;tr.appendChild(td);}tb.appendChild(tr);}
 function ago(s){if(s<0)return'-';if(s<90)return s+'s';if(s<5400)return Math.floor(s/60)+'m';if(s<172800)return Math.floor(s/3600)+'h';return Math.floor(s/86400)+'d';}
 async function tick(){
@@ -112,5 +117,13 @@ $('up').addEventListener('click',()=>{const f=$('fw').files[0];if(!f){$('omsg').
  x.onload=()=>{busy=false;pr.hidden=true;let j={};try{j=JSON.parse(x.responseText);}catch(e){}$('omsg').textContent=j.msg||('Upload failed ('+x.status+')');tick();};
  x.onerror=()=>{busy=false;pr.hidden=true;$('up').disabled=false;$('omsg').textContent='Upload interrupted.';};
  x.send(f);});
+async function ftload(){const r=await fetch('/api/ft',{cache:'no-store'}).catch(()=>null);const tb=$('ft');tb.replaceChildren();
+ if(!r||!r.ok){$('ft_m').textContent='Could not read the list.';return;}const j=await r.json();
+ $('ft_m').textContent=!j.sd?'No SD card in the device.':(j.files.length?'':'No field tests saved yet.');
+ for(const f of j.files){const tr=document.createElement('tr');const a=document.createElement('td'),b=document.createElement('td'),c=document.createElement('td');
+  a.textContent=f.name;b.textContent=f.size<1024?f.size+' B':Math.round(f.size/1024)+' KB';
+  const l=document.createElement('a');l.href='/api/ft/file?name='+encodeURIComponent(f.name);l.download=f.name;l.textContent='Download CSV';c.appendChild(l);
+  tr.append(a,b,c);tb.appendChild(tr);}}
+$('ft_r').addEventListener('click',ftload);
 fetch('/api/status',{cache:'no-store'}).then(r=>show(r.ok)).catch(()=>show(false));
 )HX";

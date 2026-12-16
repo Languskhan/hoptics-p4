@@ -36,6 +36,7 @@
 #include "board.h"
 #include "node.h"
 #include "mqtt_obs.h"
+#include "fieldtest.h"   // [FT]
 #include <sys/time.h>
 
 static const char *TAG = "NODE";
@@ -1027,6 +1028,7 @@ static void mesh_task(void *) {
         }
         s_mesh->loop();
         s_rtc.tick();
+        ft_mesh_poll();                                   // [FT] field test session (cheap when idle)
         int64_t now = esp_timer_get_time();
         uint32_t chg = hx_change_counter();
         if (now - t_ref > 1000000 && seen != chg) { t_ref = now; seen = chg; hx_contacts_refresh(); }

@@ -26,6 +26,7 @@
 #include "board.h"
 #include "hw.h"
 #include "node.h"
+#include "fieldtest.h"   // [FT]
 
 static const char *TAG = "HW";
 
@@ -238,6 +239,7 @@ static void gps_task(void *) {
                             lat = nmea_deg(f[2], f[3]); lon = nmea_deg(f[4], f[5]);
                             bool ok = fix > 0 && !isnan(lat) && !isnan(lon);
                             hx_node_set_position(ok, ok ? lat : 0, ok ? lon : 0, (uint8_t)(sats < 0 ? 0 : sats > 99 ? 99 : sats), hdop);
+                            ft_set_alt(ok && f[9][0] ? (float)atof(f[9]) : NAN);   // [FT] altitude (m) for field test samples
                         } else if (!strcmp(type, "GSV") && n >= 4 && !strcmp(f[2], "1")) {
                             // First GSV sentence of each cycle carries the total in view for that system
                             int v = atoi(f[3]); if (v < 0) v = 0; if (v > 99) v = 99;
