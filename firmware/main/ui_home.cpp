@@ -22,6 +22,7 @@ static lv_obj_t *card_title(lv_obj_t *o, int x, int y, const char *title) {
 }
 static lv_obj_t *card(lv_obj_t *p, int x, int y, int w, int h, const char *title) {
     lv_obj_t *o = box(p, x, y, w, h, C_CARD);                    // opaque: these cards change every second
+    lv_obj_set_style_bg_opa(o, LV_OPA_COVER, 0);                 // (box() uses the theme's translucent card fill)
     lv_obj_set_style_radius(o, 4, 0); lv_obj_set_style_pad_all(o, 10, 0);
     if (title) card_title(o, 0, 0, title);
     hx_hud_corners(o);
@@ -131,6 +132,7 @@ void build_home(lv_obj_t *pg) {
 
     // ---- radar: contacts with a position, around you (tap for the map) ----
     lv_obj_t *r = box(pg, 10, 124, 400, 414, C_CARD);
+    lv_obj_set_style_bg_opa(r, LV_OPA_COVER, 0);                     // opaque: the sweep redraws parts of it 10x a second
     lv_obj_set_style_radius(r, 4, 0); lv_obj_set_style_pad_all(r, 0, 0);
     hx_hud_corners(r);
     lv_obj_add_event_cb(r, goto_cb, LV_EVENT_CLICKED, (void *)(intptr_t)P_MAP);
@@ -371,12 +373,18 @@ static void fleet_render(void) {
     set_text_if(h_fhdr, b);
 }
 
+static int cmp_i32(const void *a, const void *b) { int32_t x = *(const int32_t *)a, y = *(const int32_t *)b; return (x > y) - (x < y); }
 static void radar_render(const hx_status_t *st) {
     char b[64];
-    // centre on our GPS fix, else on the average of positioned contacts
+    // centre on our GPS fix, else on the median of positioned contacts (positions are unverified claims: a few
+    // nodes advertising far-away spots must not drag the centre off the local mesh, as an average would)
     double la0 = 0, lo0 = 0; int np = 0;
     if (st->gps_fix) { la0 = st->lat; lo0 = st->lon; }
-    else { for (int i = 0; i < s_oc_n; i++) if (s_oc[i].lat || s_oc[i].lon) { la0 += s_oc[i].lat / 1e6; lo0 += s_oc[i].lon / 1e6; np++; } if (np) { la0 /= np; lo0 /= np; } }
+    else {
+        EXT_RAM_BSS_ATTR static int32_t pla[HX_CONTACTS_MAX], plo[HX_CONTACTS_MAX];
+        for (int i = 0; i < s_oc_n && np < HX_CONTACTS_MAX; i++) if (s_oc[i].lat || s_oc[i].lon) { pla[np] = s_oc[i].lat; plo[np] = s_oc[i].lon; np++; }
+        if (np) { qsort(pla, np, sizeof pla[0], cmp_i32); qsort(plo, np, sizeof plo[0], cmp_i32); la0 = pla[np / 2] / 1e6; lo0 = plo[np / 2] / 1e6; }
+    }
     static const int RK[] = {3, 6, 15, 30, 60, 150};                // outer ring in miles; inner rings at 1/3 and 2/3
     double kx = cos(la0 * M_PI / 180) * 111.32;
     EXT_RAM_BSS_ATTR static float dist[HX_CONTACTS_MAX]; int nd = 0;
@@ -444,7 +452,7 @@ static void home_packets(const hx_pkt_t *pk, int pn, const hx_status_t *st, uint
     for (int i = 0; i < 3; i++) {
         if (i >= pn) { if (i || pn) { set_text_if(h_lt_t[i], ""); set_text_if(h_lt_type[i], ""); set_text_if(h_lt_rest[i], ""); set_text_if(h_lt_snr[i], ""); } continue; }
         const hx_pkt_t *p = &pk[i];
-        uint32_t age = (uint32_t)((now_ms - p->t_ms) / 1000);
+        uint32_t age = ((uint32_t)now_ms - p->t_ms) / 1000;            // t_ms is a 32-bit ms clock
         if (st->clock_set) { time_t t = st->clock - age; struct tm tm; localtime_r(&t, &tm); strftime(b, sizeof b, "%H:%M:%S", &tm); }
         else snprintf(b, sizeof b, "-%lus", (unsigned long)age);
         set_text_if(h_lt_t[i], b);

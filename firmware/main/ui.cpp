@@ -330,7 +330,7 @@ static void ops_update(const hx_status_t *st, uint64_t now_ms) {
 
 void pkt_line(char *out, size_t n, const hx_pkt_t *p, const hx_status_t *st, uint64_t now_ms, bool brief) {
     char when[16];
-    uint32_t age = (uint32_t)((now_ms - p->t_ms) / 1000);
+    uint32_t age = ((uint32_t)now_ms - p->t_ms) / 1000;            // t_ms is a 32-bit ms clock
     if (st->clock_set) { time_t t = st->clock - age; struct tm tm; localtime_r(&t, &tm); strftime(when, sizeof when, "%H:%M:%S", &tm); }
     else snprintf(when, sizeof when, "%lus ago", (unsigned long)age);
     if (p->tx) snprintf(out, n, "%s \xC2\xB7 TX \xC2\xB7 %s", when, ptype_name(p->ptype));

@@ -18,7 +18,7 @@ static void diamond(lv_obj_t *p, int x, int y) {
 static lv_obj_t *card(lv_obj_t *p, int x, int y, int w, int h, const char *title, bool solid) {
     lv_obj_t *o = box(p, x, y, w, h, C_CARD);
     lv_obj_set_style_radius(o, 4, 0); lv_obj_set_style_pad_all(o, 10, 0);
-    if (!solid) lv_obj_set_style_bg_opa(o, hx_th()->card_opa, 0);     // only for cards that rarely change
+    lv_obj_set_style_bg_opa(o, solid ? (lv_opa_t)LV_OPA_COVER : hx_th()->card_opa, 0);   // translucent only for cards that rarely change
     if (title) {
         bool hud = hx_th()->hud;
         if (hud) diamond(o, 0, 3);
@@ -214,7 +214,7 @@ static void radio_log(const ui_ctx_t *c) {
         if (i >= r_logn) { if (i || c->pn) lv_obj_add_flag(r->row, LV_OBJ_FLAG_HIDDEN); continue; }
         const hx_pkt_t *p = &c->pk[i];
         r_logpk[i] = *p;
-        uint32_t age = (uint32_t)((c->now_ms - p->t_ms) / 1000);
+        uint32_t age = ((uint32_t)c->now_ms - p->t_ms) / 1000;         // t_ms is a 32-bit ms clock
         if (c->st.clock_set) { time_t t = c->st.clock - age; struct tm tm; localtime_r(&t, &tm); strftime(b, sizeof b, "%H:%M:%S", &tm); }
         else snprintf(b, sizeof b, "%lus ago", (unsigned long)age);
         set_text_if(r->t, b);
