@@ -181,6 +181,22 @@ int main() {
     CHECK(rg_due(T0, T0 + 5000 * S, 1, false) == T0 + 60 * S, "a short back-off stays as it is");
     CHECK(rg_due(T0, T0 + 300 * S, 0, false) == T0 + RG_BG_S * S, "no failure: a rejoin changes nothing");
 
+    // ---- saved source: one blob, validated as a whole ----
+    {
+        rg_cfg_blob_t b; char su[RG_URL_MAX + 1], sc[RG_CODE_MAX + 1];
+        rg_cfg_pack("https://scope.example.net:8443/x", "LAX", &b);
+        CHECK(rg_cfg_unpack(&b, sizeof b, su, sizeof su, sc, sizeof sc) && !strcmp(su, "https://scope.example.net:8443/x") && !strcmp(sc, "LAX"), "blob round trip");
+        strcpy(su, "keep"); strcpy(sc, "KEEP");
+        CHECK(!rg_cfg_unpack(&b, sizeof b - 1, su, sizeof su, sc, sizeof sc) && !rg_cfg_unpack(NULL, sizeof b, su, sizeof su, sc, sizeof sc), "blob size");
+        rg_cfg_blob_t x = b; x.ver = 2; CHECK(!rg_cfg_unpack(&x, sizeof x, su, sizeof su, sc, sizeof sc), "blob version");
+        x = b; memset(x.url, 'a', sizeof x.url); CHECK(!rg_cfg_unpack(&x, sizeof x, su, sizeof su, sc, sizeof sc), "blob url not terminated");
+        x = b; memset(x.code, 'A', sizeof x.code); CHECK(!rg_cfg_unpack(&x, sizeof x, su, sizeof su, sc, sizeof sc), "blob code not terminated");
+        x = b; strcpy(x.url, "http://evil.example.com"); CHECK(!rg_cfg_unpack(&x, sizeof x, su, sizeof su, sc, sizeof sc), "blob url checked");
+        x = b; strcpy(x.code, "S&F"); CHECK(!rg_cfg_unpack(&x, sizeof x, su, sizeof su, sc, sizeof sc), "blob code checked");
+        CHECK(!strcmp(su, "keep") && !strcmp(sc, "KEEP"), "a refused blob leaves the outputs alone");
+        CHECK(!rg_cfg_unpack(&b, sizeof b, su, 8, sc, sizeof sc), "small output refused");
+    }
+
     printf(fails ? "region: %d FAILED\n" : "region: all passed\n", fails);
     return fails ? 1 : 0;
 }

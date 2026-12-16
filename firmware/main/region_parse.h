@@ -259,6 +259,25 @@ static inline bool rg_code_ok(const char *in, char *out, size_t n) {
     out[L] = 0;
     return true;
 }
+// Saved source (NVS blob "cfg"): both strings in one record, so a failed write never pairs one server's address
+// with another's region code. A blob of the wrong size or version, or with a field that fails the checks above,
+// is refused as a whole (the caller then uses the defaults).
+#define RG_CFG_VER 1
+typedef struct { uint8_t ver; char url[RG_URL_MAX + 1]; char code[RG_CODE_MAX + 1]; } rg_cfg_blob_t;
+static inline void rg_cfg_pack(const char *url, const char *code, rg_cfg_blob_t *b) {
+    memset(b, 0, sizeof *b);
+    b->ver = RG_CFG_VER;
+    snprintf(b->url, sizeof b->url, "%s", url); snprintf(b->code, sizeof b->code, "%s", code);
+}
+static inline bool rg_cfg_unpack(const void *p, size_t n, char *url, size_t un, char *code, size_t cn) {
+    rg_cfg_blob_t b; char u[RG_URL_MAX + 1], c[RG_CODE_MAX + 1];
+    if (!p || n != sizeof b || un < sizeof u || cn < sizeof c) return false;
+    memcpy(&b, p, sizeof b);
+    if (b.ver != RG_CFG_VER || !memchr(b.url, 0, sizeof b.url) || !memchr(b.code, 0, sizeof b.code)) return false;
+    if (!rg_url_ok(b.url, u, sizeof u) || !rg_code_ok(b.code, c, sizeof c)) return false;
+    memcpy(url, u, sizeof u); memcpy(code, c, sizeof c);
+    return true;
+}
 // Host part of a validated base URL, for the "source" line.
 static inline void rg_host(const char *url, char *out, size_t n) {
     const char *h = strncmp(url, "https://", 8) ? url : url + 8;

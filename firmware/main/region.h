@@ -30,7 +30,7 @@ extern "C" {
 #endif
 void region_start(void);                                   // once; safe to call again
 void region_set_visible(bool on);                          // Region page on screen: faster refresh, fetch now if old
-int  region_refresh(void);                                 // manual refresh: 0 = started, else seconds to wait
+int  region_refresh(void);                                 // manual refresh: 0 = started, -1 = feed not running, else seconds to wait
 void region_get_status(rg_status_t *out);
 uint32_t region_version(void);
 bool region_get(rg_snap_t *out);                           // copy of the newest snapshot; false if none yet
