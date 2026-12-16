@@ -18,7 +18,12 @@ CONFIG_LV_FONT_MONTSERRAT_18=y
 CONFIG_LV_FONT_MONTSERRAT_22=y
 CONFIG_LV_FONT_MONTSERRAT_28=y
 CONFIG_LV_FONT_MONTSERRAT_36=y
-CONFIG_LV_USE_PERF_MONITOR=n
+# [C] frame rate overlay for Settings > Show frame rate (hidden until switched on; needs sysmon + observer)
+CONFIG_LV_USE_OBSERVER=y
+CONFIG_LV_USE_SYSMON=y
+CONFIG_LV_USE_PERF_MONITOR=y
+# Refresh + touch poll every 20 ms (50 fps cap, was 33 ms / 30 fps): smoother drags and scrolls when a frame is small
+CONFIG_LV_DEF_REFR_PERIOD=20
 CONFIG_FATFS_LFN_HEAP=y
 # --- ESP-Hosted link to the onboard ESP32-C6 (copied from Elecrow's V1.2 Wi-Fi lesson) ---
 CONFIG_ESP_HOSTED_ENABLED=y

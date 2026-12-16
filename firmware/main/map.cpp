@@ -23,6 +23,7 @@
 #include "hw.h"
 #include "map.h"
 #include "fonts.h"
+#include "theme.h"
 
 static const char *TAG = "MAP";
 #define TS 256
@@ -117,15 +118,20 @@ static bool decode(const uint8_t *png, int n, uint16_t *out) {
     uint32_t pw = ((uint32_t)png[16] << 24) | ((uint32_t)png[17] << 16) | ((uint32_t)png[18] << 8) | png[19];
     uint32_t ph = ((uint32_t)png[20] << 24) | ((uint32_t)png[21] << 16) | ((uint32_t)png[22] << 8) | png[23];
     if (pw != TS || ph != TS) return false;
+    // LVGL's lodepng sizes its output buffer for 8-bit RGBA (4 bytes a pixel) but unfilters the PNG's own format
+    // into it: a 16-bit image (6 or 8 bytes a pixel) would overrun the heap. Map tiles are 8-bit; refuse the rest.
+    if (n < 26 || png[24] > 8) return false;
     unsigned char *o = NULL; unsigned w = 0, h = 0;
     unsigned e = lodepng_decode32(&o, &w, &h, png, (size_t)n);
     lv_draw_buf_t *b = (lv_draw_buf_t *)o;
     bool ok = !e && b && b->data && w == TS && h == TS && b->header.stride >= TS * 4 && b->data_size >= (uint32_t)b->header.stride * TS;
+    const bool night = hx_th()->night;                 // Night red theme: dim red map (luminance only), no other colour
     if (ok) for (int y = 0; y < TS; y++) {
         const uint8_t *row = b->data + (size_t)y * b->header.stride;
         for (int x = 0; x < TS; x++) {
             const uint8_t *p = row + 4 * x;
-            out[y * TS + x] = (uint16_t)(((p[0] >> 3) << 11) | ((p[1] >> 2) << 5) | (p[2] >> 3));
+            if (night) { unsigned l = (p[0] * 77u + p[1] * 150u + p[2] * 29u) >> 8; out[y * TS + x] = (uint16_t)(((l * 120u / 255u) >> 3) << 11); }
+            else out[y * TS + x] = (uint16_t)(((p[0] >> 3) << 11) | ((p[1] >> 2) << 5) | (p[2] >> 3));
         }
     }
     if (b) lv_draw_buf_destroy(b);
@@ -201,13 +207,25 @@ extern "C" void map_set_mine(const uint8_t (*keys)[6], int n) {
 }
 
 // ---------------- drawing (LVGL lock held) ----------------
+// Night red theme: every map colour comes from the palette instead (nothing bright or non-red at night)
+#define MC(day, field) lv_color_hex(hx_th()->night ? hx_th()->field : (uint32_t)(day))
 static lv_color_t type_color(uint8_t t) {
+    if (hx_th()->night) return lv_color_hex(t == 2 ? hx_th()->warn : t == 3 ? hx_th()->soft : t == 1 ? hx_th()->good : hx_th()->mute);
     switch (t) { case 2: return lv_color_hex(0xF59E0B); case 3: return lv_color_hex(0xA78BFA); case 1: return lv_color_hex(0x34D399); default: return lv_color_hex(0x7A8A9A); }
+}
+// Show/hide only on a change: clearing HIDDEN on a visible object still invalidates it
+static void vis(lv_obj_t *o, bool on) {
+    if (on == lv_obj_has_flag(o, LV_OBJ_FLAG_HIDDEN)) { if (on) lv_obj_clear_flag(o, LV_OBJ_FLAG_HIDDEN); else lv_obj_add_flag(o, LV_OBJ_FLAG_HIDDEN); }
 }
 static void relayout(void) {
     if (!s_view) return;
     const int world = TS << s_z;
     double ox = s_cx - s_w / 2.0, oy = s_cy - s_h / 2.0;
+    // Panning or zooming moves 16 tiles and up to 160 markers, each invalidating its old and new spot; past 32 dirty
+    // areas LVGL redraws the whole screen (side drawer and top bar too). Invalidate just the map area once instead.
+    static int lz = -1; static double lcx, lcy;
+    bool inv = false;
+    if (s_z != lz || s_cx != lcx || s_cy != lcy) { lz = s_z; lcx = s_cx; lcy = s_cy; lv_obj_invalidate(s_view); inv = true; }
     int tx0 = (int)floor(ox / TS), ty0 = (int)floor(oy / TS);
     tkey_t want[NWANT]; int nw = 0;
     for (int r = 0; r < s_rows; r++) for (int c = 0; c < s_cols; c++) {
@@ -221,7 +239,7 @@ static void relayout(void) {
         if (t) {
             t->used = ++s_use_clock;
             if (lv_image_get_src(im) != &t->dsc) lv_image_set_src(im, &t->dsc);
-            lv_obj_clear_flag(im, LV_OBJ_FLAG_HIDDEN);
+            vis(im, true);
         } else {
             lv_obj_add_flag(im, LV_OBJ_FLAG_HIDDEN);
             if (nw < NWANT) want[nw++] = {s_z, wx, ty};
@@ -258,11 +276,16 @@ static void relayout(void) {
             }
         }
         mark_t *k = &s_mk[m++];
-        int sz = mine ? 16 : 12;
-        lv_obj_set_size(k->dot, sz, sz); lv_obj_set_style_radius(k->dot, sz / 2, 0);
-        lv_obj_set_pos(k->dot, (int)px - sz / 2, (int)py - sz / 2);
-        lv_obj_set_style_bg_color(k->dot, mine ? lv_color_hex(0x5CC8F0) : type_color(c->type), 0);
-        lv_obj_clear_flag(k->dot, LV_OBJ_FLAG_HIDDEN);
+        int sz = mine ? 16 : 12, x0 = (int)px - sz / 2, y0 = (int)py - sz / 2;
+        lv_color_t col = mine ? MC(0x5CC8F0, acc) : type_color(c->type);
+        bool resize = lv_obj_get_style_width(k->dot, 0) != sz, recol = !lv_color_eq(lv_obj_get_style_bg_color(k->dot, 0), col);
+        if (!inv && (resize || recol || lv_obj_has_flag(k->dot, LV_OBJ_FLAG_HIDDEN) || lv_obj_get_style_x(k->dot, 0) != x0 || lv_obj_get_style_y(k->dot, 0) != y0)) {
+            lv_obj_invalidate(s_view); inv = true;                 // markers reassigned (contact order changed): one redraw
+        }
+        if (resize) { lv_obj_set_size(k->dot, sz, sz); lv_obj_set_style_radius(k->dot, sz / 2, 0); }
+        lv_obj_set_pos(k->dot, x0, y0);
+        if (recol) lv_obj_set_style_bg_color(k->dot, col, 0);
+        vis(k->dot, true);
         bool show = mine || s_z >= 11 || c->type != 2;
         if (show) {
             lv_point_t ts; lv_text_get_size(&ts, c->name, &hx_f14, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
@@ -276,16 +299,17 @@ static void relayout(void) {
         if (show) {
             if (strcmp(lv_label_get_text(k->lbl), c->name)) lv_label_set_text(k->lbl, c->name);
             lv_obj_set_pos(k->lbl, (int)px + 9, (int)py - 9);
-            lv_obj_clear_flag(k->lbl, LV_OBJ_FLAG_HIDDEN);
+            vis(k->lbl, true);
         } else lv_obj_add_flag(k->lbl, LV_OBJ_FLAG_HIDDEN);
     }
+    if (!inv && m < NMARK && !lv_obj_has_flag(s_mk[m].dot, LV_OBJ_FLAG_HIDDEN)) lv_obj_invalidate(s_view);   // fewer markers than before
     for (; m < NMARK; m++) { lv_obj_add_flag(s_mk[m].dot, LV_OBJ_FLAG_HIDDEN); lv_obj_add_flag(s_mk[m].lbl, LV_OBJ_FLAG_HIDDEN); }
 
     hx_status_t st; hx_get_status(&st);
     if (st.gps_fix) {
         double px = lon2px(st.lon, s_z) - ox, py = lat2px(st.lat, s_z) - oy;
         lv_obj_set_pos(s_me, (int)px - 9, (int)py - 9);
-        if (px > -9 && py > -9 && px < s_w + 9 && py < s_h + 9) lv_obj_clear_flag(s_me, LV_OBJ_FLAG_HIDDEN); else lv_obj_add_flag(s_me, LV_OBJ_FLAG_HIDDEN);
+        vis(s_me, px > -9 && py > -9 && px < s_w + 9 && py < s_h + 9);
     } else lv_obj_add_flag(s_me, LV_OBJ_FLAG_HIDDEN);
 }
 
@@ -315,8 +339,8 @@ static void me_cb(lv_event_t *) {
 }
 static lv_obj_t *mapbtn(lv_obj_t *p, int x, int y, const char *t, lv_event_cb_t cb) {
     lv_obj_t *b = lv_button_create(p); lv_obj_set_pos(b, x, y); lv_obj_set_size(b, 56, 56);
-    lv_obj_set_style_bg_color(b, lv_color_hex(0x121A24), 0); lv_obj_set_style_bg_opa(b, LV_OPA_90, 0);
-    lv_obj_set_style_radius(b, 12, 0); lv_obj_set_style_border_color(b, lv_color_hex(0x1F2C3A), 0); lv_obj_set_style_border_width(b, 1, 0);
+    lv_obj_set_style_bg_color(b, MC(0x121A24, card), 0); lv_obj_set_style_bg_opa(b, LV_OPA_90, 0);
+    lv_obj_set_style_radius(b, 12, 0); lv_obj_set_style_border_color(b, MC(0x1F2C3A, line), 0); lv_obj_set_style_border_width(b, 1, 0);
     lv_obj_t *l = lv_label_create(b); lv_label_set_text(l, t); lv_obj_set_style_text_font(l, &hx_f24, 0); lv_obj_center(l);
     lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, NULL);
     return b;
@@ -330,7 +354,7 @@ extern "C" void map_build(lv_obj_t *page, int w, int h) {
 
     s_view = lv_obj_create(page);
     lv_obj_set_pos(s_view, 0, 0); lv_obj_set_size(s_view, w, h);
-    lv_obj_set_style_bg_color(s_view, lv_color_hex(0x0E151D), 0); lv_obj_set_style_border_width(s_view, 0, 0);
+    lv_obj_set_style_bg_color(s_view, MC(0x0E151D, bg), 0); lv_obj_set_style_border_width(s_view, 0, 0);
     lv_obj_set_style_radius(s_view, 0, 0); lv_obj_set_style_pad_all(s_view, 0, 0);
     lv_obj_clear_flag(s_view, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_add_event_cb(s_view, drag_cb, LV_EVENT_PRESSING, NULL);
@@ -340,13 +364,13 @@ extern "C" void map_build(lv_obj_t *page, int w, int h) {
         lv_obj_set_style_border_color(d, lv_color_hex(0x0B0F14), 0); lv_obj_set_style_border_width(d, 2, 0);
         lv_obj_clear_flag(d, (lv_obj_flag_t)(LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE)); lv_obj_add_flag(d, LV_OBJ_FLAG_HIDDEN);
         lv_obj_t *l = lv_label_create(s_view); lv_obj_set_style_text_font(l, &hx_f14, 0);
-        lv_obj_set_style_text_color(l, lv_color_hex(0xFFFFFF), 0); lv_obj_set_style_bg_color(l, lv_color_hex(0x0B0F14), 0);
+        lv_obj_set_style_text_color(l, MC(0xFFFFFF, text), 0); lv_obj_set_style_bg_color(l, lv_color_hex(0x0B0F14), 0);
         lv_obj_set_style_bg_opa(l, LV_OPA_60, 0); lv_obj_set_style_pad_hor(l, 3, 0);
         lv_obj_add_flag(l, LV_OBJ_FLAG_HIDDEN);
         s_mk[i] = {d, l};
     }
     s_me = lv_obj_create(s_view); lv_obj_set_size(s_me, 18, 18); lv_obj_set_style_radius(s_me, 9, 0);
-    lv_obj_set_style_bg_color(s_me, lv_color_hex(0x22D3EE), 0); lv_obj_set_style_border_color(s_me, lv_color_hex(0xFFFFFF), 0);
+    lv_obj_set_style_bg_color(s_me, MC(0x22D3EE, acc), 0); lv_obj_set_style_border_color(s_me, MC(0xFFFFFF, text), 0);
     lv_obj_set_style_border_width(s_me, 3, 0); lv_obj_clear_flag(s_me, (lv_obj_flag_t)(LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE));
     lv_obj_add_flag(s_me, LV_OBJ_FLAG_HIDDEN);
 
@@ -354,11 +378,11 @@ extern "C" void map_build(lv_obj_t *page, int w, int h) {
     mapbtn(page, w - 68, 76, LV_SYMBOL_MINUS, zout_cb);
     mapbtn(page, w - 68, 140, LV_SYMBOL_GPS, me_cb);
     lv_obj_t *a = lv_label_create(page); lv_label_set_text(a, "\xC2\xA9 OpenStreetMap contributors");
-    lv_obj_set_style_text_font(a, &hx_f14, 0); lv_obj_set_style_text_color(a, lv_color_hex(0x0B0F14), 0);
-    lv_obj_set_style_bg_color(a, lv_color_hex(0xFFFFFF), 0); lv_obj_set_style_bg_opa(a, LV_OPA_70, 0); lv_obj_set_style_pad_hor(a, 4, 0);
+    lv_obj_set_style_text_font(a, &hx_f14, 0); lv_obj_set_style_text_color(a, MC(0x0B0F14, dim), 0);
+    lv_obj_set_style_bg_color(a, MC(0xFFFFFF, card), 0); lv_obj_set_style_bg_opa(a, LV_OPA_70, 0); lv_obj_set_style_pad_hor(a, 4, 0);
     lv_obj_align_to(a, s_view, LV_ALIGN_BOTTOM_RIGHT, -4, -4);     // stays on the map, not under a side panel
     s_status = lv_label_create(page); lv_obj_set_style_text_font(s_status, &hx_f16, 0);
-    lv_obj_set_style_text_color(s_status, lv_color_hex(0xD8E1EA), 0); lv_obj_set_style_bg_color(s_status, lv_color_hex(0x0B0F14), 0);
+    lv_obj_set_style_text_color(s_status, MC(0xD8E1EA, text), 0); lv_obj_set_style_bg_color(s_status, lv_color_hex(0x0B0F14), 0);
     lv_obj_set_style_bg_opa(s_status, LV_OPA_70, 0); lv_obj_set_style_pad_all(s_status, 6, 0); lv_obj_set_pos(s_status, 8, 8);
     lv_label_set_text(s_status, "");
 
@@ -386,7 +410,7 @@ extern "C" void map_tick(void) {
     else if (left && !ns.connected) snprintf(b, sizeof b, "Offline: only saved tiles show");
     else if (left) snprintf(b, sizeof b, "Loading %d tiles...", left);
     else snprintf(b, sizeof b, "Zoom %d%s", s_z, hw_sd_ok() ? "" : "  (no SD card: tiles aren't saved)");
-    lv_label_set_text(s_status, b);
+    if (strcmp(lv_label_get_text(s_status), b)) lv_label_set_text(s_status, b);
 }
 
 extern "C" bool map_debug_center(uint16_t *out, int *z, int *x, int *y) {

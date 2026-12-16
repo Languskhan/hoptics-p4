@@ -3,7 +3,10 @@
 #include <string.h>
 #include <stdint.h>
 #include <stdlib.h>
+#include <math.h>
 #include "SHA256.h"
+#include "../main/node.h"   // [C] heard-history helpers (pure inline functions)
+#include "../main/reach_calc.h"   // [B]
 static int fails = 0;
 #define CHECK(c, ...) do { if (!(c)) { printf("FAIL %s:%d ", __FILE__, __LINE__); printf(__VA_ARGS__); printf("\n"); fails++; } } while (0)
 
@@ -28,6 +31,51 @@ static char *ltoa_(long v, char *buf, int base) {
     while (i) buf[o++] = tmp[--i];
     buf[o] = 0; return buf;
 }
+// ==== [A] rolling airtime: copied from main/node.cpp (s_st reduced to the fields it writes) ====
+static struct { uint32_t airtime_1h_ms, window_s, chan_busy_ms, chan_window_ms; } s_st;
+// 60-slot rolling sums of a growing counter (MeshCore's airtime totals are unsigned long, so deltas use unsigned
+// arithmetic and a 32-bit wrap still gives the right difference). Mesh task only; results go into s_st under the lock.
+typedef struct { uint32_t slot[60], sum, last, cur; } roll60_t;
+static uint32_t roll60(roll60_t *r, uint32_t total, uint32_t idx) {
+    uint32_t d = total - r->last;
+    r->last = total;
+    if (idx != r->cur) {                                     // clear the slots of the periods that passed
+        uint32_t gap = idx - r->cur; if (gap > 60) gap = 60;
+        for (uint32_t k = 1; k <= gap; k++) { uint32_t i = (r->cur + k) % 60; r->sum -= r->slot[i]; r->slot[i] = 0; }
+        r->cur = idx;
+    }
+    r->slot[idx % 60] += d; r->sum += d;
+    return r->sum;
+}
+static roll60_t s_at_roll, s_busy_roll;
+// Our TX airtime over the last hour (one-minute slots), and channel busy over the last minute (one-second slots:
+// our TX plus the time-on-air of every packet we decoded, the same figure Meshtastic calls channel utilization).
+static void airtime_roll(uint32_t tx_ms, uint32_t rx_ms, uint64_t now_ms) {
+    uint32_t up_s = (uint32_t)(now_ms / 1000);
+    s_st.airtime_1h_ms = roll60(&s_at_roll, tx_ms, up_s / 60);
+    s_st.window_s = up_s < 3600 ? up_s : 3540 + up_s % 60;   // 59 full minutes plus the current one
+    s_st.chan_busy_ms = roll60(&s_busy_roll, tx_ms + rx_ms, up_s);
+    s_st.chan_window_ms = now_ms < 60000 ? (uint32_t)now_ms : 59000 + (uint32_t)(now_ms % 1000);
+}
+static void at(uint32_t tx, uint32_t up_s) { airtime_roll(tx, 0, (uint64_t)up_s * 1000); }
+static void airtime_tests(void) {
+    at(0, 0); CHECK(s_st.airtime_1h_ms == 0 && s_st.window_s == 0, "start");
+    at(500, 30); CHECK(s_st.airtime_1h_ms == 500 && s_st.window_s == 30, "first minute %u", s_st.airtime_1h_ms);
+    at(800, 61 * 60); CHECK(s_st.airtime_1h_ms == 300 && s_st.window_s == 3540, "after an hour %u/%u", s_st.airtime_1h_ms, s_st.window_s);
+    for (uint32_t t = 61 * 60; t < 120 * 60; t += 7) at(800, t);
+    CHECK(s_st.airtime_1h_ms == 300, "kept within the hour %u", s_st.airtime_1h_ms);
+    at(800, 122 * 60); CHECK(s_st.airtime_1h_ms == 0, "aged out %u", s_st.airtime_1h_ms);
+    at(0xFFFFFF00u, 122 * 60 + 1); at(0x100u, 122 * 60 + 2);           // counter wraps
+    CHECK(s_st.airtime_1h_ms == 0xFFFFFF00u - 800u + 0x200u, "wrap %u", s_st.airtime_1h_ms);
+    at(0x100u, 200 * 60 + 59); CHECK(s_st.airtime_1h_ms == 0 && s_st.window_s == 3599, "long gap %u/%u", s_st.airtime_1h_ms, s_st.window_s);
+    // channel busy: 60 one-second slots of TX + RX
+    memset(&s_busy_roll, 0, sizeof s_busy_roll);
+    airtime_roll(0, 0, 500000); airtime_roll(0, 300, 500200); airtime_roll(0, 900, 530000);
+    CHECK(s_st.chan_busy_ms == 900 && s_st.chan_window_ms == 59000, "busy %u/%u", s_st.chan_busy_ms, s_st.chan_window_ms);
+    airtime_roll(0, 900, 560100); CHECK(s_st.chan_busy_ms == 600, "busy aged %u", s_st.chan_busy_ms);
+    airtime_roll(0, 900, 2500); CHECK(s_st.chan_window_ms == 2500, "first minute window %u", s_st.chan_window_ms);
+}
+// ==== [/A] ====
 int main(int argc, char **argv) {
     // 1) base64 of the published Public key must round to MeshCore's PUBLIC_GROUP_PSK
     const uint8_t pub[16] = {0x8b,0x33,0x87,0xe9,0xc5,0xcd,0xea,0x6a,0xc9,0xe5,0xed,0xba,0xa1,0x15,0xcd,0x72};
@@ -53,6 +101,27 @@ int main(int argc, char **argv) {
     CHECK(!strcmp(ltoa_(0, lb, 10), "0"), "0"); CHECK(!strcmp(ltoa_(-123, lb, 10), "-123"), "-123");
     CHECK(!strcmp(ltoa_(255, lb, 16), "ff"), "ff"); CHECK(!strcmp(ltoa_(-2147483647L - 1, lb, 10), "-2147483648"), "min32 %s", lb);
     CHECK(!strcmp(ltoa_(5, lb, 1), ""), "bad base");
+    airtime_tests();   // [A]
+    // 6) [C] heard history: 24-bit hourly bitmap re-alignment
+    CHECK(hx_heard_shift(1, 100, 100) == 1, "same hour");
+    CHECK(hx_heard_shift(1, 100, 103) == 8, "3 h later");
+    CHECK(hx_heard_shift(0x800001, 100, 101) == 2, "bit 23 drops off: %x", hx_heard_shift(0x800001, 100, 101));
+    CHECK(hx_heard_shift(0xFFFFFF, 100, 124) == 0, "a day later");
+    CHECK(hx_heard_shift(0xFFFFFF, 100, 4000000000u) == 0, "far future");
+    CHECK(hx_heard_shift(8, 103, 100) == 1, "clock stepped back");
+    CHECK(hx_heard_shift(8, 4000000000u, 0) == 0, "clock stepped far back");
+    { hx_contact_t c = {}; c.heard_bits = 1; c.heard_hour = 500;
+      CHECK(hx_heard_now(&c, false, 500 * 3600) == 0, "no clock, no history");
+      CHECK(hx_heard_now(&c, true, 502 * 3600 + 59) == 4, "now"); }
+    // ==== [B] 7) LoRa time on air (reference values from the Semtech formula) + SNR words ====
+    CHECK(fabs(hx_lora_toa_ms(10, 9, 125, 5, 8) - 144.384) < 0.01, "toa sf9/125 %f", hx_lora_toa_ms(10, 9, 125, 5, 8));
+    CHECK(fabs(hx_lora_toa_ms(10, 9, 62.5, 5, 16) - 354.304) < 0.01, "toa sf9/62.5 %f", hx_lora_toa_ms(10, 9, 62.5, 5, 16));
+    CHECK(fabs(hx_lora_toa_ms(10, 12, 125, 5, 8) - 991.232) < 0.01, "toa sf12 ldro %f", hx_lora_toa_ms(10, 12, 125, 5, 8));
+    CHECK(fabs(hx_lora_toa_ms(51, 7, 125, 5, 8) - 102.656) < 0.01, "toa sf7 51B %f", hx_lora_toa_ms(51, 7, 125, 5, 8));
+    CHECK(hx_lora_toa_ms(-1, 9, 62.5, 5, 16) == 0 && hx_lora_toa_ms(10, 13, 62.5, 5, 16) == 0, "toa bad args");
+    CHECK(!strcmp(hx_snr_word(8.5, 9), "good") && !strcmp(hx_snr_word(-6, 9), "okay") && !strcmp(hx_snr_word(-9, 9), "weak") &&
+          !strcmp(hx_snr_word(-11, 9), "at the edge"), "snr words");
+    // ==== [/B] ====
     printf("%s (%d failures)\n", fails ? "FAILED" : "ALL PASS", fails);
     return fails != 0;
 }
