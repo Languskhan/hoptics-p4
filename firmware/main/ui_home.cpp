@@ -114,6 +114,7 @@ void build_home(lv_obj_t *pg) {
     lv_obj_set_style_radius(r, 4, 0); lv_obj_set_style_pad_all(r, 0, 0);
     hx_hud_corners(r);
     lv_obj_add_event_cb(r, goto_cb, LV_EVENT_CLICKED, (void *)(intptr_t)P_MAP);
+    lv_obj_set_style_border_color(r, C_ACC, LV_STATE_PRESSED);          // tap feedback
     card_title(r, 12, 10, "AROUND YOU");
     h_rlbl = text(r, &hx_mono12, C_DIM, 0, 0, ""); lv_obj_align(h_rlbl, LV_ALIGN_TOP_RIGHT, -12, 12);
     lv_obj_t *sc = lv_scale_create(r);                           // outer ring + tick marks, drawn once
@@ -188,6 +189,7 @@ void build_home(lv_obj_t *pg) {
     h_att_foot = text(h_att, &hx_f14, C_MUTE, 0, 24, "");
     lv_obj_add_flag(h_att_foot, LV_OBJ_FLAG_CLICKABLE); lv_obj_set_ext_click_area(h_att_foot, 16);
     lv_obj_add_event_cb(h_att_foot, goto_cb, LV_EVENT_CLICKED, (void *)(intptr_t)P_ALERTS);
+    lv_obj_set_style_text_color(h_att_foot, C_TEXT, LV_STATE_PRESSED);   // tap feedback (the normal colour is set per tick)
     one_line(h_att_foot, 478);
 
     // ---- my fleet + live traffic ----

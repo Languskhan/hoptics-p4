@@ -184,7 +184,7 @@ static char w_ssid[33];
 
 static void wifi_switch_cb(lv_event_t *e) { net_set_enabled(lv_obj_has_state((lv_obj_t *)lv_event_get_target(e), LV_STATE_CHECKED)); }
 static void new_code_do(void) { web_new_code(); toast("New access code. All browsers are signed out."); }
-static void new_code_cb(lv_event_t *) { confirm("New access code?", "Every browser that's signed in to the dashboard will be signed out.", "New code", new_code_do); }
+static void new_code_cb(lv_event_t *) { confirm_danger("New access code?", "Every browser that's signed in to the dashboard will be signed out.", "New code", new_code_do); }
 // The access code stays hidden until tapped (anyone walking past could read it), then hides again after 30 s
 static int64_t s_code_shown_until;
 static void code_show_cb(lv_event_t *) { s_code_shown_until = esp_timer_get_time() + 30LL * 1000000; }
@@ -221,7 +221,7 @@ static void wifi_join_cb(lv_event_t *) {
     toast("Joining Wi-Fi...");
 }
 static void wifi_forget_do(void) { net_forget(); toast("Wi-Fi network forgotten"); }
-static void wifi_forget_cb(lv_event_t *) { confirm("Forget this Wi-Fi?", "The panel will disconnect and stop uploading until you choose a network again.", "Forget", wifi_forget_do); }
+static void wifi_forget_cb(lv_event_t *) { confirm_danger("Forget this Wi-Fi?", "The panel will disconnect and stop uploading until you choose a network again.", "Forget", wifi_forget_do); }
 static void build_wifi_card(lv_obj_t *pg) {
     lv_obj_t *c = box(pg, 12, 318, 440, 218, C_CARD);
     hud_label(c, 0, 0, "WI-FI AND WEB DASHBOARD");

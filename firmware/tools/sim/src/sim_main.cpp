@@ -152,7 +152,7 @@ static void close_popups(void) {
         lv_obj_t *scr = lv_screen_active(); int n = (int)lv_obj_get_child_count(scr);
         if (!open && n && full_screen_shown(lv_obj_get_child(scr, n - 1))) open = lv_obj_get_child(scr, n - 1);
         if (!open) break;
-        lv_obj_t *cl = lv_obj_has_flag(open, LV_OBJ_FLAG_CLICKABLE) ? find_label(open, "Close") : NULL;   // (the field test view covers the page area only)
+        lv_obj_t *cl = open && !lv_obj_has_flag(open, LV_OBJ_FLAG_HIDDEN) && lv_obj_has_flag(open, LV_OBJ_FLAG_CLICKABLE) ? find_label(open, "Close") : NULL;
         if (cl) { lv_area_t a; lv_obj_get_coords(lv_obj_get_parent(cl), &a); tap((a.x1 + a.x2) / 2, (a.y1 + a.y2) / 2, 60); }
         else tap(3, 3, 60);
     }
@@ -194,6 +194,13 @@ static bool run_line(char *line, int ln) {
     } else if (!strcmp(cmd, "nearby")) { ui_discover_open(); run_ms(400);
     } else if (!strcmp(cmd, "confirm")) {
         confirm("Restart now?", "The console restarts to apply the new theme. Messages and contacts are kept.", "Restart", sim_confirm_yes); run_ms(400);
+    } else if (!strcmp(cmd, "type")) {                                // text into the field the keyboard is typing in
+        lv_obj_t *ta = s_kb ? lv_keyboard_get_textarea(s_kb) : NULL;
+        if (!ta) { printf("ERROR line %d: no text field is open (tap one first)\n", ln); return false; }
+        std::string tx(rest); while (!tx.empty() && (tx.back() == '\n' || tx.back() == '\r')) tx.pop_back();
+        lv_textarea_set_text(ta, tx.c_str()); run_ms(100);
+    } else if (!strcmp(cmd, "dconfirm")) {
+        confirm_danger("Forget password?", "The saved password for this repeater is removed from this console.", "Forget", sim_confirm_yes); run_ms(400);
     } else if (!strcmp(cmd, "close")) { close_popups();
     } else if (!strcmp(cmd, "msg") && sscanf(rest, "%255s %255s", a1, a2) == 2) {
         const char *t = strstr(rest, a2) + strlen(a2); t += strspn(t, " \t");

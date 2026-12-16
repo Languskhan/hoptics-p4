@@ -58,7 +58,8 @@ One command per line, `#` starts a comment. Simulated time only moves when a com
 | `reach N` | open the packet details for the N-th newest packet |
 | `trace NAME` | trace to the first contact whose name contains NAME (answer comes back after 1.8 s) |
 | `nearby` | open "who hears me" (answers arrive every 0.7 s) |
-| `confirm` | open a sample two-button confirmation dialog |
+| `confirm` / `dconfirm` | open a sample two-button confirmation dialog (`dconfirm`: the danger variant) |
+| `type TEXT` | put TEXT in the field the keyboard is typing in (tap the field first) |
 | `repstat NAME` | open the repeater stats pop-up for the first contact whose name contains NAME |
 | `fieldtest` | open the field test view (set-up, live or results, from the fake state: `set ft`) |
 | `close` | close pop-ups (deletes message boxes, taps outside other pop-ups) |
@@ -96,7 +97,8 @@ All of it is in `src/sim_data.cpp` and is the same every run:
   offset from Sacramento, stored route, 24 h heard pattern). Two repeaters share a 2-byte path code on purpose.
 - packets: `make_packet()` makes one every 6.5 s from a hash of its number (types, routes, SNR, paths through the
   repeaters in `RPT[]`)
-- messages: `make_messages()` (channels `CHANS[]`, DMs, one failed send, one with heard-by repeats)
+- messages: `make_messages()` (channels `CHANS[]`, DMs, one failed send, one refused by the send limit, one with heard-by
+  repeats); sends go through the real chat limit from `node_util.h` (1 s apart, 10 a minute) and a refused one is kept as failed
 - node status (`hx_get_status`), Wi-Fi (`net_*`), MQTT slots, web/OTA, trace and discover answers: further down
 - repeater stats (`src/sim_repstat.cpp`): Folsom Lake RPT has two readings (deltas), Auburn Ridge RPT one, Placerville RPT a
   login in flight; "Get stats" runs a 3 s fake exchange
@@ -116,7 +118,7 @@ new function the UI calls, the link step names it: add a stand-in to `sim_data.c
 - `src/sim_platform.cpp`: simulated clock, in-memory NVS, logging; `src/sim_data.cpp`: fake node, Wi-Fi, MQTT, web, hardware
 - `include/`: stand-in ESP-IDF/FreeRTOS headers and `sim_kconfig.h` (the firmware's LVGL 9.3 Kconfig values from a
   build's `sdkconfig`, with plain malloc and LVGL warnings on)
-- `scripts/*.txt`: pages, taps, power, region, region_states, repstat, fieldtest, powerweb, uipolish (all run by run.sh)
+- `scripts/*.txt`: pages, taps, power, region, region_states, repstat, fieldtest, powerweb, uipolish, uipolish_r3 (all run by run.sh)
 - `contact_sheet.py`: needs Python 3 with Pillow
 
 ## Limits

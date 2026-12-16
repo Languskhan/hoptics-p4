@@ -72,7 +72,7 @@ static void forget_yes(void) {
     toast(q_saved ? "Couldn't forget it: try again" : "Password forgotten for this repeater");
     q_seen_seq = (uint32_t)-1;
 }
-static void forget_cb(lv_event_t *) { confirm("Forget password?", "The saved password for this repeater is removed from this console.", "Forget", forget_yes); }
+static void forget_cb(lv_event_t *) { confirm_danger("Forget password?", "The saved password for this repeater is removed from this console.", "Forget", forget_yes); }
 
 // ---- build ----
 static void q_tick(void);

@@ -427,7 +427,7 @@ static void build_setup(lv_obj_t *p) {
 // ---------- live face ----------
 static void stop_yes(void) { ft_stop(); toast("Field test stopped"); }
 static void stop_cb(lv_event_t *) {
-    confirm("Stop the field test?", "The samples so far are kept, and saved to the SD card if there is one.", "Stop", stop_yes);
+    confirm_danger("Stop the field test?", "The samples so far are kept, and saved to the SD card if there is one.", "Stop", stop_yes);
 }
 static void pause_cb(lv_event_t *) {
     ft_status_t st; ft_get_status(&st);

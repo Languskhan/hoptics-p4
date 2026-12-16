@@ -21,8 +21,9 @@ expect_page radio
 tap 788 181
 expect_toast Advert sent across the mesh
 wait 4000
+expect_text Wait 2                # the button shows the wait, greyed (flood: once per 30 s)
 tap 788 181
-expect_toast Next one in
+expect_tap noclick
 shot 20_advert_wait
 wait 4000
 tap 876 181
@@ -43,7 +44,7 @@ shot 24_log_row_edge
 close
 tap 860 533
 close
-expect_clicks 19
+expect_clicks 18                  # the second Advert tap hits the greyed button (no click)
 # ---- top bar, home, chats, alerts, confirm (each tap must do something visible) ----
 page home
 tap 453 25                         # FT chip: opens the field test view
