@@ -6,7 +6,7 @@ static const char WEB_INDEX[] = R"HX(<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Hoptics P4 Console</title><link rel="stylesheet" href="/app.css"></head>
 <body>
-<header><b>HOPTICS</b> <span id="hname"></span> <span id="stale"></span><button id="logout" hidden>Sign out</button></header>
+<header><svg width="26" height="26" viewBox="0 0 100 100" aria-hidden="true"><defs><linearGradient id="hxg" x1="0.1" y1="0.1" x2="0.9" y2="0.9"><stop offset="0" stop-color="#3ED6E0"/><stop offset="1" stop-color="#A88BF2"/></linearGradient></defs><circle cx="50" cy="50" r="43" fill="none" stroke="url(#hxg)" stroke-width="7.5"/><polyline points="22,66 40,38 58,60 78,28" fill="none" stroke="url(#hxg)" stroke-width="6.5" stroke-linecap="round" stroke-linejoin="round"/><circle cx="22" cy="66" r="8.5" fill="#3ED6E0"/><circle cx="40" cy="38" r="8.5" fill="#46E08A"/><circle cx="58" cy="60" r="8.5" fill="#5B9DF5"/><circle cx="78" cy="28" r="8.5" fill="#A88BF2"/></svg> <b>HOPTICS</b> <span id="hname"></span> <span id="stale"></span><button id="logout" hidden>Sign out</button></header>
 <main>
 <section id="login" class="card" hidden>
  <h2>Sign in</h2>
@@ -46,7 +46,7 @@ static const char WEB_INDEX[] = R"HX(<!doctype html>
 )HX";
 
 static const char WEB_CSS[] = R"HX(body{margin:0;background:#0b0f14;color:#d8e1ea;font:15px system-ui,sans-serif}
-header{background:#0e151d;padding:12px 16px;display:flex;gap:12px;align-items:center}header b{color:#22d3ee;font-size:20px}
+header{background:#0e151d;padding:12px 16px;display:flex;gap:12px;align-items:center}header b{color:#22d3ee;font-size:20px;letter-spacing:2px}header svg{flex:none;margin-right:-4px}
 header button{margin-left:auto}#stale{color:#f2a93b;font-size:14px}main{padding:16px;max-width:1100px;margin:auto}
 .card{background:#121a24;border:1px solid #1f2c3a;border-radius:12px;padding:14px;margin-bottom:14px}
 .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:14px}.grid .card{margin:0}

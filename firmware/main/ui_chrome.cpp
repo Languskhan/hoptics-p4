@@ -1,6 +1,7 @@
 // Top bar and navigation rail (see ui_int.h). Everything is built once; the 1 Hz update only touches labels
 // whose text changed (set_text_if) and the colours of four status dots.
 #include "ui_int.h"
+LV_IMAGE_DECLARE(hx_logo);
 #include "net.h"
 
 static const char *NAV_ICON[P_COUNT] = {LV_SYMBOL_HOME, LV_SYMBOL_GPS, LV_SYMBOL_LIST, LV_SYMBOL_ENVELOPE,
@@ -15,29 +16,6 @@ static lv_obj_t *s_nav_icon[P_COUNT], *s_nav_text[P_COUNT];
 static chip_t s_wifi, s_gps, s_rxtx, s_mqtt;
 
 static void nav_cb(lv_event_t *e) { show_page((int)(intptr_t)lv_event_get_user_data(e)); }
-
-// The mesh glyph next to the logo: an X of links with a node at each end and one in the middle. Drawn by the
-// object itself (two lines, five dots) and only when the top bar is redrawn.
-static void glyph_draw(lv_event_t *e) {
-    lv_obj_t *o = (lv_obj_t *)lv_event_get_current_target(e);
-    lv_layer_t *layer = lv_event_get_layer(e);
-    lv_area_t a; lv_obj_get_coords(o, &a);
-    int32_t cx = (a.x1 + a.x2) / 2, cy = (a.y1 + a.y2) / 2, r = 9;
-    lv_draw_line_dsc_t l; lv_draw_line_dsc_init(&l);
-    l.color = C_ACC; l.width = 2; l.opa = LV_OPA_COVER;
-    l.p1.x = cx - r; l.p1.y = cy - r; l.p2.x = cx + r; l.p2.y = cy + r; lv_draw_line(layer, &l);
-    l.p1.x = cx + r; l.p1.y = cy - r; l.p2.x = cx - r; l.p2.y = cy + r; lv_draw_line(layer, &l);
-    lv_draw_rect_dsc_t d; lv_draw_rect_dsc_init(&d);
-    d.radius = LV_RADIUS_CIRCLE; d.bg_color = C_RAIL; d.bg_opa = LV_OPA_COVER; d.border_color = C_ACC; d.border_width = 2; d.border_opa = LV_OPA_COVER;
-    const int k[4][2] = {{-1, -1}, {1, -1}, {-1, 1}, {1, 1}};
-    for (int i = 0; i < 4; i++) {
-        lv_area_t n = {cx + k[i][0] * r - 3, cy + k[i][1] * r - 3, cx + k[i][0] * r + 3, cy + k[i][1] * r + 3};
-        lv_draw_rect(layer, &d, &n);
-    }
-    d.bg_color = C_ACC; d.border_width = 0;
-    lv_area_t m = {cx - 3, cy - 3, cx + 3, cy + 3};
-    lv_draw_rect(layer, &d, &m);
-}
 
 static chip_t chip_new(lv_obj_t *row, bool dot) {
     chip_t c = {};
@@ -77,12 +55,12 @@ void build_chrome(lv_obj_t *scr) {
     lv_obj_set_style_pad_all(top, 0, 0);
     no_click(top);
 
-    lv_obj_t *g = lv_obj_create(top);                                // logo: mesh glyph + HOPTICS
-    lv_obj_set_pos(g, 14, 11); lv_obj_set_size(g, 28, 28);
-    lv_obj_set_style_bg_opa(g, LV_OPA_TRANSP, 0); lv_obj_set_style_border_width(g, 0, 0); lv_obj_set_style_pad_all(g, 0, 0);
-    no_click(g);
-    lv_obj_add_event_cb(g, glyph_draw, LV_EVENT_DRAW_MAIN, NULL);
-    lv_obj_t *logo = text(top, &hx_ox24, C_ACC, 50, 11, "HOPTICS");
+    lv_obj_t *g = lv_image_create(top);                              // logo: the Hoptics mark (hx_logo.c) + HOPTICS
+    lv_image_set_src(g, &hx_logo); lv_obj_set_pos(g, 12, 9); no_click(g);
+    if (hx_th()->night) {                                            // Night red: the mark in the theme's red, no cyan
+        lv_obj_set_style_image_recolor(g, C_ACC, 0); lv_obj_set_style_image_recolor_opa(g, LV_OPA_COVER, 0);
+    }
+    lv_obj_t *logo = text(top, &hx_ox24, C_ACC, 52, 11, "HOPTICS");
     lv_obj_set_style_text_letter_space(logo, 3, 0);
 
     s_top_name = text(top, &hx_f18, C_TEXT, 200, 5, "");
