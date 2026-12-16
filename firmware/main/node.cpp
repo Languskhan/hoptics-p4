@@ -953,7 +953,9 @@ static void handle(const cmd_t &c) {
     if (c.op == C_TRACE || c.op == C_TRACE_CONTACT) { do_trace(c); return; }                      // [B]
     if (c.op == C_DISCOVER) { do_discover(); return; }                                             // [B]
     switch (c.op) {
-    case C_ADVERT: s_mesh->advert(c.flag, s_have_pos, s_lat, s_lon); break;
+    case C_ADVERT: {                                   // the GPS task writes the position under s_lock (doubles can tear)
+        xSemaphoreTake(s_lock, portMAX_DELAY); bool hp = s_have_pos; double la = s_lat, lo = s_lon; xSemaphoreGive(s_lock);
+        s_mesh->advert(c.flag, hp, la, lo); break; }
     case C_NAME: s_mesh->setName(text); break;
     case C_TAG: s_mesh->addHashtag(text); if (s_mesh->channels_dirty) s_mesh->saveChannels(); break;
     case C_SAVE: if (s_mesh->contacts_dirty) s_mesh->saveContacts(); if (s_mesh->channels_dirty) s_mesh->saveChannels(); break;
