@@ -1,0 +1,99 @@
+# Settings page, Display pop-up and Radio packet log: every control gives a visible result (REVIEW-POWERWEB).
+page settings
+# node name / hashtag with empty fields: say what is needed
+tap 388 126
+expect_toast at least 2 characters
+wait 3000
+tap 930 127
+expect_toast Hashtag channels start with #
+wait 3000
+# share GPS switch
+tap 488 127
+expect_toast GPS position
+wait 3000
+tap 488 127
+expect_toast won't include
+wait 3000
+# brightness slider: backlight follows the finger
+tap 260 235
+expect_tap click
+wait 2000
+expect_backlight 11
+tap 470 235
+wait 2000
+# chime and frame rate switches
+tap 489 278
+expect_tap click
+tap 489 278
+tap 489 322
+expect_tap click
+shot 40_settings_fps
+tap 489 322
+# theme: the one in use, another one (asks to restart), back again
+tap 638 239
+expect_toast already in use
+wait 3000
+tap 783 239
+shot 41_theme_confirm
+close
+tap 638 239
+expect_toast Back to the theme in use
+wait 3000
+# Wi-Fi card: show the code, choose network (picker opens, then Close), forget / new code ask first
+tap 170 472
+expect_tap click
+shot 42_code_shown
+tap 206 551
+shot 43_wifi_picker
+tap 932 38
+expect_page settings
+tap 353 551
+shot 44_forget_confirm
+close
+tap 474 551
+shot 45_newcode_confirm
+close
+# Display pop-up: every chip, the night switch and the hour steppers
+tap 470 203
+expect_tap click
+tap 377 153
+tap 857 153
+tap 377 213
+tap 665 213
+tap 473 273
+tap 665 273
+expect_tap click
+tap 365 332
+tap 492 332
+tap 606 332
+tap 734 332
+tap 848 332
+expect_tap click
+shot 46_display_all
+# back to the defaults: 5 min / 10 % / never off / night dim off, 22:00 to 06:00
+tap 665 153
+tap 473 213
+tap 377 273
+tap 365 332
+tap 606 332
+tap 492 332
+tap 848 332
+tap 734 332
+shot 47_display_defaults
+# the X closes, a tap outside the card closes
+tap 895 77
+expect_page settings
+tap 470 203
+tap 40 590
+expect_page settings
+# Radio packet log: a packet arriving while a finger is on a row must not move the rows; release opens that row
+page radio
+inspect 300 470
+press 300 470
+wait 8000
+inspect 300 470
+shot 48_log_held
+release
+shot 49_log_held_reach
+close
+inspect 300 470

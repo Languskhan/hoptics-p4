@@ -1,0 +1,7 @@
+# Region page in one fake feed state (run with RG_MODE=1 loading, 2 error, 3 nothing yet, 4 stale; unset = fresh)
+page region
+expect_page region
+wait 1200
+shot rg_state
+tap 300 283
+shot rg_state_tap
