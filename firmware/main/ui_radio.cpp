@@ -1,53 +1,301 @@
 #include "ui_int.h"
+#include "esp_heap_caps.h"
 
-// ================= RADIO =================
-static lv_obj_t *r_stats, *r_hdr, *r_table, *r_chart; static lv_chart_series_t *r_ser;
-void build_radio(lv_obj_t *pg) {
-    lv_obj_t *c = box(pg, 12, 12, CONTENT_W - 24, 160, C_CARD);
-    r_hdr = text(c, &hx_f14, C_DIM, 0, 0, "");                   // live radio settings
-    lv_obj_set_width(r_hdr, 500); lv_label_set_long_mode(r_hdr, LV_LABEL_LONG_DOT);
-    r_stats = text(c, &hx_f16, C_TEXT, 0, 24, "");               // stays left of the noise chart
-    lv_obj_set_width(r_stats, 500); lv_label_set_long_mode(r_stats, LV_LABEL_LONG_DOT);
-    button(c, 0, 84, 200, 46, LV_SYMBOL_GPS " Advert (flood)", advert_cb, (void *)1, true);
-    button(c, 212, 84, 200, 46, "Zero-hop advert", advert_cb, NULL, false);
-    r_chart = lv_chart_create(c);
-    lv_obj_set_pos(r_chart, 520, 22); lv_obj_set_size(r_chart, 360, 100);
-    lv_chart_set_type(r_chart, LV_CHART_TYPE_LINE); lv_chart_set_point_count(r_chart, 90);
-    lv_chart_set_range(r_chart, LV_CHART_AXIS_PRIMARY_Y, -130, -90);
-    lv_obj_set_style_bg_color(r_chart, C_BG, 0); lv_obj_set_style_border_width(r_chart, 0, 0);
-    lv_obj_set_style_size(r_chart, 0, 0, LV_PART_INDICATOR);
-    r_ser = lv_chart_add_series(r_chart, C_ACC, LV_CHART_AXIS_PRIMARY_Y);
-    for (int i = 0; i < 90; i++) lv_chart_set_value_by_id(r_chart, r_ser, i, LV_CHART_POINT_NONE);
-    text(c, &hx_f14, C_DIM, 520, 124, "noise floor, last 90 s (-130..-90 dBm)");
+// ================= RADIO (Tools) page: gauges, live radio settings, RF activity strip, SNR bars, packet log =================
 
-    lv_obj_t *t = box(pg, 12, 184, CONTENT_W - 24, CONTENT_H - 196, C_CARD);
-    text(t, &hx_f14, C_DIM, 0, 0, "   when    dir  type        route   hops  via     RSSI    SNR   bytes");
-    r_table = text(t, &hx_f16, C_TEXT, 0, 22, "");
-    lv_obj_set_width(r_table, CONTENT_W - 48); lv_label_set_long_mode(r_table, LV_LABEL_LONG_CLIP);
+// Packet details live in ui_chat.cpp; until that exists in this tree, a tap says so instead of failing to link.
+__attribute__((weak)) void ui_reach_open_pkt(const hx_pkt_t *p) { (void)p; toast("Packet details coming soon"); }
+
+// ---- small local helpers (same look as Home) ----
+static void text_color_if(lv_obj_t *o, lv_color_t c) { if (!lv_color_eq(lv_obj_get_style_text_color(o, 0), c)) lv_obj_set_style_text_color(o, c, 0); }
+static void bg_color_if(lv_obj_t *o, lv_color_t c) { if (!lv_color_eq(lv_obj_get_style_bg_color(o, 0), c)) lv_obj_set_style_bg_color(o, c, 0); }
+static void diamond(lv_obj_t *p, int x, int y) {
+    static const lv_point_precise_t pts[5] = {{4, 1}, {7, 4}, {4, 7}, {1, 4}, {4, 1}};
+    lv_obj_t *l = lv_line_create(p);
+    lv_line_set_points(l, pts, 5); lv_obj_set_pos(l, x, y);
+    lv_obj_set_style_line_color(l, C_ACC, 0); lv_obj_set_style_line_width(l, 3, 0);
+    no_click(l);
 }
+static lv_obj_t *card(lv_obj_t *p, int x, int y, int w, int h, const char *title, bool solid) {
+    lv_obj_t *o = box(p, x, y, w, h, C_CARD);
+    lv_obj_set_style_radius(o, 4, 0); lv_obj_set_style_pad_all(o, 10, 0);
+    if (!solid) lv_obj_set_style_bg_opa(o, hx_th()->card_opa, 0);     // only for cards that rarely change
+    if (title) {
+        bool hud = hx_th()->hud;
+        if (hud) diamond(o, 0, 3);
+        lv_obj_t *t = text(o, &hx_ox14, C_DIM, hud ? 14 : 0, 0, title);
+        lv_obj_set_style_text_letter_space(t, 2, 0);
+    }
+    hx_hud_corners(o);
+    return o;
+}
+
+// ---- gauges ----
+typedef struct { lv_obj_t *arc, *glow, *val, *unit, *foot; } gauge_t;
+static gauge_t r_g[3];
+static gauge_t gauge(lv_obj_t *pg, int x, const char *title) {
+    gauge_t g;
+    lv_obj_t *c = card(pg, x, 10, 200, 160, title, true);
+    const int S = 100, ax = (180 - S) / 2, ay = 16;
+    lv_obj_t *arcs[2];
+    for (int i = 0; i < 2; i++) {                                   // [0] soft glow under [1] the gauge (HUD themes only)
+        lv_obj_t *a = lv_arc_create(c);
+        int g3 = i ? 0 : 3;                                          // glow: 3 px larger all round, same centre
+        lv_obj_set_size(a, S + 2 * g3, S + 2 * g3); lv_obj_set_pos(a, ax - g3, ay - g3); lv_obj_set_style_pad_all(a, 0, 0);
+        lv_arc_set_rotation(a, 135); lv_arc_set_bg_angles(a, 0, 270); lv_arc_set_range(a, 0, 1000); lv_arc_set_value(a, 0);
+        lv_obj_remove_style(a, NULL, LV_PART_KNOB); no_click(a);
+        lv_obj_set_style_arc_width(a, i ? 8 : 14, LV_PART_MAIN); lv_obj_set_style_arc_width(a, i ? 8 : 14, LV_PART_INDICATOR);
+        lv_obj_set_style_arc_color(a, C_LINE, LV_PART_MAIN); lv_obj_set_style_arc_opa(a, i ? LV_OPA_COVER : LV_OPA_TRANSP, LV_PART_MAIN);
+        lv_obj_set_style_arc_color(a, C_ACC, LV_PART_INDICATOR); lv_obj_set_style_arc_opa(a, i ? LV_OPA_COVER : LV_OPA_20, LV_PART_INDICATOR);
+        if (!i && !hx_th()->hud) lv_obj_add_flag(a, LV_OBJ_FLAG_HIDDEN);
+        arcs[i] = a;
+    }
+    g.glow = arcs[0]; g.arc = arcs[1];
+    g.val = text(c, &hx_ox24, C_ACC, ax, ay + 30, "-");
+    lv_obj_set_width(g.val, S); lv_obj_set_style_text_align(g.val, LV_TEXT_ALIGN_CENTER, 0);
+    g.unit = text(c, &hx_f14, C_DIM, ax - 20, ay + 60, "");
+    lv_obj_set_width(g.unit, S + 40); lv_obj_set_style_text_align(g.unit, LV_TEXT_ALIGN_CENTER, 0);
+    g.foot = text(c, &hx_mono12, C_MUTE, 0, 108, "");
+    lv_obj_set_width(g.foot, 180); lv_obj_set_style_text_align(g.foot, LV_TEXT_ALIGN_CENTER, 0); lv_label_set_long_mode(g.foot, LV_LABEL_LONG_CLIP);
+    return g;
+}
+static void gauge_set(gauge_t *g, int v, lv_color_t col, const char *val, const char *unit, const char *foot) {
+    v = v < 0 ? 0 : v > 1000 ? 1000 : v;
+    if (lv_arc_get_value(g->arc) != v) { lv_arc_set_value(g->arc, v); lv_arc_set_value(g->glow, v); }
+    if (!lv_color_eq(lv_obj_get_style_arc_color(g->arc, LV_PART_INDICATOR), col)) {
+        lv_obj_set_style_arc_color(g->arc, col, LV_PART_INDICATOR); lv_obj_set_style_arc_color(g->glow, col, LV_PART_INDICATOR);
+    }
+    set_text_if(g->val, val); text_color_if(g->val, col); set_text_if(g->unit, unit); set_text_if(g->foot, foot);
+}
+
+// ---- RF activity strip: one column per second, newest on the right ----
+#define ACT_COLS 90
+#define ACT_CW 6                       // column pitch (5 px cell + 1 px gap)
+#define ACT_ROWS 10                    // row 0 = we transmitted, rows 1..9 = strongest SNR that second (3 dB per row)
+#define ACT_W (ACT_COLS * ACT_CW)
+#define ACT_H (ACT_ROWS * 6)
+typedef struct { uint8_t n, tx; int8_t snr; } act_t;
+static act_t r_act[ACT_COLS]; static int r_act_head;              // ring, r_act_head = next slot to write
+static lv_obj_t *r_canvas; static uint16_t *r_px;                 // canvas buffer in PSRAM (64.8 KB)
+static uint16_t c565(lv_color_t c) { return lv_color_to_u16(c); }
+static void act_column(int col, const act_t *a) {                 // paint one column at screen column 'col'
+    uint16_t bg = c565(C_CARD), cell = c565(lv_color_mix(C_LINE, C_CARD, 140));
+    uint16_t lvl[4] = {cell, c565(lv_color_mix(C_ACC, C_CARD, 120)), c565(lv_color_mix(C_ACC, C_CARD, 190)), c565(C_ACC)};
+    uint16_t body[4] = {cell, c565(lv_color_mix(C_ACC, C_CARD, 55)), c565(lv_color_mix(C_ACC, C_CARD, 80)), c565(lv_color_mix(C_ACC, C_CARD, 110))};
+    int top = -1, li = a->n >= 3 ? 3 : a->n;
+    if (a->n) { int band = (12 - a->snr) / 3; top = 1 + (band < 0 ? 0 : band > ACT_ROWS - 2 ? ACT_ROWS - 2 : band); }
+    for (int r = 0; r < ACT_ROWS; r++) {
+        uint16_t c = r == 0 ? (a->tx ? c565(C_WARN) : cell) : (top < 0 || r < top) ? cell : r == top ? lvl[li] : body[li];
+        for (int y = r * 6; y < r * 6 + 6; y++) {
+            uint16_t *row = r_px + (size_t)y * ACT_W + col * ACT_CW;
+            bool gap_y = y == r * 6 + 5;
+            for (int x = 0; x < ACT_CW; x++) row[x] = (gap_y || x == ACT_CW - 1) ? bg : c;
+        }
+    }
+}
+static void act_redraw_all(void) {
+    if (!r_px) return;
+    for (int k = 0; k < ACT_COLS; k++) act_column(k, &r_act[(r_act_head + k) % ACT_COLS]);
+    lv_obj_invalidate(r_canvas);
+}
+static void act_shift_in(const act_t *a) {
+    if (!r_px) return;
+    for (int y = 0; y < ACT_H; y++) { uint16_t *row = r_px + (size_t)y * ACT_W; memmove(row, row + ACT_CW, (ACT_W - ACT_CW) * 2); }
+    act_column(ACT_COLS - 1, a);
+    lv_obj_invalidate(r_canvas);
+}
+
+// ---- SNR of the last 40 received packets ----
+#define SNR_N 40
+#define SNR_TOP 12                     // dB at the top of the plot
+#define SNR_BOT (-16)                  // dB at the bottom
+#define SNR_Y 22
+#define SNR_H 52
+static lv_obj_t *r_bar[SNR_N];
+static int snr_y(float s) { if (s > SNR_TOP) s = SNR_TOP; if (s < SNR_BOT) s = SNR_BOT; return SNR_Y + (int)((SNR_TOP - s) * SNR_H / (SNR_TOP - SNR_BOT) + 0.5f); }
+static lv_color_t snr_col(float s) { return s >= 0 ? C_GOOD : s >= -7 ? C_WARN : C_BAD; }
+
+// ---- packet log ----
+#define LOG_N 7
+typedef struct { lv_obj_t *row, *t, *dir, *type, *route, *hops, *via, *rssi, *snr, *bar, *bytes; } lrow_t;
+static lrow_t r_log[LOG_N]; static hx_pkt_t r_logpk[LOG_N]; static int r_logn;
+static const int LX[] = {0, 84, 130, 222, 312, 360, 446, 524, 592, 792};   // time dir type route hops via rssi snr signal bytes
+static void log_click(lv_event_t *e) {
+    int i = (int)(intptr_t)lv_event_get_user_data(e);
+    if (i >= 0 && i < r_logn) ui_reach_open_pkt(&r_logpk[i]);
+}
+
+static lv_obj_t *r_set[3];
+static uint32_t r_last_rx, r_last_tx, r_last_cap_ms; static bool r_have_last;
+
+void build_radio(lv_obj_t *pg) {
+    // row 1: gauges + radio settings
+    r_g[0] = gauge(pg, 10, "NOISE FLOOR");
+    r_g[1] = gauge(pg, 220, "AIRTIME \xC2\xB7 1 H");
+    r_g[2] = gauge(pg, 430, "LINK QUALITY");
+    lv_obj_t *rc = card(pg, 640, 10, 278, 160, "RADIO", false);
+    for (int i = 0; i < 3; i++) { r_set[i] = text(rc, &hx_mono14, C_TEXT, 0, 22 + i * 19, ""); lv_obj_set_width(r_set[i], 258); lv_label_set_long_mode(r_set[i], LV_LABEL_LONG_CLIP); }
+    lv_obj_t *b1 = button(rc, 0, 86, 126, 44, "Flood advert", advert_cb, (void *)1, true);
+    lv_obj_t *b2 = button(rc, 132, 86, 126, 44, "Zero-hop", advert_cb, NULL, false);
+    lv_obj_set_style_text_font(lv_obj_get_child(b1, 0), &hx_f16, 0); lv_obj_set_style_text_font(lv_obj_get_child(b2, 0), &hx_f16, 0);
+
+    // row 2: RF activity strip
+    lv_obj_t *ac = card(pg, 10, 180, 560, 120, "RF ACTIVITY \xC2\xB7 LAST 90 S", true);
+    r_px = (uint16_t *)heap_caps_malloc((size_t)ACT_W * ACT_H * 2, MALLOC_CAP_SPIRAM);
+    if (r_px) {
+        r_canvas = lv_canvas_create(ac);
+        lv_canvas_set_buffer(r_canvas, r_px, ACT_W, ACT_H, LV_COLOR_FORMAT_RGB565);
+        lv_obj_set_pos(r_canvas, 0, 22); no_click(r_canvas);
+        memset(r_act, 0, sizeof r_act); act_redraw_all();
+    } else text(ac, &hx_f14, C_DIM, 0, 40, "Not enough memory for the activity strip");
+    lv_obj_t *lg = text(ac, &hx_mono12, C_MUTE, 0, 84, "1 column = 1 s \xC2\xB7 higher = stronger \xC2\xB7 brighter = busier \xC2\xB7 amber = sent");
+    lv_obj_set_width(lg, 540); lv_label_set_long_mode(lg, LV_LABEL_LONG_DOT);
+
+    // row 2: SNR bars around a 0 dB line, with the -7 dB "often fails" line dashed
+    lv_obj_t *sc = card(pg, 580, 180, 338, 120, "SNR \xC2\xB7 LAST 40 PACKETS", true);
+    static lv_point_precise_t z[2], f[2];
+    z[0].x = 0; z[1].x = SNR_N * 7; z[0].y = z[1].y = snr_y(0);
+    f[0].x = 0; f[1].x = SNR_N * 7; f[0].y = f[1].y = snr_y(-7);
+    lv_obj_t *zl = lv_line_create(sc); lv_line_set_points(zl, z, 2);
+    lv_obj_set_style_line_color(zl, C_LINE, 0); lv_obj_set_style_line_width(zl, 1, 0); no_click(zl);
+    for (int i = 0; i < SNR_N; i++) {
+        lv_obj_t *b = lv_obj_create(sc);
+        lv_obj_set_size(b, 5, 2); lv_obj_set_pos(b, i * 7, snr_y(0)); lv_obj_set_style_radius(b, 0, 0);
+        lv_obj_set_style_border_width(b, 0, 0); lv_obj_set_style_bg_color(b, C_GOOD, 0); no_click(b);
+        lv_obj_add_flag(b, LV_OBJ_FLAG_HIDDEN); r_bar[i] = b;
+    }
+    lv_obj_t *fl = lv_line_create(sc); lv_line_set_points(fl, f, 2);
+    lv_obj_set_style_line_color(fl, C_BAD, 0); lv_obj_set_style_line_width(fl, 1, 0); no_click(fl);
+    lv_obj_set_style_line_dash_width(fl, 4, 0); lv_obj_set_style_line_dash_gap(fl, 3, 0);
+    static const struct { int db; const char *t; } yl[3] = {{10, "+10"}, {0, "0"}, {-7, "-7"}};
+    for (int i = 0; i < 3; i++) text(sc, &hx_mono12, i == 2 ? C_BAD : C_MUTE, SNR_N * 7 + 6, snr_y((float)yl[i].db) - 8, yl[i].t);
+    lv_obj_t *ex = text(sc, &hx_f14, C_DIM, 0, 80, "Below the dashed line (-7 dB) packets often fail");
+    lv_obj_set_width(ex, 318); lv_label_set_long_mode(ex, LV_LABEL_LONG_DOT);
+
+    // row 3: packet log, fixed rows updated in place; tap a row for its details
+    lv_obj_t *lc = card(pg, 10, 310, 908, 228, "PACKET LOG", true);
+    static const char *hd[10] = {"TIME", "DIR", "TYPE", "ROUTE", "HOPS", "VIA", "RSSI", "SNR", "SIGNAL", "BYTES"};
+    for (int k = 0; k < 10; k++) text(lc, &hx_mono12, C_MUTE, LX[k] + 4, 22, hd[k]);
+    for (int i = 0; i < LOG_N; i++) {
+        lrow_t *r = &r_log[i];
+        lv_obj_t *o = lv_obj_create(lc);
+        lv_obj_set_pos(o, 0, 40 + i * 24); lv_obj_set_size(o, 888, 24);
+        lv_obj_set_style_bg_opa(o, LV_OPA_TRANSP, 0); lv_obj_set_style_border_width(o, 0, 0); lv_obj_set_style_pad_all(o, 0, 0);
+        lv_obj_set_style_radius(o, 3, 0); lv_obj_set_style_bg_color(o, C_LINE, LV_STATE_PRESSED); lv_obj_set_style_bg_opa(o, LV_OPA_COVER, LV_STATE_PRESSED);
+        lv_obj_clear_flag(o, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_add_event_cb(o, log_click, LV_EVENT_CLICKED, (void *)(intptr_t)i);
+        r->row = o;
+        lv_obj_t **cols[8] = {&r->t, &r->dir, &r->type, &r->route, &r->hops, &r->rssi, &r->snr, &r->bytes};
+        static const int ci[8] = {0, 1, 2, 3, 4, 6, 7, 9};
+        for (int k = 0; k < 8; k++) *cols[k] = text(o, &hx_mono14, k == 0 ? C_ACC : C_TEXT, LX[ci[k]] + 4, 3, "");
+        r->via = text(o, &hx_mono14, C_TEXT, LX[5] + 4, 1, "");
+        lv_obj_set_style_border_width(r->via, 1, 0); lv_obj_set_style_border_color(r->via, C_LINE, 0);
+        lv_obj_set_style_radius(r->via, 3, 0); lv_obj_set_style_pad_hor(r->via, 5, 0); lv_obj_set_style_pad_ver(r->via, 1, 0);
+        r->bar = lv_obj_create(o);
+        lv_obj_set_pos(r->bar, LX[8] + 4, 9); lv_obj_set_size(r->bar, 4, 6); lv_obj_set_style_radius(r->bar, 3, 0);
+        lv_obj_set_style_border_width(r->bar, 0, 0); no_click(r->bar);
+        lv_obj_add_flag(o, LV_OBJ_FLAG_HIDDEN);
+    }
+    lv_label_set_text(r_log[0].type, "Listening on SMF...");
+    lv_obj_clear_flag(r_log[0].row, LV_OBJ_FLAG_HIDDEN);
+}
+
+static void radio_log(const ui_ctx_t *c) {
+    static const char *rt[4] = {"T-FLOOD", "FLOOD", "DIRECT", "T-DIRECT"};
+    char b[24];
+    r_logn = c->pn < LOG_N ? c->pn : LOG_N;
+    for (int i = 0; i < LOG_N; i++) {
+        lrow_t *r = &r_log[i];
+        if (i >= r_logn) { if (i || c->pn) lv_obj_add_flag(r->row, LV_OBJ_FLAG_HIDDEN); continue; }
+        const hx_pkt_t *p = &c->pk[i];
+        r_logpk[i] = *p;
+        uint32_t age = (uint32_t)((c->now_ms - p->t_ms) / 1000);
+        if (c->st.clock_set) { time_t t = c->st.clock - age; struct tm tm; localtime_r(&t, &tm); strftime(b, sizeof b, "%H:%M:%S", &tm); }
+        else snprintf(b, sizeof b, "%lus ago", (unsigned long)age);
+        set_text_if(r->t, b);
+        set_text_if(r->dir, p->tx ? "TX" : "RX"); text_color_if(r->dir, p->tx ? C_WARN : C_GOOD);
+        set_text_if(r->type, ptype_name(p->ptype)); set_text_if(r->route, rt[p->route & 3]);
+        snprintf(b, sizeof b, "%u", p->hops); set_text_if(r->hops, b);
+        set_text_if(r->via, p->via[0] ? p->via : "-");
+        snprintf(b, sizeof b, "%u", p->len); set_text_if(r->bytes, b);
+        if (p->tx) {
+            set_text_if(r->rssi, "-"); set_text_if(r->snr, "-"); text_color_if(r->snr, C_DIM);
+            lv_obj_add_flag(r->bar, LV_OBJ_FLAG_HIDDEN);
+        } else {
+            snprintf(b, sizeof b, "%.1f", p->rssi); set_text_if(r->rssi, b);
+            snprintf(b, sizeof b, "%.1f", p->snr); set_text_if(r->snr, b);
+            lv_color_t col = snr_col(p->snr); text_color_if(r->snr, col);
+            float s = p->snr < SNR_BOT ? SNR_BOT : p->snr > SNR_TOP ? SNR_TOP : p->snr;
+            int w = 4 + (int)((s - SNR_BOT) * 150 / (SNR_TOP - SNR_BOT));
+            lv_obj_set_width(r->bar, w); bg_color_if(r->bar, col);
+            lv_obj_clear_flag(r->bar, LV_OBJ_FLAG_HIDDEN);
+        }
+        lv_obj_clear_flag(r->row, LV_OBJ_FLAG_HIDDEN);
+    }
+}
+
+static void radio_snr(const ui_ctx_t *c) {
+    float v[SNR_N]; int n = 0;
+    for (int i = 0; i < c->pn && n < SNR_N; i++) if (!c->pk[i].tx) v[n++] = c->pk[i].snr;   // newest first
+    for (int k = 0; k < SNR_N; k++) {
+        int i = n - SNR_N + k;                                           // oldest on the left, newest on the right
+        if (i < 0) { lv_obj_add_flag(r_bar[k], LV_OBJ_FLAG_HIDDEN); continue; }
+        float s = v[n - 1 - i];
+        int y0 = snr_y(0), y1 = snr_y(s);
+        int top = y1 < y0 ? y1 : y0, h = y1 < y0 ? y0 - y1 : y1 - y0;
+        if (h < 2) h = 2;
+        lv_obj_set_pos(r_bar[k], k * 7, top); lv_obj_set_height(r_bar[k], h);
+        bg_color_if(r_bar[k], snr_col(s));
+        lv_obj_clear_flag(r_bar[k], LV_OBJ_FLAG_HIDDEN);
+    }
+}
+
 void radio_tick(const ui_ctx_t *c) {
     const hx_status_t &st = c->st;
-    if (s_page == P_RADIO && (c->changed || c->page_new)) {
-        EXT_RAM_BSS_ATTR static char tb[2048]; size_t o = 0; tb[0] = 0;
-        for (int i = 0; i < c->pn && i < 16 && o < sizeof tb - 100; i++) {
-            const hx_pkt_t *p = &c->pk[i];
-            uint32_t age = (uint32_t)((c->now_ms - p->t_ms) / 1000);
-            static const char *rt[4] = {"T-FLOOD", "FLOOD", "DIRECT", "T-DIRECT"};
-            if (p->tx) o += snprintf(tb + o, sizeof tb - o, "%6lus   TX   %-10s  %-8s %3u\n", (unsigned long)age, ptype_name(p->ptype), rt[p->route & 3], p->hops);
-            else o += snprintf(tb + o, sizeof tb - o, "%6lus   RX   %-10s  %-8s %3u   %-6s %6.1f %6.1f %5u\n", (unsigned long)age, ptype_name(p->ptype), rt[p->route & 3], p->hops, p->via[0] ? p->via : "-", p->rssi, p->snr, p->len);
+    // cheap history capture every second, visible or not: packets heard, strongest SNR, did we send
+    if (c->second) {
+        act_t a = {0, 0, -128};
+        if (r_have_last) {
+            uint32_t drx = st.rx - r_last_rx, dtx = st.tx - r_last_tx;
+            a.n = (uint8_t)(drx > 255 ? 255 : drx); a.tx = dtx ? 1 : 0;
+            float best = -100;
+            for (int i = 0; i < c->pn; i++) {
+                const hx_pkt_t *p = &c->pk[i];
+                if ((int32_t)(p->t_ms - r_last_cap_ms) <= 0) break;     // newest first: older than the last capture
+                if (!p->tx && p->snr > best) best = p->snr;
+            }
+            if (best > -100) a.snr = (int8_t)(best > 30 ? 30 : best < -30 ? -30 : best);
+            else if (a.n) a.snr = -6;                                    // heard, but the packet left the history already
         }
-        lv_label_set_text(r_table, tb);
+        r_last_rx = st.rx; r_last_tx = st.tx; r_last_cap_ms = (uint32_t)c->now_ms; r_have_last = true;
+        r_act[r_act_head] = a; r_act_head = (r_act_head + 1) % ACT_COLS;
+        if (s_page == P_RADIO && !c->page_new) act_shift_in(&a);
     }
-    if (!c->second) return;
-    lv_chart_set_next_value(r_chart, r_ser, st.noise_floor ? st.noise_floor : LV_CHART_POINT_NONE);   // history runs even off-screen
     if (s_page != P_RADIO) return;
-    char buf[256];
-    float busy = st.uptime_s ? 100.0f * st.airtime_ms / (st.uptime_s * 1000.0f) : 0;
-    snprintf(buf, sizeof buf, "Received %lu \xC2\xB7 Sent %lu \xC2\xB7 Errors %lu weak, %lu strong\n"
-             "Noise floor %d dBm \xC2\xB7 Airtime %.2f%% since start",
-             (unsigned long)st.rx, (unsigned long)st.tx, (unsigned long)st.rx_err_weak, (unsigned long)st.rx_err_strong, st.noise_floor, busy);
-    set_text_if(r_stats, buf);
-    snprintf(buf, sizeof buf, "%.3f MHz \xC2\xB7 %.1f kHz \xC2\xB7 SF%u \xC2\xB7 CR 4/%u \xC2\xB7 %d dBm \xC2\xB7 %u-byte path hashes",
-             st.freq, st.bw, st.sf, st.cr, st.tx_power, (unsigned)(st.path_hash ? st.path_hash : 2));
-    set_text_if(r_hdr, buf);
+    if (c->page_new) act_redraw_all();
+    if (c->changed || c->page_new || (c->second && !st.clock_set)) radio_log(c);
+    if (c->changed || c->page_new) radio_snr(c);
+    if (!c->second && !c->page_new) return;
+
+    char v[24], u[32], f[64];
+    // noise floor, -130..-90 dBm
+    bool noisy = s_ops.mins >= 10 && st.noise_floor && s_ops.nf_avg && st.noise_floor >= s_ops.nf_avg + 6;
+    if (st.noise_floor) snprintf(v, sizeof v, "%d", st.noise_floor); else snprintf(v, sizeof v, "-");
+    if (s_ops.nf_avg) snprintf(f, sizeof f, "range -130 \xE2\x80\xA6 -90\nusually %d dBm", s_ops.nf_avg); else snprintf(f, sizeof f, "range -130 \xE2\x80\xA6 -90\nlearning what is normal");
+    gauge_set(&r_g[0], st.noise_floor ? (st.noise_floor + 130) * 25 : 0, !st.noise_floor ? C_MUTE : noisy ? C_WARN : C_ACC, v, "dBm", f);
+    // my airtime in the last hour, on a 0..10 % scale
+    float pct = st.window_s ? st.airtime_1h_ms / (st.window_s * 10.0f) : 0;
+    snprintf(v, sizeof v, pct < 1 ? "%.2f" : "%.1f", pct);
+    if (st.window_s >= 3540) snprintf(u, sizeof u, "%% of the hour"); else snprintf(u, sizeof u, "%% of %lu min", (unsigned long)(st.window_s / 60 + 1));
+    gauge_set(&r_g[1], (int)(pct * 100), pct > 10 ? C_BAD : pct > 5 ? C_WARN : C_GOOD, v, u, "scale 0-10 %\nbusy above 5 %");
+    // link quality: share of received frames that decoded
+    uint32_t tot = st.rx + st.rx_err;
+    int q = tot ? (int)((uint64_t)st.rx * 1000 / tot) : 0;
+    if (tot) snprintf(v, sizeof v, "%d", (q + 5) / 10); else snprintf(v, sizeof v, "-");
+    snprintf(f, sizeof f, "%lu rx\n%lu weak \xC2\xB7 %lu strong err", (unsigned long)st.rx, (unsigned long)st.rx_err_weak, (unsigned long)st.rx_err_strong);
+    gauge_set(&r_g[2], q, !tot ? C_MUTE : q >= 900 ? C_GOOD : q >= 700 ? C_WARN : C_BAD, v, "% decoded", f);
+    // live settings
+    snprintf(f, sizeof f, "FREQ %.3f MHz", st.freq); set_text_if(r_set[0], f);
+    snprintf(f, sizeof f, "BW %.1f kHz  SF %u  CR 4/%u", st.bw, st.sf, st.cr); set_text_if(r_set[1], f);
+    snprintf(f, sizeof f, "TX %d dBm  %u-byte hash", st.tx_power, (unsigned)(st.path_hash ? st.path_hash : 2)); set_text_if(r_set[2], f);
 }

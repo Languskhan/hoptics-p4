@@ -130,3 +130,6 @@ void build_alerts(lv_obj_t *pg);   void alerts_tick(const ui_ctx_t *c);         
 void build_settings(lv_obj_t *pg); void settings_tick(const ui_ctx_t *c);                           // ui_settings.cpp
 void build_overlays(lv_obj_t *scr);                                                                 // ui_settings.cpp: Wi-Fi picker, OTA prompt, setup
 void ui_open_dm(const uint8_t pub6[6], const char *name);                                          // ui_chat.cpp (also in ui.h)
+// ==== [A] packet details ====
+void ui_reach_open_pkt(const hx_pkt_t *p);   // ui_chat.cpp: who heard / relayed this packet (weak placeholder in ui_radio.cpp)
+// ==== [/A] ====

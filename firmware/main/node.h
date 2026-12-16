@@ -60,6 +60,10 @@ typedef struct {
     uint8_t gps_view;    // satellites in view (from GSV); 'sats' counts only those used in a fix
     uint32_t clock;              // unix time
     bool clock_set;
+    // ==== [A] rolling airtime ====
+    uint32_t airtime_1h_ms;      // our transmit airtime in the last hour (60 one-minute slots)
+    uint32_t window_s;           // seconds that covers (<= 3600; less in the first hour): % = airtime_1h_ms / (window_s * 10)
+    // ==== [/A] ====
 } hx_status_t;
 
 #ifdef __cplusplus

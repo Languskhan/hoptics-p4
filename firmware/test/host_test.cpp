@@ -28,6 +28,34 @@ static char *ltoa_(long v, char *buf, int base) {
     while (i) buf[o++] = tmp[--i];
     buf[o] = 0; return buf;
 }
+// ==== [A] rolling airtime: copied from main/node.cpp (s_st reduced to the two fields it writes) ====
+static struct { uint32_t airtime_1h_ms, window_s; } s_st;
+static uint32_t s_at_slot[60], s_at_sum, s_at_last; static uint32_t s_at_min;
+static void airtime_roll(uint32_t total_ms, uint32_t up_s) {
+    uint32_t m = up_s / 60, d = total_ms - s_at_last;
+    s_at_last = total_ms;
+    if (m != s_at_min) {                                     // clear the slots of the minutes that passed
+        uint32_t gap = m - s_at_min; if (gap > 60) gap = 60;
+        for (uint32_t k = 1; k <= gap; k++) { uint32_t i = (s_at_min + k) % 60; s_at_sum -= s_at_slot[i]; s_at_slot[i] = 0; }
+        s_at_min = m;
+    }
+    s_at_slot[m % 60] += d; s_at_sum += d;
+    s_st.airtime_1h_ms = s_at_sum;
+    // 59 full minutes plus the current one; in the first hour, everything since boot
+    s_st.window_s = up_s < 3600 ? up_s : 3540 + up_s % 60;
+}
+static void airtime_tests(void) {
+    airtime_roll(0, 0); CHECK(s_st.airtime_1h_ms == 0 && s_st.window_s == 0, "start");
+    airtime_roll(500, 30); CHECK(s_st.airtime_1h_ms == 500 && s_st.window_s == 30, "first minute %u", s_st.airtime_1h_ms);
+    airtime_roll(800, 61 * 60); CHECK(s_st.airtime_1h_ms == 300 && s_st.window_s == 3540, "after an hour %u/%u", s_st.airtime_1h_ms, s_st.window_s);
+    for (uint32_t t = 61 * 60; t < 120 * 60; t += 7) airtime_roll(800, t);
+    CHECK(s_st.airtime_1h_ms == 300, "kept within the hour %u", s_st.airtime_1h_ms);
+    airtime_roll(800, 122 * 60); CHECK(s_st.airtime_1h_ms == 0, "aged out %u", s_st.airtime_1h_ms);
+    airtime_roll(0xFFFFFF00u, 122 * 60 + 1); airtime_roll(0x100u, 122 * 60 + 2);           // counter wraps
+    CHECK(s_st.airtime_1h_ms == 0xFFFFFF00u - 800u + 0x200u, "wrap %u", s_st.airtime_1h_ms);
+    airtime_roll(0x100u, 200 * 60 + 59); CHECK(s_st.airtime_1h_ms == 0 && s_st.window_s == 3599, "long gap %u/%u", s_st.airtime_1h_ms, s_st.window_s);
+}
+// ==== [/A] ====
 int main(int argc, char **argv) {
     // 1) base64 of the published Public key must round to MeshCore's PUBLIC_GROUP_PSK
     const uint8_t pub[16] = {0x8b,0x33,0x87,0xe9,0xc5,0xcd,0xea,0x6a,0xc9,0xe5,0xed,0xba,0xa1,0x15,0xcd,0x72};
@@ -53,6 +81,7 @@ int main(int argc, char **argv) {
     CHECK(!strcmp(ltoa_(0, lb, 10), "0"), "0"); CHECK(!strcmp(ltoa_(-123, lb, 10), "-123"), "-123");
     CHECK(!strcmp(ltoa_(255, lb, 16), "ff"), "ff"); CHECK(!strcmp(ltoa_(-2147483647L - 1, lb, 10), "-2147483648"), "min32 %s", lb);
     CHECK(!strcmp(ltoa_(5, lb, 1), ""), "bad base");
+    airtime_tests();   // [A]
     printf("%s (%d failures)\n", fails ? "FAILED" : "ALL PASS", fails);
     return fails != 0;
 }

@@ -623,6 +623,26 @@ static void handle(const cmd_t &c) {
     }
 }
 
+// ==== [A] rolling airtime ====
+// Transmit airtime of the last hour: 60 one-minute slots indexed by minutes since boot. Mesh task only;
+// the result is copied into s_st under the lock. MeshCore's total is an unsigned long counter, so deltas use
+// unsigned arithmetic (a 32-bit wrap still gives the right difference).
+static uint32_t s_at_slot[60], s_at_sum, s_at_last; static uint32_t s_at_min;
+static void airtime_roll(uint32_t total_ms, uint32_t up_s) {
+    uint32_t m = up_s / 60, d = total_ms - s_at_last;
+    s_at_last = total_ms;
+    if (m != s_at_min) {                                     // clear the slots of the minutes that passed
+        uint32_t gap = m - s_at_min; if (gap > 60) gap = 60;
+        for (uint32_t k = 1; k <= gap; k++) { uint32_t i = (s_at_min + k) % 60; s_at_sum -= s_at_slot[i]; s_at_slot[i] = 0; }
+        s_at_min = m;
+    }
+    s_at_slot[m % 60] += d; s_at_sum += d;
+    s_st.airtime_1h_ms = s_at_sum;
+    // 59 full minutes plus the current one; in the first hour, everything since boot
+    s_st.window_s = up_s < 3600 ? up_s : 3540 + up_s % 60;
+}
+// ==== [/A] ====
+
 void hx_contacts_refresh(void);
 static void mesh_task(void *) {
     int64_t t_save = esp_timer_get_time(), t_ref = 0;
@@ -654,6 +674,7 @@ static void mesh_task(void *) {
         s_st.rx_err_weak = s_radio_drv.err_weak; s_st.rx_err_strong = s_radio_drv.err_strong;
         s_st.noise_floor = (int16_t)s_radio_drv.getNoiseFloor(); s_st.airtime_ms = (uint32_t)s_mesh->getTotalAirTime();
         s_st.uptime_s = (uint32_t)(now / 1000000); s_st.clock = s_rtc.getCurrentTime();
+        airtime_roll(s_st.airtime_ms, s_st.uptime_s);   // [A]
         xSemaphoreGive(s_lock);
         vTaskDelay(pdMS_TO_TICKS(2));
     }
