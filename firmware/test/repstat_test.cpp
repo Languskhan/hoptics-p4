@@ -48,6 +48,16 @@ int main() {
     CHECK(rs_parse_status(buf, 4 + RS_STATS_FULL, RS_TYPE_REPEATER, &s) == RS_P_OK && s.has_rx, "exact len");
     // older repeater: 48-byte struct without the rx tail (unpadded length as on a path return without slack)
     CHECK(rs_parse_status(buf, 4 + RS_STATS_MIN, RS_TYPE_REPEATER, &s) == RS_P_OK && !s.has_rx && s.recv_errors == 0, "old struct");
+    // older repeater's 52 bytes zero-padded to 64 (a plain datagram): the empty tail is not shown as "0 s receiving"
+    { RepeaterStats o = r; o.total_rx_air_time_secs = 0; o.n_recv_errors = 0;
+      int m = make_reply(buf, sizeof buf, o, RS_STATS_MIN);
+      CHECK(m == 64 && rs_parse_status(buf, m, RS_TYPE_REPEATER, &s) == RS_P_OK && !s.has_rx && s.air_rx_s == 0, "old struct padded");
+      o.n_packets_recv = 10;                                       // a repeater that has heard almost nothing: trust the zeros
+      m = make_reply(buf, sizeof buf, o, RS_STATS_FULL);
+      CHECK(rs_parse_status(buf, m, RS_TYPE_REPEATER, &s) == RS_P_OK && s.has_rx, "new struct, quiet repeater");
+      n = make_reply(buf, sizeof buf, r, RS_STATS_FULL); }
+    // the status reply must echo our tag (a late reply to an earlier request must not count)
+    CHECK(rs_tag_ok(buf, n, 0x11223344u) && !rs_tag_ok(buf, n, 0x11223345u) && !rs_tag_ok(buf, 3, 0x11223344u) && !rs_tag_ok(NULL, 8, 0), "tag");
     // short replies
     CHECK(rs_parse_status(buf, 4 + RS_STATS_MIN - 1, RS_TYPE_REPEATER, &s) == RS_P_SHORT, "short by one");
     CHECK(rs_parse_status(buf, 16, RS_TYPE_REPEATER, &s) == RS_P_SHORT, "login-sized reply");
@@ -84,6 +94,12 @@ int main() {
     lg[4] = 0;
     CHECK(rs_parse_login(lg, 5, &perms, &fw) == RS_L_OK && perms == 0 && fw == 0, "minimal login");
 
+    // a late status reply (52+ bytes) arriving while a login is pending is not a login answer, whatever byte 4 is
+    { uint8_t st[64] = {1, 2, 3, 4, 0}; CHECK(rs_parse_login(st, 64, &perms, &fw) == RS_L_LONG, "status during login");
+      st[4] = 0xA0; CHECK(rs_parse_login(st, 52, &perms, &fw) == RS_L_LONG, "status during login 2");
+      CHECK(rs_parse_login(lg, RS_LOGIN_MAX, &perms, &fw) != RS_L_LONG, "path-return login fits"); }
+    // remembered only for guest / read-only rights
+    CHECK(rs_pw_storable(0) && rs_pw_storable(1) && !rs_pw_storable(2) && !rs_pw_storable(3) && rs_pw_storable(0x80) && !rs_pw_storable(0x83), "storable");
     // passwords
     CHECK(rs_pw_ok("") && rs_pw_ok("hello") && rs_pw_ok("123456789012345"), "pw ok");
     CHECK(!rs_pw_ok("1234567890123456"), "pw 16 chars");

@@ -53,21 +53,32 @@ static inline int rs_parse_status(const uint8_t *d, int len, uint8_t type, rs_st
     o->sent_flood = rs_u32(s + 24); o->sent_direct = rs_u32(s + 28); o->recv_flood = rs_u32(s + 32); o->recv_direct = rs_u32(s + 36);
     o->err_flags = rs_u16(s + 40); o->snr4 = (int16_t)rs_u16(s + 42);
     o->dup_direct = rs_u16(s + 44); o->dup_flood = rs_u16(s + 46);
-    o->has_rx = len >= 4 + RS_STATS_FULL;
-    if (o->has_rx) { o->air_rx_s = rs_u32(s + 48); o->recv_errors = rs_u32(s + 52); }
+    if (len >= 4 + RS_STATS_FULL) { o->air_rx_s = rs_u32(s + 48); o->recv_errors = rs_u32(s + 52); }
+    // An older repeater's 52-byte reply is zero-padded to 64, so the length alone can't tell. A repeater that has
+    // received dozens of packets has spent at least a second receiving: all-zero tail fields there mean "not sent".
+    o->has_rx = len >= 4 + RS_STATS_FULL && !(o->air_rx_s == 0 && o->recv_errors == 0 && o->recv >= 50);
+    if (!o->has_rx) { o->air_rx_s = 0; o->recv_errors = 0; }
     o->noise_ok = o->noise <= -30 && o->noise >= -160;
     o->rssi_ok = o->rssi < 0 && o->rssi >= -160;                  // 0 = nothing heard yet
     o->snr_ok = o->snr4 >= -30 * 4 && o->snr4 <= 30 * 4;
     return RS_P_OK;
 }
 
+// The status reply echoes our request's 4-byte tag (MeshCore reflects the request timestamp): anything else from the
+// same repeater (a late answer to an earlier request) is not ours.
+static inline bool rs_tag_ok(const uint8_t *d, int len, uint32_t tag) { return d && len >= 4 && rs_u32(d) == tag; }
+
 // Login reply: [server time 4][RESP_SERVER_LOGIN_OK=0][legacy keep-alive][is_admin][permissions][random 4][fw level]
-// Very old repeaters answer "OK". Anything else is a refusal. perms/fw are 0 when the reply is too short to carry them.
-enum { RS_L_OK = 0, RS_L_DENIED, RS_L_SHORT };
+// = 13 bytes, padded to the 16-byte block (at most 28 on a path return). Very old repeaters answer "OK". The login
+// answer carries no tag, so length is what tells it from a late status reply (52+ bytes) of an earlier exchange:
+// longer than RS_LOGIN_MAX is "not a login answer". Anything else is a refusal. perms/fw are 0 when too short.
+#define RS_LOGIN_MAX 32
+enum { RS_L_OK = 0, RS_L_DENIED, RS_L_SHORT, RS_L_LONG };
 static inline int rs_parse_login(const uint8_t *d, int len, uint8_t *perms, uint8_t *fw) {
     if (perms) *perms = 0;
     if (fw) *fw = 0;
     if (!d || len < 5) return RS_L_SHORT;
+    if (len > RS_LOGIN_MAX) return RS_L_LONG;
     if (len >= 6 && d[4] == 'O' && d[5] == 'K') return RS_L_OK;
     if (d[4] != 0) return RS_L_DENIED;
     if (perms && len >= 8) *perms = d[7];
@@ -76,6 +87,8 @@ static inline int rs_parse_login(const uint8_t *d, int len, uint8_t *perms, uint
     return RS_L_OK;
 }
 #define RS_ROLE(perms) ((perms) & 3)                               // 0 guest, 1 read-only, 2 read-write, 3 admin
+// A password is only ever remembered if it gave guest or read-only rights (never read-write or admin).
+static inline bool rs_pw_storable(uint8_t perms) { return RS_ROLE(perms) <= 1; }
 
 // Password check before it goes on the air: printable ASCII, at most 15 bytes. A first byte below ' ' would make a
 // repeater read the login as a different anonymous request type, so control characters are refused outright.
