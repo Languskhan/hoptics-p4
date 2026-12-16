@@ -10,7 +10,7 @@ static const char WEB_INDEX[] = R"HX(<!doctype html>
 <main>
 <section id="login" class="card" hidden>
  <h2>Sign in</h2>
- <p>Enter the access code shown on the device under <b>Settings &rarr; Wi-Fi and web dashboard</b>.</p>
+ <p>Enter the access code shown on the device under <b>Settings &rarr; Wi-Fi and web dashboard</b> (tap the dots to show it).</p>
  <form id="lf"><input id="code" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="16" placeholder="XXXXX-XXXXX"><button>Sign in</button></form>
  <p id="lmsg" class="msg"></p>
 </section>
@@ -74,7 +74,7 @@ async function tick(){
  const s=await r.json();
  $('hname').textContent=s.name||'';
  $('node').textContent=`${s.name||'(unnamed)'}\nID ${s.id}\nVersion ${s.ver}\nUp ${Math.floor(s.up/3600)}h ${Math.floor(s.up/60)%60}m`;
- const R=s.radio;$('radio').textContent=`${R.ok?'SMF':'RADIO NOT FOUND'} ${R.freq} MHz / ${R.bw} kHz / SF${R.sf} / CR${R.cr}, ${R.pwr} dBm\nReceived ${R.rx}  Sent ${R.tx}  Errors ${R.err}`+(R.err?` (${R.err_weak} weak signal, ${R.err_strong} strong signal)`:``)+`\nNoise floor ${R.noise} dBm\nAirtime ${R.air.toFixed(2)}%`;
+ const R=s.radio;$('radio').textContent=`${R.ok?'SMF':'RADIO NOT FOUND'} ${R.freq} MHz / ${R.bw} kHz / SF${R.sf} / CR${R.cr}, ${R.pwr} dBm\nReceived ${R.rx}  Sent ${R.tx}  Errors ${R.err}`+(R.err?` (${R.err_weak} weak signal, ${R.err_strong} strong signal)`:``)+`\nNoise floor ${R.noise?R.noise+' dBm':'not measured yet'}\nMy airtime ${R.air.toFixed(2)}% since restart`;
  const G=s.gps;$('gps').textContent=G.fix?`Fix, ${G.sats} used of ${G.view} in view, HDOP ${G.hdop.toFixed(1)}\n${G.lat.toFixed(5)}, ${G.lon.toFixed(5)}`:(G.data?`Searching for a fix \u00b7 ${G.view} satellites in view`:`No GPS data (check the GPS wiring and power)`);
  $('sys').textContent=`Wi-Fi ${s.wifi.ssid} ${s.wifi.ip}\nRunning ${s.app.run}, next update to ${s.app.next}\nFree RAM ${Math.round(s.heap.int/1024)} KB (lowest ${Math.round(s.heap.int_min/1024)} KB, biggest block ${Math.round(s.heap.int_big/1024)} KB), PSRAM ${Math.round(s.heap.ps/1024)} KB`+(s.diag?`\nLast restart: ${s.diag.resets[0]||'?'} (restart #${s.diag.boots})`+(s.diag.resets.length>1?`\nBefore that: ${s.diag.resets.slice(1).join(', ')}`:'')+`\nWi-Fi drops ${s.diag.wifi_drops}, rejoins ${s.diag.rejoins}`:'');
  const pk=$('pk');pk.replaceChildren();for(const p of s.packets)row(pk,[ago(p.age),p.tx?'TX':'RX',p.type,p.hops,p.via||'-',p.tx?'':p.rssi.toFixed(0),p.tx?'':p.snr.toFixed(1),p.len]);

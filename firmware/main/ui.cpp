@@ -325,7 +325,7 @@ static void ops_update(const hx_status_t *st, uint64_t now_ms) {
         char sub[64]; snprintf(sub, sizeof sub, "%d dBm now, usually %d dBm", s_ops.nf, s_ops.nf_avg);
         attn_add(C_WARN, "NOISE", "Noise floor is up", sub, P_RADIO);
     }
-    if (!st->named) attn_add(C_ACC, "SET UP", "Name this node", "Settings, then send an advert", P_SETTINGS);
+    if (!st->named) attn_add(C_ACC, "SET UP", "Name this node", "Settings, then Advert on the Radio page", P_SETTINGS);
     (void)now_ms;
 }
 
@@ -506,7 +506,9 @@ void ui_start(void) {
     hx_status_t st; hx_get_status(&st);
     if (st.named || !st.radio_ok) lv_obj_add_flag(s_setup, LV_OBJ_FLAG_HIDDEN);
 
-    s_toast = lv_label_create(scr);
+    // On the system layer: above the pop-ups on the top layer (packet details, trace, who hears me), whose own
+    // messages ("one trace per 15 s") would otherwise show behind them; and not counted by ui_covered().
+    s_toast = lv_label_create(lv_layer_sys());
     lv_obj_set_style_bg_color(s_toast, C_CARD, 0); lv_obj_set_style_bg_opa(s_toast, LV_OPA_COVER, 0);
     lv_obj_set_style_border_width(s_toast, 1, 0); lv_obj_set_style_border_color(s_toast, C_ACC, 0);
     lv_obj_set_style_text_color(s_toast, C_TEXT, 0); lv_obj_set_style_text_font(s_toast, &hx_f18, 0);

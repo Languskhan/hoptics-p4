@@ -373,7 +373,7 @@ static void fleet_render(void) {
     if (s_fv_n) lv_obj_add_flag(h_fempty, LV_OBJ_FLAG_HIDDEN); else lv_obj_clear_flag(h_fempty, LV_OBJ_FLAG_HIDDEN);
     if (!s_fv_n) snprintf(b, sizeof b, "MY FLEET");
     else if (s_fv_bad) snprintf(b, sizeof b, "MY FLEET \xC2\xB7 %d NEED%s YOU", s_fv_bad, s_fv_bad == 1 ? "S" : "");
-    else if (s_fv_n > k) snprintf(b, sizeof b, "MY FLEET \xC2\xB7 %d NODES \xC2\xB7 +%d IN FLEET", s_fv_n, s_fv_n - k);
+    else if (s_fv_n > k) snprintf(b, sizeof b, "MY FLEET \xC2\xB7 %d NODES \xC2\xB7 %d MORE ON FLEET", s_fv_n, s_fv_n - k);
     else snprintf(b, sizeof b, "MY FLEET \xC2\xB7 %d NODE%s", s_fv_n, s_fv_n == 1 ? "" : "S");
     set_text_if(h_fhdr, b);
 }

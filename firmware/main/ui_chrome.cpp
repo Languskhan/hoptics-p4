@@ -5,7 +5,7 @@
 
 static const char *NAV_ICON[P_COUNT] = {LV_SYMBOL_HOME, LV_SYMBOL_GPS, LV_SYMBOL_LIST, LV_SYMBOL_ENVELOPE,
                                         LV_SYMBOL_SHUFFLE, LV_SYMBOL_WIFI, LV_SYMBOL_WARNING, LV_SYMBOL_SETTINGS};
-static const char *NAV_TEXT[P_COUNT] = {"HOME", "MAP", "FLEET", "CHATS", "REGION", "RADIO", "ALERTS", "SETUP"};
+static const char *NAV_TEXT[P_COUNT] = {"HOME", "MAP", "FLEET", "CHATS", "REGION", "RADIO", "ALERTS", "SETTINGS"};
 #define NAV_STEP 68
 #define NAV_H 64
 

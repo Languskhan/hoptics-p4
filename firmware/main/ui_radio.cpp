@@ -3,8 +3,6 @@
 
 // ================= RADIO (Tools) page: gauges, live radio settings, RF activity strip, SNR bars, packet log =================
 
-// Packet details live in ui_chat.cpp; until that exists in this tree, a tap says so instead of failing to link.
-
 // ---- small local helpers (same look as Home) ----
 static void text_color_if(lv_obj_t *o, lv_color_t c) { if (!lv_color_eq(lv_obj_get_style_text_color(o, 0), c)) lv_obj_set_style_text_color(o, c, 0); }
 static void bg_color_if(lv_obj_t *o, lv_color_t c) { if (!lv_color_eq(lv_obj_get_style_bg_color(o, 0), c)) lv_obj_set_style_bg_color(o, c, 0); }
@@ -310,8 +308,8 @@ void radio_tick(const ui_ctx_t *c) {
     uint32_t tot = st.rx + st.rx_err;
     int q = tot ? (int)((uint64_t)st.rx * 1000 / tot) : 0;
     if (tot) snprintf(v, sizeof v, "%d", (q + 5) / 10); else snprintf(v, sizeof v, "-");
-    snprintf(f, sizeof f, "%lu rx", (unsigned long)st.rx);
-    snprintf(f2, sizeof f2, "err %lu weak \xC2\xB7 %lu strong", (unsigned long)st.rx_err_weak, (unsigned long)st.rx_err_strong);
+    snprintf(f, sizeof f, "%lu rx \xC2\xB7 %lu failed", (unsigned long)st.rx, (unsigned long)st.rx_err);
+    snprintf(f2, sizeof f2, "weak %lu \xC2\xB7 strong %lu", (unsigned long)st.rx_err_weak, (unsigned long)st.rx_err_strong);
     gauge_set(&r_g[2], q, !tot ? C_MUTE : q >= 900 ? C_GOOD : q >= 700 ? C_WARN : C_BAD, v, "% decoded", f, f2, C_MUTE);
     // live settings
     snprintf(f, sizeof f, "FREQ %.3f MHz", st.freq); set_text_if(r_set[0], f);

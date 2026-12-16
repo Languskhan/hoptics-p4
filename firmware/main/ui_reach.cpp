@@ -121,7 +121,7 @@ static void build(void) {
         lv_obj_t *cl = text(r_info, &hx_ox14, C_DIM, cx, cy, cap[i]);
         lv_obj_set_style_text_letter_space(cl, 2, 0);
         r_val[i] = text(r_info, &hx_mono16, C_TEXT, cx, cy + 22, "");
-        lv_obj_set_width(r_val[i], 190); lv_label_set_long_mode(r_val[i], LV_LABEL_LONG_DOT);
+        lv_obj_set_width(r_val[i], 196); lv_label_set_long_mode(r_val[i], LV_LABEL_LONG_DOT);
     }
     r_ptitle = text(r_info, &hx_ox14, C_ACC, 0, 144, "PATH");
     lv_obj_set_style_text_letter_space(r_ptitle, 2, 0);
@@ -375,7 +375,7 @@ static void disc_ask(bool quiet) {
 }
 void ui_discover_open(void) {
     if (!r_ov) build();
-    set_text_if(r_title, "WHO HEARS ME");
+    set_text_if(r_title, "NEARBY \xC2\xB7 WHO HEARS ME");
     set_text_if(r_sub, "Repeaters in direct range answer with how well they hear this console");
     lv_obj_clean(t_chain); lv_obj_clean(t_list); s_rows = 0;
     lv_obj_add_flag(t_chain, LV_OBJ_FLAG_HIDDEN); lv_obj_clear_flag(t_list, LV_OBJ_FLAG_HIDDEN);

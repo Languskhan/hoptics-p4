@@ -15,7 +15,7 @@ bool s_sound = true;
 static void save_name_cb(lv_event_t *) {
     const char *t = lv_textarea_get_text(s_name_ta);
     if (!t || strlen(t) < 2) { toast("Use at least 2 characters"); return; }
-    hx_cmd_set_name(t); kb_hide(); toast("Name saved. Tap Advert in Tools to announce it.");
+    hx_cmd_set_name(t); kb_hide(); toast("Name saved. Tap Advert on the Radio page to announce it.");
 }
 static void add_tag_cb(lv_event_t *) {
     const char *t = lv_textarea_get_text(s_tag_ta);
@@ -90,7 +90,7 @@ static void fps_apply(void) {
         lv_obj_t *sys = lv_layer_sys();
         for (uint32_t i = 0; i < lv_obj_get_child_count(sys); i++) {
             lv_obj_t *c = lv_obj_get_child(sys, (int32_t)i);
-            if (lv_obj_check_type(c, &lv_label_class)) { lbl = c; break; }
+            if (c != s_toast && lv_obj_check_type(c, &lv_label_class)) { lbl = c; break; }   // the toast lives there too
         }
         if (!lbl) return;
         lv_obj_set_style_text_color(lbl, C_TEXT, 0); lv_obj_set_style_text_font(lbl, &hx_mono12, 0);
@@ -327,7 +327,7 @@ static void setup_save_cb(lv_event_t *) {
     if (!t || strlen(t) < 2) { toast("Use at least 2 characters"); return; }
     hx_cmd_set_name(t); kb_hide();
     lv_obj_add_flag(s_setup, LV_OBJ_FLAG_HIDDEN);
-    toast("Welcome! Tap Advert (flood) to announce this node.");
+    toast("Welcome! Tap Advert on the Radio page to announce this node.");
 }
 static void build_setup(lv_obj_t *scr) {
     s_setup = lv_obj_create(scr);
