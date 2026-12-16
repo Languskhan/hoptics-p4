@@ -10,6 +10,7 @@ static const char *NAV_ICON[P_COUNT] = {LV_SYMBOL_HOME, LV_SYMBOL_GPS, LV_SYMBOL
 static const char *NAV_TEXT[P_COUNT] = {"HOME", "MAP", "FLEET", "CHATS", "REGION", "RADIO", "ALERTS", "SETTINGS"};
 #define NAV_STEP 68
 #define NAV_H 64
+#define CHIPS_W 680                     // chip row: x 330..1010, so the node name keeps at least 120 px
 
 typedef struct { lv_obj_t *box, *dot, *lbl; } chip_t;
 static lv_obj_t *s_top_name, *s_top_sub, *s_clock, *s_rail_bar, *s_chips;
@@ -65,12 +66,15 @@ void build_chrome(lv_obj_t *scr) {
     lv_obj_set_style_text_letter_space(logo, 3, 0);
 
     s_top_name = text(top, &hx_f18, C_TEXT, 200, 5, "");
-    lv_obj_set_width(s_top_name, 300); lv_label_set_long_mode(s_top_name, LV_LABEL_LONG_MODE_DOTS);   // never runs into the chips
+    one_line(s_top_name, 300);   // never runs into the chips
     s_top_sub = text(top, &hx_mono12, C_DIM, 200, 30, "");
-    lv_obj_set_width(s_top_sub, 300); lv_label_set_long_mode(s_top_sub, LV_LABEL_LONG_MODE_DOTS);
+    one_line(s_top_sub, 300);
 
-    lv_obj_t *row = lv_obj_create(top);                              // status chips + clock, growing to the left
-    lv_obj_set_size(row, LV_SIZE_CONTENT, TOP_H - 1);
+    // status chips + clock, right-aligned in a fixed-width row: a content-sized row with END alignment measured only
+    // the clock and clipped the chips that grew to its left
+    lv_obj_t *row = lv_obj_create(top);
+    lv_obj_set_size(row, CHIPS_W, TOP_H - 1);
+    lv_obj_remove_flag(row, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_set_style_bg_opa(row, LV_OPA_TRANSP, 0); lv_obj_set_style_border_width(row, 0, 0); lv_obj_set_style_pad_all(row, 0, 0);
     lv_obj_set_style_pad_column(row, 8, 0);
     lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
@@ -180,7 +184,12 @@ void chrome_tick(const ui_ctx_t *c) {
     if (st.clock_set) { time_t t = st.clock; struct tm tm; localtime_r(&t, &tm); strftime(tb, sizeof tb, "%H:%M", &tm); }
     set_text_if(s_clock, tb);
     // name and sub line end where the chips start (the chips grow with "WIFI JOINING", MQTT, big RX counts)
-    int32_t nw = lv_obj_get_x(s_chips) - 200 - 12; nw = nw < 120 ? 120 : nw > 300 ? 300 : nw;
+    int32_t cx = lv_obj_get_x(s_clock);                                // leftmost shown chip (layout from the last tick)
+    for (uint32_t i = 0; i < lv_obj_get_child_count(s_chips); i++) {
+        lv_obj_t *ch = lv_obj_get_child(s_chips, (int32_t)i);
+        if (!lv_obj_has_flag(ch, LV_OBJ_FLAG_HIDDEN)) { cx = lv_obj_get_x(ch); break; }
+    }
+    int32_t nw = lv_obj_get_x(s_chips) + cx - 200 - 12; nw = nw < 120 ? 120 : nw > 300 ? 300 : nw;
     if (lv_obj_get_width(s_top_name) != nw) { lv_obj_set_width(s_top_name, nw); lv_obj_set_width(s_top_sub, nw); }
     badges_update();
 }

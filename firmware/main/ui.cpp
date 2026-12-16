@@ -48,6 +48,10 @@ lv_obj_t *text(lv_obj_t *p, const lv_font_t *f, lv_color_t c, int x, int y, cons
     lv_obj_set_pos(l, x, y); lv_label_set_text(l, t);
     return l;
 }
+void one_line(lv_obj_t *l, int32_t w) {
+    lv_obj_set_size(l, w, lv_font_get_line_height(lv_obj_get_style_text_font(l, LV_PART_MAIN)));
+    lv_label_set_long_mode(l, LV_LABEL_LONG_MODE_DOTS);
+}
 lv_obj_t *button(lv_obj_t *p, int x, int y, int w, int h, const char *t, lv_event_cb_t cb, void *ud, bool primary) {
     // primary = accent fill; secondary = outlined on a dark fill. Pressed: darker accent / accent outline + tint.
     lv_obj_t *b = lv_button_create(p);
@@ -71,7 +75,7 @@ void toast(const char *msg) {
     lv_label_set_text(s_toast, msg);
     lv_obj_remove_flag(s_toast, LV_OBJ_FLAG_HIDDEN);
     lv_obj_move_to_index(s_toast, -1);
-    lv_obj_set_user_data(s_toast, (void *)(uintptr_t)(esp_timer_get_time() / 1000 + 3500));
+    lv_obj_set_user_data(s_toast, (void *)(uintptr_t)(uint32_t)(esp_timer_get_time() / 1000 + 3500));   // 32-bit ms deadline
 }
 // Two-button confirmation for actions that can't be undone with one tap
 typedef void (*confirm_fn)(void);
@@ -98,8 +102,13 @@ void confirm(const char *title, const char *msg, const char *yes, confirm_fn fn)
     if (ti) { lv_obj_set_style_text_font(ti, &hx_ox18, 0); lv_obj_set_style_text_color(ti, C_TEXT, 0); }
     lv_obj_t *hd = lv_msgbox_get_header(mb), *ft = lv_msgbox_get_footer(mb), *ct = lv_msgbox_get_content(mb);
     if (hd) { lv_obj_set_style_bg_opa(hd, LV_OPA_TRANSP, 0); lv_obj_set_style_border_width(hd, 0, 0); }
-    if (ft) { lv_obj_set_style_bg_opa(ft, LV_OPA_TRANSP, 0); lv_obj_set_style_border_width(ft, 0, 0); lv_obj_set_style_pad_column(ft, 12, 0); }
-    if (ct) { lv_obj_set_style_text_font(ct, &hx_f16, 0); lv_obj_set_style_text_color(ct, C_DIM, 0); }
+    if (ft) {   // the footer is LV_DPI_DEF/3 (43 px) tall by default: grow it to the 48 px buttons plus a gap above them
+        lv_obj_set_style_bg_opa(ft, LV_OPA_TRANSP, 0); lv_obj_set_style_border_width(ft, 0, 0); lv_obj_set_style_pad_column(ft, 12, 0);
+        lv_obj_set_height(ft, LV_SIZE_CONTENT); lv_obj_set_style_pad_top(ft, 16, 0); lv_obj_set_style_pad_bottom(ft, 4, 0);
+        lv_obj_set_flex_align(ft, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+        lv_obj_remove_flag(ft, LV_OBJ_FLAG_SCROLLABLE);
+    }
+    if (ct) { lv_obj_set_style_text_font(ct, &hx_f16, 0); lv_obj_set_style_text_color(ct, C_DIM, 0); lv_obj_remove_flag(ct, LV_OBJ_FLAG_SCROLLABLE); }
     lv_obj_t *bs[2] = { b1, b2 };
     for (int i = 0; i < 2; i++) {
         lv_obj_set_style_radius(bs[i], 6, 0); lv_obj_set_style_shadow_width(bs[i], 0, 0); lv_obj_set_style_text_font(bs[i], &hx_f18, 0);
@@ -381,8 +390,8 @@ void frows_build(lv_obj_t *p, frow_t *r, int n, int y, int w) {
         lv_obj_set_style_bg_opa(o, LV_OPA_TRANSP, 0); lv_obj_set_style_border_width(o, 0, 0); lv_obj_set_style_pad_all(o, 0, 0);
         no_click(o);
         r[i].row = o;
-        r[i].name = text(o, &hx_f16, C_TEXT, 0, 0, ""); lv_obj_set_width(r[i].name, w - 100); lv_label_set_long_mode(r[i].name, LV_LABEL_LONG_MODE_DOTS);
-        r[i].sub = text(o, &hx_mono12, C_MUTE, 0, 23, ""); lv_obj_set_width(r[i].sub, w - 4); lv_label_set_long_mode(r[i].sub, LV_LABEL_LONG_MODE_DOTS);
+        r[i].name = text(o, &hx_f16, C_TEXT, 0, 0, ""); one_line(r[i].name, w - 100);
+        r[i].sub = text(o, &hx_mono12, C_MUTE, 0, 23, ""); one_line(r[i].sub, w - 4);
         r[i].st = text(o, &hx_ox14, C_DIM, 0, 2, ""); lv_obj_align(r[i].st, LV_ALIGN_TOP_RIGHT, 0, 2);
         lv_obj_set_style_text_letter_space(r[i].st, 1, 0);
         lv_obj_add_flag(o, LV_OBJ_FLAG_HIDDEN);
@@ -483,7 +492,9 @@ static void refresh(lv_timer_t *) {
     // read the clock after the packet snapshot: every packet in it is then older than now_ms (a packet logged
     // between the two reads would otherwise get a negative age, shown as ~49 days)
     c.now_ms = esp_timer_get_time() / 1000;
-    if (!lv_obj_has_flag(s_toast, LV_OBJ_FLAG_HIDDEN) && c.now_ms > (uintptr_t)lv_obj_get_user_data(s_toast)) lv_obj_add_flag(s_toast, LV_OBJ_FLAG_HIDDEN);
+    // wrap-safe: the deadline is a 32-bit ms clock (a plain compare hid every toast at once after 49.7 days up)
+    if (!lv_obj_has_flag(s_toast, LV_OBJ_FLAG_HIDDEN) && (int32_t)((uint32_t)c.now_ms - (uint32_t)(uintptr_t)lv_obj_get_user_data(s_toast)) > 0)
+        lv_obj_add_flag(s_toast, LV_OBJ_FLAG_HIDDEN);
     c.second = c.now_ms - last_sec >= 1000; if (c.second) last_sec = c.now_ms;
     c.msgs_v = hx_msgs_version(); c.contacts_v = hx_contacts_version();
 
@@ -506,6 +517,9 @@ static void refresh(lv_timer_t *) {
 // ================= build =================
 void ui_start(void) {
     lvgl_port_lock(0);
+#if LV_USE_PERF_MONITOR
+    lv_sysmon_hide_performance(NULL);                  // LVGL 9.3 shows it as soon as the display exists; the Settings switch shows it
+#endif
     hx_theme_load();                                   // palette first: every widget reads it
     hx_fonts_init();                                   // before any label is created
     // ==== [C] LVGL widgets in the palette ====

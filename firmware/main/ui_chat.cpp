@@ -319,8 +319,8 @@ static void row(const char *icon, const char *name, const char *preview, int unr
     if (cur) { lv_obj_t *bar = box(b, 0, 9, 3, 40, C_ACC); lv_obj_set_style_border_width(bar, 0, 0); lv_obj_set_style_radius(bar, 0, 0); no_click(bar); }
     lv_obj_t *ic = box(b, 10, 13, 32, 32, C_BG); lv_obj_set_style_radius(ic, 4, 0); lv_obj_set_style_pad_all(ic, 0, 0); no_click(ic);
     lv_obj_t *il = text(ic, &hx_ox18, C_ACC, 0, 0, icon); lv_obj_center(il);
-    lv_obj_t *n = text(b, &hx_f16, C_TEXT, 52, 8, name); lv_obj_set_width(n, unread ? 120 : 160); lv_label_set_long_mode(n, LV_LABEL_LONG_MODE_DOTS);
-    lv_obj_t *p = text(b, &hx_mono12, C_MUTE, 52, 32, preview); lv_obj_set_width(p, unread ? 120 : 160); lv_label_set_long_mode(p, LV_LABEL_LONG_MODE_DOTS);
+    lv_obj_t *n = text(b, &hx_f16, C_TEXT, 52, 8, name); one_line(n, unread ? 136 : 170);
+    lv_obj_t *p = text(b, &hx_mono12, C_MUTE, 52, 32, preview); one_line(p, unread ? 136 : 170);   // up to the count bubble (x 198) or the row edge
     if (unread) {
         char u[12]; snprintf(u, sizeof u, "%d", unread > 99 ? 99 : unread);
         lv_obj_t *c = box(b, 0, 0, 26, 22, C_ACC); lv_obj_set_style_radius(c, 11, 0); lv_obj_set_style_border_width(c, 0, 0); lv_obj_set_style_pad_all(c, 0, 0);
@@ -330,7 +330,10 @@ static void row(const char *icon, const char *name, const char *preview, int unr
 }
 static void preview_of(char *o, size_t n, const hx_msg_t *m) {
     if (!m) { snprintf(o, n, "no messages yet"); return; }
-    snprintf(o, n, "%.20s: %s", m->outgoing ? "you" : (m->from[0] ? m->from : "?"), m->text);
+    // sender cut to 20 bytes on a whole letter (a cut mid UTF-8 sequence would draw a stray glyph)
+    const char *f = m->outgoing ? "you" : (m->from[0] ? m->from : "?");
+    size_t k = strnlen(f, 20); if (k == 20) while (k && ((unsigned char)f[k] & 0xC0) == 0x80) k--;
+    snprintf(o, n, "%.*s: %s", (int)k, f, m->text);
 }
 static void initial(char *o, const char *name) {              // first letter (whole UTF-8 sequence), upper-cased
     const unsigned char *s = (const unsigned char *)name;
@@ -406,7 +409,7 @@ static void counter_update(void) {
 static void input_cb(lv_event_t *) { counter_update(); }
 static void send_cb(lv_event_t *e) {
     const char *t = lv_textarea_get_text(c_input);
-    if (!t || !t[0]) return;
+    if (!t || !t[0]) { toast("Type a message first"); return; }
     hx_status_t st; hx_get_status(&st);
     if (!st.named) { toast("Name this node first (Settings)"); return; }
     s_name_len = strnlen(st.name, HX_NAME_MAX);
@@ -435,7 +438,7 @@ void build_chat(lv_obj_t *pg) {
     lv_obj_set_style_radius(right, 8, 0); lv_obj_set_style_pad_all(right, 14, 0);
     hx_hud_corners(right);
     c_head = text(right, &hx_ox24, C_TEXT, 0, 0, c_title);
-    lv_obj_set_width(c_head, IW - 300); lv_label_set_long_mode(c_head, LV_LABEL_LONG_MODE_DOTS);
+    one_line(c_head, IW - 300);
     c_stats = text(right, &hx_mono12, C_MUTE, 0, 10, "");
     lv_obj_align(c_stats, LV_ALIGN_TOP_RIGHT, 0, 10);
     lv_obj_t *sep = box(right, 0, 40, IW, 1, C_LINE); lv_obj_set_style_border_width(sep, 0, 0); lv_obj_set_style_radius(sep, 0, 0); no_click(sep);

@@ -105,28 +105,31 @@ static void build(void) {
 
     r_card = box(r_ov, 0, 0, 840, 520, C_CARD);
     lv_obj_center(r_card); lv_obj_set_style_radius(r_card, 10, 0); lv_obj_set_style_pad_all(r_card, 20, 0);
+    lv_obj_set_style_bg_opa(r_card, LV_OPA_COVER, 0);                // solid: the page behind must not show through
     lv_obj_set_style_border_color(r_card, C_ACC, 0); lv_obj_set_style_border_opa(r_card, LV_OPA_50, 0);
     hx_hud_corners(r_card);
     r_title = text(r_card, &hx_ox24, C_TEXT, 0, 0, "");
     r_sub = text(r_card, &hx_f14, C_DIM, 0, 34, "");
-    lv_obj_set_width(r_sub, 720); lv_label_set_long_mode(r_sub, LV_LABEL_LONG_MODE_DOTS);
+    one_line(r_sub, 720);
     lv_obj_t *x = button(r_card, 0, 0, 48, 48, LV_SYMBOL_CLOSE, close_cb, NULL, false);
     lv_obj_align(x, LV_ALIGN_TOP_RIGHT, 8, -8);
 
     // packet / message mode
     r_info = plain(r_card, 0, 60, 800, 420);
     static const char *cap[8] = {"TYPE", "ROUTE", "HOPS", "SIZE", "SIGNAL", "SNR", "AIRTIME", "TIME"};
+    // the middle column is wider: "-15.5 dB at the edge" is 20 mono characters (200 px)
+    static const int16_t CX[4] = {0, 190, 440, 630}, CW[4] = {186, 246, 186, 170};
     for (int i = 0; i < 8; i++) {
-        int cx = (i % 4) * 200, cy = 6 + (i / 4) * 62;
+        int cx = CX[i % 4], cy = 6 + (i / 4) * 62;
         lv_obj_t *cl = text(r_info, &hx_ox14, C_DIM, cx, cy, cap[i]);
         lv_obj_set_style_text_letter_space(cl, 2, 0);
         r_val[i] = text(r_info, &hx_mono16, C_TEXT, cx, cy + 22, "");
-        lv_obj_set_width(r_val[i], 196); lv_label_set_long_mode(r_val[i], LV_LABEL_LONG_MODE_DOTS);
+        one_line(r_val[i], CW[i % 4]);
     }
     r_ptitle = text(r_info, &hx_ox14, C_ACC, 0, 144, "PATH");
     lv_obj_set_style_text_letter_space(r_ptitle, 2, 0);
     r_pnote = text(r_info, &hx_f14, C_DIM, 110, 144, "");
-    lv_obj_set_width(r_pnote, 690); lv_label_set_long_mode(r_pnote, LV_LABEL_LONG_MODE_DOTS);
+    one_line(r_pnote, 690);
     r_chain = chain_box(r_info, 170);
     r_foot = text(r_info, &hx_f16, C_TEXT, 0, 296, "");
     lv_obj_set_width(r_foot, 560); lv_label_set_long_mode(r_foot, LV_LABEL_LONG_MODE_WRAP);
@@ -137,7 +140,7 @@ static void build(void) {
     t_note = text(r_tool, &hx_f16, C_TEXT, 0, 4, "");
     lv_obj_set_width(t_note, 800); lv_label_set_long_mode(t_note, LV_LABEL_LONG_MODE_WRAP);
     t_chain = chain_box(r_tool, 64);
-    t_list = plain(r_tool, 0, 56, 800, 290);
+    t_list = plain(r_tool, 0, 56, 800, 234);                         // 4 answer rows (54 + 6), then it scrolls; ends above t_foot
     lv_obj_add_flag(t_list, LV_OBJ_FLAG_SCROLLABLE); lv_obj_set_scroll_dir(t_list, LV_DIR_VER);
     lv_obj_set_flex_flow(t_list, LV_FLEX_FLOW_COLUMN); lv_obj_set_style_pad_row(t_list, 6, 0);
     t_foot = text(r_tool, &hx_f16, C_DIM, 0, 300, "");
@@ -158,7 +161,7 @@ static void chip(lv_obj_t *p, const char *code, const char *name, bool end, bool
     lv_obj_set_style_border_width(c, 1, 0); lv_obj_set_style_border_color(c, warn ? C_WARN : end ? C_ACC : C_LINE, 0);
     no_click(c);
     lv_obj_t *a = text(c, &hx_mono14, warn ? C_WARN : end ? C_TEXT : C_ACC, 0, 0, code);
-    lv_obj_set_width(a, 100); lv_label_set_long_mode(a, LV_LABEL_LONG_MODE_DOTS);
+    one_line(a, 100);
     lv_obj_t *b = text(c, &hx_f14, warn ? C_WARN : name[0] == '?' ? C_MUTE : C_TEXT, 0, 20, name);
     lv_obj_set_size(b, 100, 36); lv_label_set_long_mode(b, LV_LABEL_LONG_MODE_DOTS);
 }
@@ -397,7 +400,7 @@ static lv_obj_t *disc_row(const hx_disc_t *r, const hx_status_t *st, uint32_t no
     const hx_contact_t *c = NULL;
     for (int i = 0; i < s_oc_n; i++) if (!memcmp(s_oc[i].pub, r->pre, 6)) { c = &s_oc[i]; break; }
     lv_obj_t *n = text(o, &hx_f16, c ? C_TEXT : C_MUTE, 12, 28, c && c->name[0] ? c->name : "not in your contacts");
-    lv_obj_set_width(n, 300); lv_label_set_long_mode(n, LV_LABEL_LONG_MODE_DOTS);
+    one_line(n, 300);
     float th = r->their4 / 4.0f, us = r->our4 / 4.0f;
     const char *w1 = hx_snr_word(th, st->sf), *w2 = hx_snr_word(us, st->sf);
     snprintf(t, sizeof t, "hears you  %.1f dB %s", th, w1); text(o, &hx_mono12, snr_col(w1), 340, 8, t);
