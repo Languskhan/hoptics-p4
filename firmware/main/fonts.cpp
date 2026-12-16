@@ -10,6 +10,9 @@ extern const uint8_t emoji_start[] asm("_binary_emoji20_bin_start");
 extern const uint8_t emoji_end[] asm("_binary_emoji20_bin_end");
 
 lv_font_t hx_f14, hx_f16, hx_f18, hx_f20, hx_f24, hx_f36;
+LV_FONT_DECLARE(hx_ox_14) LV_FONT_DECLARE(hx_ox_18) LV_FONT_DECLARE(hx_ox_24) LV_FONT_DECLARE(hx_ox_32)
+LV_FONT_DECLARE(hx_mono_12) LV_FONT_DECLARE(hx_mono_14) LV_FONT_DECLARE(hx_mono_16)
+lv_font_t hx_ox14, hx_ox18, hx_ox24, hx_ox32, hx_mono12, hx_mono14, hx_mono16;
 static lv_font_t s_extra[6];
 static const uint8_t *s_cp;          // codepoints, u32 LE, sorted
 static uint32_t s_n;
@@ -54,4 +57,9 @@ extern "C" void hx_fonts_init(void) {
         s_extra[i] = *extra[i]; s_extra[i].fallback = em;
         *out[i] = *base[i]; out[i]->fallback = &s_extra[i];
     }
+    // HUD fonts fall back to the nearest Montserrat chain (which carries symbols, accents and emoji)
+    const lv_font_t *hb[7] = {&hx_ox_14, &hx_ox_18, &hx_ox_24, &hx_ox_32, &hx_mono_12, &hx_mono_14, &hx_mono_16};
+    lv_font_t *ho[7] = {&hx_ox14, &hx_ox18, &hx_ox24, &hx_ox32, &hx_mono12, &hx_mono14, &hx_mono16};
+    lv_font_t *fb[7] = {&hx_f14, &hx_f18, &hx_f24, &hx_f36, &hx_f14, &hx_f14, &hx_f16};
+    for (int i = 0; i < 7; i++) { *ho[i] = *hb[i]; ho[i]->fallback = fb[i]; }
 }
