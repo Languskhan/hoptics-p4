@@ -414,6 +414,13 @@ void advert_cb(lv_event_t *e) {
     hx_status_t st; hx_get_status(&st);
     if (!st.named) { toast("Name this node first (Settings)"); return; }
     bool flood = lv_event_get_user_data(e) != NULL;
+    static int64_t last_flood_ms;                      // the mesh task drops flood adverts < 30 s apart: say so here
+    int64_t now = esp_timer_get_time() / 1000;
+    if (flood && last_flood_ms && now - last_flood_ms < 31000) {
+        char m[64]; snprintf(m, sizeof m, "Advert already sent. Next one in %d s", (int)((31000 - (now - last_flood_ms) + 999) / 1000));
+        toast(m); return;
+    }
+    if (flood) last_flood_ms = now;
     hx_cmd_advert(flood);
     toast(flood ? "Advert sent across the mesh" : "Advert sent to nearby nodes (zero hop)");
 }
