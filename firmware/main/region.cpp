@@ -198,15 +198,10 @@ static void cycle(char *buf, bool fresh_source) {
 // esp_http_client + esp-tls + the mbedTLS handshake with the certificate-bundle check (TLS 1.2, HW MPI/ECDSA) need
 // about the 8 KB ESP-IDF's HTTPS examples give a whole task. 12 KB keeps ~2 KB spare; the low-water mark is logged.
 #define RG_STACK 12288
-static uint32_t backoff_s(uint32_t fails) { uint32_t s = 60u << (fails > 5 ? 5 : fails - 1); return s > RG_BG_S ? RG_BG_S : s; }
+
+static char *s_buf;                         // RG_MAX_BODY reply buffer (PSRAM), made before the task starts
 
 static void region_task(void *) {
-    char *buf = (char *)heap_caps_malloc(RG_MAX_BODY, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    if (!buf) {
-        ESP_LOGE(TAG, "no memory for the reply buffer");
-        LOCK(); s_st.state = RG_ST_ERROR; snprintf(s_st.err, sizeof s_st.err, "Not enough memory for the region feed"); UNLOCK();
-        vTaskDelete(NULL); return;
-    }
     int64_t last_try = 0, wifi_since = 0;                    // esp_timer us
     for (;;) {
         ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(1000));
@@ -216,18 +211,18 @@ static void region_task(void *) {
         bool vis = s_visible, manual = s_manual, fresh = s_cfg_new; uint32_t fails = s_st.fails;
         s_manual = false;
         if (!ns.connected) { s_st.state = RG_ST_NO_WIFI; s_st.next_s = 0; UNLOCK(); wifi_since = 0; continue; }
-        if (s_st.state == RG_ST_NO_WIFI) s_st.state = s_have ? RG_ST_OK : RG_ST_IDLE;
+        // Wi-Fi is back: a refresh that failed before stays an error (not "partly updated") until one works
+        if (s_st.state == RG_ST_NO_WIFI) s_st.state = fails ? RG_ST_ERROR : s_have ? RG_ST_OK : RG_ST_IDLE;
         UNLOCK();
         if (!wifi_since) wifi_since = now;
-        int64_t gap = (int64_t)(fails ? backoff_s(fails) : (vis ? RG_OPEN_S : RG_BG_S)) * 1000000;
-        int64_t due = last_try ? last_try + gap : wifi_since + (vis ? 0 : 20000000);   // first fetch 20 s after Wi-Fi is up
+        int64_t due = rg_due(last_try, wifi_since, fails, vis);
         if (!manual && !fresh && now < due) {
             LOCK(); s_st.next_s = (uint32_t)((due - now) / 1000000) + 1; UNLOCK();
             continue;
         }
         LOCK(); s_cfg_new = false; s_st.next_s = 0; UNLOCK();
         last_try = now;
-        cycle(buf, fresh);
+        cycle(s_buf, fresh);
         static UBaseType_t low = UINT32_MAX;
         UBaseType_t hw = uxTaskGetStackHighWaterMark(NULL);
         if (hw < low) { low = hw; ESP_LOGI(TAG, "stack low-water %u of %u bytes free", (unsigned)hw, (unsigned)RG_STACK); }
@@ -236,7 +231,9 @@ static void region_task(void *) {
 
 // ---- API ----
 extern "C" void region_start(void) {
-    if (s_task) return;
+    static bool started;                                    // once, even if a step below failed
+    if (started) return;
+    started = true;
     cJSON_Hooks hk = { js_malloc, js_free };
     cJSON_InitHooks(&hk);
     s_lock = xSemaphoreCreateMutex();
@@ -247,6 +244,14 @@ extern "C" void region_start(void) {
     s_work = (rg_snap_t *)heap_caps_calloc(1, sizeof(rg_snap_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (!s_lock || !s_pub || !s_work) { ESP_LOGE(TAG, "no memory"); return; }
     cfg_load();
+    // The reply buffer is made here, not in the task: a task that ended for lack of memory would leave s_task
+    // pointing at a deleted task, and region_refresh() / region_set_visible() would notify freed memory.
+    s_buf = (char *)heap_caps_malloc(RG_MAX_BODY, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!s_buf) {
+        ESP_LOGE(TAG, "no memory for the reply buffer");
+        LOCK(); s_st.state = RG_ST_ERROR; snprintf(s_st.err, sizeof s_st.err, "Not enough memory for the region feed"); UNLOCK();
+        return;
+    }
     if (xTaskCreatePinnedToCore(region_task, "region", RG_STACK, NULL, 2, &s_task, 0) != pdPASS) { s_task = NULL; ESP_LOGE(TAG, "task not started"); }
 }
 extern "C" void region_set_visible(bool on) {

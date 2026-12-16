@@ -9,8 +9,6 @@
 
 #define RG_DEFAULT_URL  "https://live.sacmesh.org"
 #define RG_DEFAULT_CODE "SMF"
-#define RG_OPEN_S       300      // refresh every 5 min while the Region page is open
-#define RG_BG_S         1800     // every 30 min otherwise
 #define RG_MANUAL_S     30       // at most one manual refresh per 30 s
 #define RG_MAX_BODY     (192 * 1024)
 

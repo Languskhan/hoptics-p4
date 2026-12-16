@@ -185,6 +185,28 @@ static inline uint8_t rg_role(const char *r) {
     return RG_ROLE_UNKNOWN;
 }
 
+// ---------------- refresh schedule ----------------
+#define RG_OPEN_S   300        // refresh every 5 min while the Region page is open
+#define RG_BG_S     1800       // every 30 min otherwise
+// Doubling back-off after failures in a row: 1, 2, 4 ... min, capped at RG_BG_S.
+static inline uint32_t rg_backoff_s(uint32_t fails) {
+    uint32_t s = fails ? 60u << (fails > 6 ? 5 : fails - 1) : 60u;
+    return s > RG_BG_S ? RG_BG_S : s;
+}
+// When the next automatic refresh is due (esp_timer us). last_try: start of the last refresh (0 = none yet);
+// wifi_since: when Wi-Fi last came up. The first fetch waits 20 s after Wi-Fi is up (none while the page is open).
+// A failure is often the Wi-Fi going down mid-fetch, so after a rejoin a failed feed retries 20 s later instead of
+// waiting out the back-off, but never sooner than a minute after the last try however often the Wi-Fi flaps.
+static inline int64_t rg_due(int64_t last_try, int64_t wifi_since, uint32_t fails, bool vis) {
+    if (!last_try) return wifi_since + (vis ? 0 : 20000000);
+    int64_t due = last_try + (int64_t)(fails ? rg_backoff_s(fails) : (vis ? RG_OPEN_S : RG_BG_S)) * 1000000;
+    if (fails && wifi_since > last_try) {
+        int64_t soon = wifi_since + 20000000 > last_try + 60000000 ? wifi_since + 20000000 : last_try + 60000000;
+        if (soon < due) due = soon;
+    }
+    return due;
+}
+
 // ---------------- settings validation ----------------
 // Base URL: https only, plain host name (letters, digits, '.', '-'), optional port, optional simple path; no
 // user info, query, fragment, '%' escapes or "..". Writes the normalised form (lower-case host, no trailing '/').
