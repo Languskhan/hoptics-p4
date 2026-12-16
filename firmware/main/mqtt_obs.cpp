@@ -56,7 +56,7 @@ static char s_pubhex[65], s_topic_pk[96], s_topic_st[96];
 // ---------------- settings ----------------
 static void load(void) {
     memset(&s_cfg, 0, sizeof s_cfg);
-    s_cfg.lm_on = true; strcpy(s_cfg.iata, "SMF"); s_cfg.c_auth = MQTT_AUTH_USERPASS;
+    s_cfg.lm_on = true; strlcpy(s_cfg.iata, "SMF", sizeof s_cfg.iata); s_cfg.c_auth = MQTT_AUTH_USERPASS;
     nvs_handle_t h;
     if (nvs_open("hxmqtt", NVS_READONLY, &h) != ESP_OK) return;
     uint8_t v;

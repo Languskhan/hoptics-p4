@@ -34,6 +34,7 @@ static int64_t s_retry_at;          // 0 = no retry pending
 static int64_t s_scan_until;        // a scan that hasn't reported by then is stopped (the UI would wait forever)
 static int s_backoff_s = 2;
 static volatile bool s_need_retry, s_got_ip;   // set by event handlers, handled on the net task
+static int64_t s_web_try;           // last dashboard start attempt
 
 static void set_note(const char *n) { xSemaphoreTake(s_lock, portMAX_DELAY); snprintf(s_st.note, sizeof s_st.note, "%s", n); xSemaphoreGive(s_lock); }
 static bool auth_ok(wifi_auth_mode_t a) {
@@ -62,6 +63,7 @@ static void save(void) {
 
 // ---- events (run on the default event loop task) ----
 static void on_event(void *, esp_event_base_t base, int32_t id, void *data) {
+    if (base == WIFI_EVENT && !s_st.chip_ok) { xSemaphoreTake(s_lock, portMAX_DELAY); s_st.chip_ok = true; xSemaphoreGive(s_lock); }
     if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
         const wifi_event_sta_disconnected_t *d = (const wifi_event_sta_disconnected_t *)data;
         uint8_t r = d ? d->reason : 0;
@@ -152,7 +154,7 @@ static void do_enable(bool on) {
         s_retry_at = 0;
         esp_wifi_disconnect(); esp_wifi_stop(); s_started = false;
         s_scan_until = 0; s_scan_done = false;                   // a scan in flight never reports once stopped
-        xSemaphoreTake(s_lock, portMAX_DELAY); s_st.connected = false; s_st.ip[0] = 0; s_st.note[0] = 0; s_st.scanning = false; s_ap_n = 0; xSemaphoreGive(s_lock);
+        xSemaphoreTake(s_lock, portMAX_DELAY); s_st.connected = false; s_st.chip_ok = false; s_st.ip[0] = 0; s_st.note[0] = 0; s_st.scanning = false; s_ap_n = 0; xSemaphoreGive(s_lock);
     }
 }
 static void collect_scan(void) {
@@ -227,7 +229,7 @@ static void net_task(void *) {
             if (s_st.enabled && s_started && s_st.have_creds) { s_retry_at = esp_timer_get_time() + (int64_t)s_backoff_s * 1000000; if (s_backoff_s < 60) s_backoff_s *= 2; }
         }
         if (s_got_ip) {
-            s_got_ip = false; s_backoff_s = 2; s_retry_at = 0; web_start();
+            s_got_ip = false; s_backoff_s = 2; s_retry_at = 0; web_start(); s_web_try = esp_timer_get_time();
             static bool sntp_on = false;                  // internet time (GPS also sets it); used for MQTT logins
             if (!sntp_on) {
                 esp_sntp_config_t sc = ESP_NETIF_SNTP_DEFAULT_CONFIG("pool.ntp.org");
@@ -236,6 +238,20 @@ static void net_task(void *) {
             }
         }
         if (s_retry_at && esp_timer_get_time() >= s_retry_at) { s_retry_at = 0; do_connect(); }
+        // Wi-Fi is on but the driver didn't start (the C6 didn't answer at boot): try again by itself, 15 s then
+        // longer waits up to 2 min, so a slow chip after a power cut doesn't leave the panel offline until someone taps.
+        static int64_t start_at; static int start_wait_s = 15;
+        if (s_started) { start_at = 0; start_wait_s = 15; }
+        else if (s_st.enabled) {
+            int64_t t = esp_timer_get_time();
+            if (!start_at) start_at = t + (int64_t)start_wait_s * 1000000;
+            else if (t >= start_at) {
+                start_at = 0; if (start_wait_s < 120) start_wait_s *= 2;
+                ESP_LOGW(TAG, "Wi-Fi driver not running, starting it again"); do_enable(true);
+            }
+        }
+        // Joined but the dashboard isn't up (its start failed, e.g. short of memory): retry every 30 s
+        if (s_st.connected && !web_running() && esp_timer_get_time() - s_web_try > 30000000) { s_web_try = esp_timer_get_time(); web_start(); }
         // ==== [C] signal strength for the status bar: one small RPC to the C6 every 10 s while connected ====
         static int64_t rssi_at;
         int64_t tnow = esp_timer_get_time();
