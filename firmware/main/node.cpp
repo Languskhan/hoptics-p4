@@ -145,7 +145,7 @@ private:
 static SemaphoreHandle_t s_lock;
 static hx_status_t s_st;
 EXT_RAM_BSS_ATTR static hx_msg_t s_msgs[HX_MSG_HIST]; static uint32_t s_msg_next_id = 1; static int s_msg_head = 0, s_msg_count = 0;
-static hx_pkt_t s_pkts[HX_PKT_HIST]; static int s_pkt_head = 0, s_pkt_count = 0;
+EXT_RAM_BSS_ATTR static hx_pkt_t s_pkts[HX_PKT_HIST]; static int s_pkt_head = 0, s_pkt_count = 0;   // [B] PSRAM: entries carry paths now
 static uint8_t s_watch[HX_WATCH_MAX][6]; static uint32_t s_watch_seen[HX_WATCH_MAX]; static int s_watch_n;   // under s_lock
 static uint32_t s_changes = 0;                        // bumped atomically, read by the UI
 static inline void bump(void) { __atomic_add_fetch(&s_changes, 1, __ATOMIC_RELAXED); }
@@ -215,6 +215,17 @@ static hx_msg_t *msg_push_locked(void) {
     if (s_msg_count < HX_MSG_HIST) s_msg_count++;
     return m;
 }
+// ==== [B] message lookup ====
+static uint32_t ms_now(void) { return (uint32_t)(esp_timer_get_time() / 1000); }
+static hx_msg_t *msg_find_locked(uint32_t id) {
+    for (int k = 0; id && k < s_msg_count; k++) {                   // newest first
+        hx_msg_t *m = &s_msgs[(s_msg_head - 1 - k + HX_MSG_HIST) % HX_MSG_HIST];
+        if (m->id == id) return m;
+        if (m->id < id) break;                                       // ids only grow
+    }
+    return NULL;
+}
+// ==== [/B] ====
 
 // ---------------- the mesh ----------------
 static void hx_mark_last_dm_failed(void);
@@ -355,8 +366,8 @@ public:
     }
 
     // ---- sending ----
-    void sendFloodScoped(const ContactInfo &, mesh::Packet *pkt, uint32_t delay_millis) override { sendFlood(pkt, delay_millis, HX_PATH_HASH); }
-    void sendFloodScoped(const mesh::GroupChannel &, mesh::Packet *pkt, uint32_t delay_millis) override { sendFlood(pkt, delay_millis, HX_PATH_HASH); }
+    void sendFloodScoped(const ContactInfo &, mesh::Packet *pkt, uint32_t delay_millis) override { capture(pkt); sendFlood(pkt, delay_millis, HX_PATH_HASH); }
+    void sendFloodScoped(const mesh::GroupChannel &, mesh::Packet *pkt, uint32_t delay_millis) override { capture(pkt); sendFlood(pkt, delay_millis, HX_PATH_HASH); }
 
     void advert(bool flood, bool have_pos, double lat, double lon) {
         if (!node_name[0]) return;                          // never advertise before the owner names the node
@@ -378,7 +389,7 @@ protected:
     }
     bool allowPacketForward(const mesh::Packet *) override { return false; }   // Console is a companion, not a repeater
 
-    void logRx(mesh::Packet *pkt, int len, float score) override { logPkt(pkt, len, false); }
+    void logRx(mesh::Packet *pkt, int len, float score) override { logPkt(pkt, len, false); noteRx(pkt); heardCheck(pkt); }
     void logTx(mesh::Packet *pkt, int len) override { logPkt(pkt, len, true); }
 
     void onDiscoveredContact(ContactInfo &, bool is_new, uint8_t, const uint8_t *) override { contacts_dirty = true; bump_contacts(); }
@@ -403,6 +414,7 @@ protected:
         hx_msg_t *m = msg_push_locked();
         m->kind = HX_MSG_CHAN; m->chan = (int8_t)idx; m->t = getRTCClock()->getCurrentTime();
         m->hops = pkt->isRouteFlood() ? pkt->getPathHashCount() : 0; m->snr = pkt->getSNR();
+        fillRx(m->pk, pkt);                                                       // [B]
         // channel text is "sender: message"
         const char *sep = strstr(text, ": ");
         if (sep && sep - text < HX_NAME_MAX) {
@@ -441,6 +453,7 @@ private:
         hx_msg_t *m = msg_push_locked();
         m->kind = HX_MSG_DM; memcpy(m->peer, from.id.pub_key, 6); m->t = getRTCClock()->getCurrentTime();
         m->hops = pkt->isRouteFlood() ? pkt->getPathHashCount() : 0; m->snr = pkt->getSNR();
+        fillRx(m->pk, pkt);                                                       // [B]
         clean_text(m->from, sizeof m->from, from.name); clean_text(m->text, sizeof m->text, text);
         bump_msgs();
         xSemaphoreGive(s_lock);
@@ -455,6 +468,7 @@ private:
             const uint8_t *last = pkt->path + (p.hops - 1) * p.hash_size;
             for (int k = 0; k < p.hash_size; k++) snprintf(p.via + 2 * k, 3, "%02X", last[k]);
         }
+        pathCopy(p, pkt);                                                         // [B]
         if (mqtt_obs_wanted()) {                  // observer upload copy (static: only the mesh task runs this)
             static mqtt_pkt_t m;
             int n = pkt->writeTo(m.raw);
@@ -483,17 +497,104 @@ private:
     }
 
 public:
-    int sendDm(const uint8_t pub6[6], const char *text, uint32_t &ack) {
+    int sendDm(const uint8_t pub6[6], const char *text, uint32_t &ack, uint8_t attempt = 0) {
         ContactInfo *c = lookupContactByPubKey(pub6, 6);
         if (!c) return MSG_SEND_FAILED;
         uint32_t est;
-        return sendMessage(*c, getRTCClock()->getCurrentTime(), 0, text, ack, est);
+        return sendMessage(*c, getRTCClock()->getCurrentTime(), attempt > 3 ? 3 : attempt, text, ack, est);
     }
     bool sendChan(int idx, const char *text) {
         ChannelDetails d;
         if (!getChannel(idx, d) || !d.name[0] || !node_name[0]) return false;
         return sendGroupMessage(getRTCClock()->getCurrentTime(), d.channel, node_name, text, (int)strlen(text));
     }
+
+    // ==== [B] reach, heard-by, resend (mesh task only) ====
+    // Path bytes come from the air: MeshCore's parser already rejects path_len*hash_size > MAX_PATH_SIZE, and we
+    // check again here before copying whole hashes into the fixed 24-byte buffer.
+    static void pathCopy(hx_pkt_t &p, const mesh::Packet *pkt) {
+        p.path_len = 0;
+        if (pkt->getPayloadType() == PAYLOAD_TYPE_TRACE) return;          // TRACE paths carry SNRs, not hashes
+        int hs = pkt->getPathHashSize(), n = pkt->getPathHashCount() * hs;
+        if (hs < 1 || hs > 3 || n <= 0 || n > MAX_PATH_SIZE) return;
+        if (n > (int)sizeof p.path) n = (int)sizeof p.path / hs * hs;      // whole hashes only
+        memcpy(p.path, pkt->path, n); p.path_len = (uint8_t)n;
+    }
+    // RSSI of each received packet, keyed by the Packet object: a flood packet can wait in MeshCore's delay
+    // queue, so by the time it is decoded the radio's "last RSSI" may belong to a later packet. The pool has 32
+    // packets, so the newest note for a pointer is the one for this packet.
+    struct RxNote { const mesh::Packet *pkt; float rssi; uint32_t t_ms; };
+    RxNote rx_note[32] = {}; uint8_t rx_note_head = 0;
+    void noteRx(const mesh::Packet *pkt) {
+        rx_note[rx_note_head] = { pkt, _radio->getLastRSSI(), ms_now() };
+        rx_note_head = (uint8_t)((rx_note_head + 1) % 32);
+    }
+    void fillRx(hx_pkt_t &p, const mesh::Packet *pkt) {
+        memset(&p, 0, sizeof p);
+        p.t_ms = ms_now(); p.len = (uint16_t)pkt->getRawLength(); p.route = pkt->getRouteType(); p.ptype = pkt->getPayloadType();
+        p.hash_size = pkt->getPathHashSize(); p.hops = pkt->getPathHashCount(); p.snr = pkt->getSNR(); p.rssi = NAN;
+        for (int k = 1; k <= 32; k++) {
+            const RxNote &n = rx_note[(rx_note_head + 32 - k) % 32];
+            if (n.pkt == pkt) { p.rssi = n.rssi; p.t_ms = n.t_ms; break; }
+        }
+        if (p.hops > 0 && p.hash_size >= 1 && p.hash_size <= 3 && (int)p.hops * p.hash_size <= MAX_PATH_SIZE) {
+            const uint8_t *last = pkt->path + (p.hops - 1) * p.hash_size;
+            for (int k = 0; k < p.hash_size; k++) snprintf(p.via + 2 * k, 3, "%02X", last[k]);
+        }
+        pathCopy(p, pkt);
+    }
+    // Heard-by: when we flood a message, remember its packet hash for 30 s and count the repeats we hear.
+    // Repeats are dropped by MeshCore's seen table, but logRx sees every parsed packet before that check.
+    struct Track { uint32_t id, t_ms; uint8_t hash[8]; uint8_t heard, n_by; uint8_t by[HX_HEARD_TRACK][2]; };
+    Track trk[HX_HEARD_TRACK] = {};
+    bool cap_on = false, cap_got = false; uint8_t cap_hash[8] = {}; uint16_t cap_len = 0;
+    void capture(mesh::Packet *pkt) {                                   // only while we send one of our messages
+        if (!cap_on || !pkt) return;
+        uint8_t h[MAX_HASH_SIZE]; pkt->calculatePacketHash(h); memcpy(cap_hash, h, sizeof cap_hash);
+        cap_len = (uint16_t)(2 + pkt->payload_len);                     // header + path_len byte, no path yet
+        cap_got = true;
+    }
+    void track(uint32_t id, const uint8_t hash[8]) {
+        int k = -1;
+        for (int i = 0; i < HX_HEARD_TRACK && k < 0; i++) if (!trk[i].id) k = i;                 // a free slot
+        if (k < 0) { k = 0; for (int i = 1; i < HX_HEARD_TRACK; i++) if (trk[i].t_ms < trk[k].t_ms) k = i; }   // else the oldest
+        memset(&trk[k], 0, sizeof trk[k]); trk[k].id = id; trk[k].t_ms = ms_now(); memcpy(trk[k].hash, hash, 8);
+    }
+    void heardCheck(const mesh::Packet *pkt) {
+        uint8_t t = pkt->getPayloadType();
+        if (!pkt->isRouteFlood() || (t != PAYLOAD_TYPE_GRP_TXT && t != PAYLOAD_TYPE_TXT_MSG)) return;
+        uint32_t now = ms_now(); bool any = false;
+        for (int k = 0; k < HX_HEARD_TRACK; k++) if (trk[k].id && now - trk[k].t_ms < HX_HEARD_WINDOW_MS) any = true;
+        if (!any) return;                                                // nothing to match: skip the hash
+        uint8_t h[MAX_HASH_SIZE]; pkt->calculatePacketHash(h);
+        for (int k = 0; k < HX_HEARD_TRACK; k++) {
+            Track &r = trk[k];
+            if (!r.id || now - r.t_ms >= HX_HEARD_WINDOW_MS || memcmp(r.hash, h, 8)) continue;
+            int hs = pkt->getPathHashSize(), hops = pkt->getPathHashCount();
+            if (hops < 1 || hs < 1 || hs > 3 || hops * hs > MAX_PATH_SIZE) return;    // not a relay
+            if (r.heard < 255) r.heard++;
+            if (hs >= 2) {
+                const uint8_t *last = pkt->path + (hops - 1) * hs;           // the repeater we just heard
+                bool known = false;
+                for (int i = 0; i < r.n_by; i++) if (!memcmp(r.by[i], last, 2)) known = true;
+                if (!known && r.n_by < HX_HEARD_TRACK) { memcpy(r.by[r.n_by], last, 2); r.n_by++; }
+            }
+            xSemaphoreTake(s_lock, portMAX_DELAY);
+            hx_msg_t *m = msg_find_locked(r.id);
+            if (m) {
+                m->heard = r.heard; m->heard_n = r.n_by;
+                memcpy(m->heard_by, r.by, sizeof m->heard_by);            // by[] holds 8 >= 4 entries
+                bump_msgs();
+            }
+            xSemaphoreGive(s_lock);
+            return;
+        }
+    }
+    void resetPath(const uint8_t pub6[6]) {
+        ContactInfo *c = lookupContactByPubKey(pub6, 6);
+        if (c && c->out_path_len != OUT_PATH_UNKNOWN) { resetPathTo(*c); contacts_dirty = true; bump_contacts(); }
+    }
+    // ==== [/B] ====
 };
 
 // ---------------- objects ----------------
@@ -588,38 +689,79 @@ static void set_time_any(uint32_t t) {
 extern "C" void hx_node_pubkey(uint8_t out[32]) { if (s_mesh) memcpy(out, s_mesh->self_id.pub_key, 32); else memset(out, 0, 32); }
 extern "C" void hx_node_sign(const uint8_t *msg, int len, uint8_t sig[64]) { s_mesh->self_id.sign(sig, msg, len); }
 
+// ==== [B] sending our messages (mesh task) ====
+#define C_RESEND 0x40                 // payload: msg id in text[0..3], reset-path flag in 'flag'
+extern "C" void hx_cmd_resend(uint32_t id, bool reset_path) { cmd_t c = {}; c.op = C_RESEND; c.flag = reset_path; memcpy(c.text, &id, 4); post(c); }
+static void our_pk(hx_msg_t *m, uint8_t route, uint8_t ptype) {
+    m->pk.tx = true; m->pk.t_ms = ms_now(); m->pk.route = route; m->pk.ptype = ptype;
+    m->pk.hash_size = HX_PATH_HASH; m->pk.rssi = NAN; m->pk.snr = NAN;
+}
+static uint32_t send_chan_msg(int chan, const char *text, uint8_t tries, uint32_t resend_ms) {
+    s_mesh->cap_on = true; s_mesh->cap_got = false;
+    bool ok = s_mesh->sendChan(chan, text);
+    s_mesh->cap_on = false;
+    bool got = ok && s_mesh->cap_got;
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    hx_msg_t *m = msg_push_locked();
+    m->kind = HX_MSG_CHAN; m->chan = (int8_t)chan; m->outgoing = true; m->t = s_rtc.getCurrentTime();
+    m->state = ok ? HX_ST_SENT : HX_ST_FAILED;
+    memcpy(m->from, s_mesh->node_name, HX_NAME_MAX); snprintf(m->text, sizeof m->text, "%s", text);
+    m->tries = tries; m->resend_ms = resend_ms;
+    our_pk(m, ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_GRP_TXT); if (got) m->pk.len = s_mesh->cap_len;
+    uint32_t id = m->id;
+    bump_msgs();
+    xSemaphoreGive(s_lock);
+    if (got) s_mesh->track(id, s_mesh->cap_hash);
+    return id;
+}
+static uint32_t send_dm_msg(const uint8_t pub[6], const char *text, uint8_t tries, uint32_t resend_ms) {
+    uint32_t ack = 0;
+    s_mesh->cap_on = true; s_mesh->cap_got = false;
+    int r = s_mesh->sendDm(pub, text, ack, tries);                      // attempt number = resend count (max 3)
+    s_mesh->cap_on = false;
+    bool got = r == MSG_SEND_SENT_FLOOD && s_mesh->cap_got;
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    hx_msg_t *m = msg_push_locked();
+    m->kind = HX_MSG_DM; memcpy(m->peer, pub, 6); m->outgoing = true; m->t = s_rtc.getCurrentTime(); m->ack = ack;
+    m->state = r == MSG_SEND_FAILED ? HX_ST_FAILED : HX_ST_SENT;
+    memcpy(m->from, s_mesh->node_name, HX_NAME_MAX); snprintf(m->text, sizeof m->text, "%s", text);
+    m->tries = tries; m->resend_ms = resend_ms;
+    our_pk(m, r == MSG_SEND_SENT_DIRECT ? ROUTE_TYPE_DIRECT : ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_TXT_MSG); if (got) m->pk.len = s_mesh->cap_len;
+    uint32_t id = m->id;
+    bump_msgs();
+    xSemaphoreGive(s_lock);
+    if (got) s_mesh->track(id, s_mesh->cap_hash);
+    return id;
+}
+// User-initiated resend. Checked here, on the mesh task, whatever the UI did: own message, not resent in the
+// last 10 s, a DM not still waiting for its ACK. Sends once; never loops.
+static void do_resend(uint32_t id, bool reset_path) {
+    hx_msg_t o = {}; bool ok = false; uint32_t now = ms_now(); if (!now) now = 1;
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    hx_msg_t *m = msg_find_locked(id);
+    if (m && m->outgoing && m->text[0] && !(m->resend_ms && now - m->resend_ms < HX_RESEND_GAP_MS) &&
+        !(m->kind == HX_MSG_DM && m->state == HX_ST_SENT)) { m->resend_ms = now; o = *m; ok = true; }
+    xSemaphoreGive(s_lock);
+    if (!ok) return;
+    uint8_t tries = o.tries < 250 ? o.tries + 1 : 250;
+    if (o.kind == HX_MSG_CHAN) send_chan_msg(o.chan, o.text, tries, now);
+    else { if (reset_path) s_mesh->resetPath(o.peer); send_dm_msg(o.peer, o.text, tries, now); }
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    if ((m = msg_find_locked(id)) != NULL) { m->resent = true; bump_msgs(); }
+    xSemaphoreGive(s_lock);
+}
+// ==== [/B] ====
+
 static void handle(const cmd_t &c) {
     char text[HX_TEXT_MAX]; memcpy(text, c.text, sizeof text); text[sizeof text - 1] = 0;
+    if (c.op == C_RESEND) { uint32_t id; memcpy(&id, c.text, 4); do_resend(id, c.flag); return; }   // [B]
     switch (c.op) {
     case C_ADVERT: s_mesh->advert(c.flag, s_have_pos, s_lat, s_lon); break;
     case C_NAME: s_mesh->setName(text); break;
     case C_TAG: s_mesh->addHashtag(text); if (s_mesh->channels_dirty) s_mesh->saveChannels(); break;
     case C_SAVE: if (s_mesh->contacts_dirty) s_mesh->saveContacts(); if (s_mesh->channels_dirty) s_mesh->saveChannels(); break;
-    case C_CHAN: {
-        if (!text[0]) break;
-        bool ok = s_mesh->sendChan(c.chan, text);
-        xSemaphoreTake(s_lock, portMAX_DELAY);
-        hx_msg_t *m = msg_push_locked();
-        m->kind = HX_MSG_CHAN; m->chan = c.chan; m->outgoing = true; m->t = s_rtc.getCurrentTime();
-        m->state = ok ? HX_ST_SENT : HX_ST_FAILED;
-        memcpy(m->from, s_mesh->node_name, HX_NAME_MAX); memcpy(m->text, text, sizeof m->text);
-        bump_msgs();
-        xSemaphoreGive(s_lock);
-        break;
-    }
-    case C_DM: {
-        if (!text[0]) break;
-        uint32_t ack = 0;
-        int r = s_mesh->sendDm(c.pub, text, ack);
-        xSemaphoreTake(s_lock, portMAX_DELAY);
-        hx_msg_t *m = msg_push_locked();
-        m->kind = HX_MSG_DM; memcpy(m->peer, c.pub, 6); m->outgoing = true; m->t = s_rtc.getCurrentTime(); m->ack = ack;
-        m->state = r == MSG_SEND_FAILED ? HX_ST_FAILED : HX_ST_SENT;
-        memcpy(m->from, s_mesh->node_name, HX_NAME_MAX); memcpy(m->text, text, sizeof m->text);
-        bump_msgs();
-        xSemaphoreGive(s_lock);
-        break;
-    }
+    case C_CHAN: if (text[0]) send_chan_msg(c.chan, text, 0, 0); break;     // [B] (also tracks heard-by)
+    case C_DM: if (text[0]) send_dm_msg(c.pub, text, 0, 0); break;
     }
 }
 

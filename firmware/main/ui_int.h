@@ -130,3 +130,9 @@ void build_alerts(lv_obj_t *pg);   void alerts_tick(const ui_ctx_t *c);         
 void build_settings(lv_obj_t *pg); void settings_tick(const ui_ctx_t *c);                           // ui_settings.cpp
 void build_overlays(lv_obj_t *scr);                                                                 // ui_settings.cpp: Wi-Fi picker, OTA prompt, setup
 void ui_open_dm(const uint8_t pub6[6], const char *name);                                          // ui_chat.cpp (also in ui.h)
+// ==== [B] packet reach view (ui_reach.cpp) ====
+void ui_reach_open_pkt(const hx_pkt_t *p);     // full-screen packet details: route, signal, airtime, path chain
+void ui_reach_open_msg(const hx_msg_t *m);     // same for a chat message (adds sender / heard-by)
+// Name of the one contact whose public key starts with these hash bytes; NULL if none or more than one match.
+const char *reach_hash_name(const uint8_t *h, int hs);
+// ==== [/B] ====
