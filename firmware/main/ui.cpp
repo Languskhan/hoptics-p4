@@ -92,7 +92,9 @@ static void confirm_no(lv_event_t *e) {
     lv_obj_t *mb = (lv_obj_t *)lv_obj_get_user_data((lv_obj_t *)lv_event_get_target(e));
     if (mb) lv_msgbox_close(mb);
 }
-void confirm(const char *title, const char *msg, const char *yes, confirm_fn fn) {
+// danger: the action deletes or stops something (Forget, Stop): the action button and the frame in the bad colour
+static void confirm_ex(const char *title, const char *msg, const char *yes, confirm_fn fn, bool danger) {
+    lv_color_t ac = danger ? C_BAD : C_ACC;
     lv_obj_t *mb = lv_msgbox_create(NULL);                         // NULL parent = modal on top of everything
     lv_msgbox_add_title(mb, title);
     lv_msgbox_add_text(mb, msg);
@@ -116,15 +118,18 @@ void confirm(const char *title, const char *msg, const char *yes, confirm_fn fn)
     for (int i = 0; i < 2; i++) {
         lv_obj_set_style_radius(bs[i], 6, 0); lv_obj_set_style_shadow_width(bs[i], 0, 0); lv_obj_set_style_text_font(bs[i], &hx_f18, 0);
         lv_obj_set_style_min_width(bs[i], 130, 0); lv_obj_set_style_bg_opa(bs[i], LV_OPA_COVER, 0);
-        lv_obj_set_style_bg_color(bs[i], i ? C_ACC : C_BG, 0); lv_obj_set_style_text_color(bs[i], i ? C_ON_ACC : C_TEXT, 0);
+        lv_obj_set_style_bg_color(bs[i], i ? ac : C_BG, 0); lv_obj_set_style_text_color(bs[i], i ? C_ON_ACC : C_TEXT, 0);
         lv_obj_set_style_border_width(bs[i], i ? 0 : 1, 0); lv_obj_set_style_border_color(bs[i], C_LINE, 0);
-        lv_obj_set_style_bg_color(bs[i], i ? lv_color_mix(C_ACC, C_BG, 170) : lv_color_mix(C_ACC, C_BG, 60), LV_STATE_PRESSED);
+        lv_obj_set_style_bg_color(bs[i], i ? lv_color_mix(ac, C_BG, 170) : lv_color_mix(C_ACC, C_BG, 60), LV_STATE_PRESSED);
     }
+    if (danger) lv_obj_set_style_border_color(mb, C_BAD, 0);
     hx_hud_corners(mb);
     lv_obj_add_event_cb(b1, confirm_no, LV_EVENT_CLICKED, NULL);
     lv_obj_add_event_cb(b2, confirm_yes, LV_EVENT_CLICKED, (void *)fn);
     lv_obj_set_width(mb, 460); lv_obj_center(mb);
 }
+void confirm(const char *title, const char *msg, const char *yes, confirm_fn fn) { confirm_ex(title, msg, yes, fn, false); }
+void confirm_danger(const char *title, const char *msg, const char *yes, confirm_fn fn) { confirm_ex(title, msg, yes, fn, true); }
 void ago(char *out, size_t n, uint32_t now, uint32_t t) {
     if (!t || t > now + 300) { snprintf(out, n, "-"); return; }
     uint32_t d = t > now ? 0 : now - t;                    // a clock slightly ahead of ours: "0s", not a wrapped age

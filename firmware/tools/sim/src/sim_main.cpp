@@ -194,6 +194,13 @@ static bool run_line(char *line, int ln) {
     } else if (!strcmp(cmd, "nearby")) { ui_discover_open(); run_ms(400);
     } else if (!strcmp(cmd, "confirm")) {
         confirm("Restart now?", "The console restarts to apply the new theme. Messages and contacts are kept.", "Restart", sim_confirm_yes); run_ms(400);
+    } else if (!strcmp(cmd, "type")) {                                // text into the field the keyboard is typing in
+        lv_obj_t *ta = s_kb ? lv_keyboard_get_textarea(s_kb) : NULL;
+        if (!ta) { printf("ERROR line %d: no text field is open (tap one first)\n", ln); return false; }
+        std::string tx(rest); while (!tx.empty() && (tx.back() == '\n' || tx.back() == '\r')) tx.pop_back();
+        lv_textarea_set_text(ta, tx.c_str()); run_ms(100);
+    } else if (!strcmp(cmd, "dconfirm")) {
+        confirm_danger("Forget password?", "The saved password for this repeater is removed from this console.", "Forget", sim_confirm_yes); run_ms(400);
     } else if (!strcmp(cmd, "close")) { close_popups();
     } else if (!strcmp(cmd, "msg") && sscanf(rest, "%255s %255s", a1, a2) == 2) {
         const char *t = strstr(rest, a2) + strlen(a2); t += strspn(t, " \t");

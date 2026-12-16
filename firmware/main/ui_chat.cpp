@@ -11,7 +11,7 @@ static void chat_open_chan(int idx);
 static void mark_conv_read(void);
 static void counter_update(void);
 static int c_chan = 0; static uint8_t c_peer[6]; static char c_title[48] = "Public";
-static lv_obj_t *c_list, *c_view, *c_input, *c_head, *c_stats, *c_count;
+static lv_obj_t *c_list, *c_view, *c_input, *c_head, *c_stats, *c_count, *c_send;
 static size_t s_name_len;                     // our node name length (channel posts carry "Name: ")
 static bool s_pressing; static uint32_t s_press_ms;   // a finger is on a bubble: don't rebuild under it
 
@@ -60,6 +60,17 @@ static void contact_for(const uint8_t pub6[6], const hx_contact_t **out) {
 static lv_obj_t *mn_ov, *mn_card, *mn_resend, *mn_info;
 static uint32_t s_menu_id, s_pending_id;
 static void menu_hide(void) { if (mn_ov) lv_obj_add_flag(mn_ov, LV_OBJ_FLAG_HIDDEN); }
+// The mesh task allows chat sends 1 s apart and 10 a minute (it refuses the rest). Ask it first and say so here,
+// so a send over the limit is never posted at all.
+static bool chat_slow(void) {
+    uint32_t w = hx_chat_wait_ms();
+    if (!w) return false;
+    char m[48]; snprintf(m, sizeof m, "Slow down: %lu s", (unsigned long)((w + 999) / 1000));
+    toast(m); return true;
+}
+// An outgoing message that never went on the air: refused by the send limit (no packet record), or the radio
+// refused it. Nobody saw it, so sending it again needs no warning about duplicates.
+static bool never_sent(const hx_msg_t *m) { return m->outgoing && m->state == HX_ST_FAILED && (!m->pk.tx || m->kind == HX_MSG_CHAN); }
 static bool resend_ok(const hx_msg_t *m) {                 // UI side of the rate limit (the mesh task checks again)
     uint32_t now = (uint32_t)(esp_timer_get_time() / 1000);
     if (m->resend_ms && now - m->resend_ms < HX_RESEND_GAP_MS) { toast("Just sent. Wait a few seconds before sending it again."); return false; }
@@ -68,17 +79,17 @@ static bool resend_ok(const hx_msg_t *m) {                 // UI side of the rat
 }
 static void chan_resend_yes(void) {
     const hx_msg_t *m = msg_by_id(s_pending_id);
-    if (m && resend_ok(m)) { hx_cmd_resend(m->id, false); toast("Posted again"); }
+    if (m && resend_ok(m) && !chat_slow()) { hx_cmd_resend(m->id, false); toast("Posted again"); }
 }
 static void do_resend_ui(const hx_msg_t *m, bool reset) {
-    if (!m || !m->outgoing || !resend_ok(m)) return;
-    if (m->kind == HX_MSG_CHAN) {
+    if (!m || !m->outgoing || !resend_ok(m) || chat_slow()) return;
+    if (m->kind == HX_MSG_CHAN && !never_sent(m)) {
         s_pending_id = m->id;
         confirm("Post again?", "Everyone in this channel will see the message twice.", "Post again", chan_resend_yes);
         return;
     }
     hx_cmd_resend(m->id, reset);
-    toast(reset ? "Finding a new route and sending again" : "Sending again");
+    toast(reset ? "Finding a new route and sending again" : m->kind == HX_MSG_CHAN ? "Posting it now" : "Sending again");
 }
 static void menu_cb(lv_event_t *e) {
     int act = (int)(intptr_t)lv_event_get_user_data(e);
@@ -170,6 +181,7 @@ static void bubble(const hx_msg_t *m, const hx_status_t *st, uint32_t now_ms) {
     if (m->outgoing) lv_obj_set_flex_align(b, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_END);
     lv_obj_remove_flag(b, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_add_event_cb(b, bubble_cb, LV_EVENT_ALL, (void *)(uintptr_t)m->id);
+    lv_obj_set_style_border_color(b, C_ACC, LV_STATE_PRESSED); lv_obj_set_style_border_opa(b, LV_OPA_COVER, LV_STATE_PRESSED);   // held: menu coming
 
     if (!m->outgoing) {
         lv_obj_t *nr = meta_row(b);
@@ -197,7 +209,7 @@ static void bubble(const hx_msg_t *m, const hx_status_t *st, uint32_t now_ms) {
     if (when[0]) mono(r, C_MUTE, when);
     if (m->resent) mono(r, C_MUTE, "resent");
     else if (m->state == HX_ST_ACKED) mono(r, C_GOOD, LV_SYMBOL_OK " delivered");
-    else if (m->state == HX_ST_FAILED) mono(r, C_BAD, m->kind == HX_MSG_DM ? "not confirmed" : "not sent");
+    else if (m->state == HX_ST_FAILED) mono(r, C_BAD, !m->pk.tx ? "not sent: too fast" : m->kind == HX_MSG_DM ? "not confirmed" : "not sent");
     else mono(r, C_DIM, m->kind == HX_MSG_DM ? "sent, waiting" : "sent");
     if (m->heard) {                                             // repeaters we heard passing it on
         int o = snprintf(t, sizeof t, LV_SYMBOL_OK " heard by %u", m->heard_n ? m->heard_n : 1);
@@ -212,12 +224,12 @@ static void bubble(const hx_msg_t *m, const hx_status_t *st, uint32_t now_ms) {
         if (nb && o > 0 && o < (int)sizeof t) snprintf(t + o, sizeof t - o, "%s)", m->heard_n > nb ? ", \xE2\x80\xA6" : "");
         mono(nb ? meta_row(b) : r, C_GOOD, t);                  // with names it's up to ~380 px: own line, or the bubble clips it
     }
-    if (m->kind == HX_MSG_DM && m->state == HX_ST_FAILED && !m->resent) {   // offer to send it again
+    if (m->state == HX_ST_FAILED && !m->resent) {                // offer to send it again (DM not confirmed, or never sent)
         lv_obj_t *br = meta_row(b);
         lv_obj_t *rb = button(br, 0, 0, 120, 44, LV_SYMBOL_REFRESH " Resend", resend_btn_cb, (void *)(uintptr_t)((uintptr_t)m->id << 1), true);
         lv_obj_set_style_text_font(lv_obj_get_child(rb, 0), &hx_f16, 0);
-        const hx_contact_t *c; contact_for(m->peer, &c);
-        if (m->tries >= 1 && c && c->path_len != 0xFF) {        // failed again on the stored route: offer a fresh one
+        const hx_contact_t *c = NULL; if (m->kind == HX_MSG_DM) contact_for(m->peer, &c);
+        if (m->kind == HX_MSG_DM && m->pk.tx && m->tries >= 1 && c && c->path_len != 0xFF) {   // failed again on the stored route: offer a fresh one
             lv_obj_t *nb2 = button(br, 0, 0, 210, 44, "New route + resend", resend_btn_cb, (void *)(uintptr_t)(((uintptr_t)m->id << 1) | 1), false);
             lv_obj_set_style_text_font(lv_obj_get_child(nb2, 0), &hx_f16, 0);
         }
@@ -422,6 +434,7 @@ static void send_cb(lv_event_t *e) {
         char m[72]; snprintf(m, sizeof m, "Too long for one mesh message (%u of %u; emoji count as 4)", (unsigned)len, (unsigned)lim);
         toast(m); return;
     }
+    if (chat_slow()) return;                                          // the text stays in the box for later
     // a double tap (or SEND plus the keyboard's Enter) must not post twice: one send per 1.5 s from this screen
     static uint32_t last_ms; uint32_t now = (uint32_t)(esp_timer_get_time() / 1000);
     if (last_ms && now - last_ms < 1500) { toast("Sent a moment ago. Wait a second before the next one."); return; }
@@ -464,9 +477,8 @@ void build_chat(lv_obj_t *pg) {
     c_count = text(right, &hx_mono12, C_MUTE, 0, 0, "0 / 0");
     lv_obj_align(c_count, LV_ALIGN_TOP_LEFT, IW - 152 - 88, IY + 20);
     no_click(c_count);
-    lv_obj_t *sb = button(right, IW - 140, IY, 140, 56, "SEND " LV_SYMBOL_RIGHT, send_cb, NULL, true);
-    lv_obj_set_style_text_font(lv_obj_get_child(sb, 0), &hx_ox18, 0);
-    lv_obj_set_style_text_color(lv_obj_get_child(sb, 0), C_ON_ACC, 0);
+    c_send = button(right, IW - 140, IY, 140, 56, "SEND " LV_SYMBOL_RIGHT, send_cb, NULL, true);   // label inherits: muted when disabled
+    lv_obj_set_style_text_font(lv_obj_get_child(c_send, 0), &hx_ox18, 0);
     set_placeholder();
 }
 void chat_tick(const ui_ctx_t *c) {
@@ -481,6 +493,12 @@ void chat_tick(const ui_ctx_t *c) {
         if (nl != s_name_len) { s_name_len = nl; counter_update(); }
     }
     if (s_pressing && (uint32_t)c->now_ms - s_press_ms > 5000) s_pressing = false;   // never stay stuck
+    {                                                                // SEND greys out with the wait while the limit runs
+        uint32_t w = hx_chat_wait_ms(); char b[24];
+        if (w) snprintf(b, sizeof b, "WAIT %lu s", (unsigned long)((w + 999) / 1000));
+        set_text_if(lv_obj_get_child(c_send, 0), w ? b : "SEND " LV_SYMBOL_RIGHT);
+        if ((w != 0) != lv_obj_has_state(c_send, LV_STATE_DISABLED)) { if (w) lv_obj_add_state(c_send, LV_STATE_DISABLED); else lv_obj_remove_state(c_send, LV_STATE_DISABLED); }
+    }
     // rebuild at most once a second (heard-by updates can arrive in bursts), at once when the page opens, and only
     // the parts whose data changed: the open conversation (its messages' ids, states, heard-by) and the list (newest id)
     static uint64_t t_last; static uint32_t sig_view, sig_list;

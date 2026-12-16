@@ -534,11 +534,15 @@ void ui_reach_open_msg(const hx_msg_t *m) {
     if (!r_ov) build();
     hx_status_t st; hx_get_status(&st);
     lv_obj_clean(r_chain);
+    hx_pkt_t unsent;                                                 // refused by the send limit: no packet was made
     const hx_pkt_t *p = &m->pk;
+    bool none = m->outgoing && !p->tx;
+    if (none) { memset(&unsent, 0, sizeof unsent); unsent.tx = true; unsent.route = 1; unsent.ptype = m->kind == HX_MSG_CHAN ? 5 : 2; p = &unsent; }
     char sub[120], foot[240] = "";
     if (m->outgoing) {
         set_text_if(r_title, "YOUR MESSAGE");
-        snprintf(sub, sizeof sub, "%s%s", m->kind == HX_MSG_CHAN ? "Channel post" : "Direct message", m->tries ? " (sent again by you)" : "");
+        snprintf(sub, sizeof sub, "%s%s", m->kind == HX_MSG_CHAN ? "Channel post" : "Direct message",
+                 none ? ": not sent" : m->tries ? " (sent again by you)" : "");
     } else {
         set_text_if(r_title, "MESSAGE REACH");
         if (m->kind == HX_MSG_CHAN) snprintf(sub, sizeof sub, "Channel post signed \"%.32s\" (channel names aren't verified)", m->from[0] ? m->from : "?");
@@ -548,7 +552,8 @@ void ui_reach_open_msg(const hx_msg_t *m) {
     fill_common(p, &st, m->t, NULL);
     if (m->outgoing) {
         set_text_if(r_ptitle, "HEARD BY");
-        if (p->route >= 2) set_text_if(r_pnote, "Sent on the stored direct route: repeaters don't echo it back to us.");
+        if (none) set_text_if(r_pnote, "It never went on the air, so nobody heard it.");
+        else if (p->route >= 2) set_text_if(r_pnote, "Sent on the stored direct route: repeaters don't echo it back to us.");
         else if (!m->heard) set_text_if(r_pnote, "No repeater was heard passing it on in the first 30 s (yet).");
         else {
             char n[96]; snprintf(n, sizeof n, "Repeaters heard passing it on in the first 30 s: %u time%s, %u repeater%s.",
@@ -559,7 +564,10 @@ void ui_reach_open_msg(const hx_msg_t *m) {
         for (int i = 0; i < nb; i++) hop_chip(r_chain, m->heard_by[i], 2);
         if (m->heard_n > 4) { char more[16]; snprintf(more, sizeof more, "+%u more", m->heard_n - 4); chip(r_chain, more, "", false, false); }
         snprintf(foot, sizeof foot, "%s", m->state == HX_ST_ACKED ? "Delivered: the other side confirmed it." :
-                 m->state == HX_ST_FAILED ? (m->resent ? "No confirmation; you sent it again." : "No confirmation came back in time.") :
+                 m->state == HX_ST_FAILED && m->resent ? (none || m->kind == HX_MSG_CHAN ? "Not sent the first time; you sent it again." : "No confirmation; you sent it again.") :
+                 none ? "Held back: chat messages go at most one a second and 10 a minute. Resend it when you're ready." :
+                 m->state == HX_ST_FAILED && m->kind == HX_MSG_CHAN ? "The radio couldn't send it. Resend it in a moment." :
+                 m->state == HX_ST_FAILED ? "No confirmation came back in time." :
                  m->kind == HX_MSG_DM ? "Waiting for the other side to confirm." : "Channel posts are not confirmed; heard-by shows it got out.");
     } else if (p->len == 0) {
         set_text_if(r_ptitle, "PATH");

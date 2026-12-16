@@ -92,6 +92,7 @@ void no_click(lv_obj_t *o);
 void toast(const char *msg);
 typedef void (*confirm_fn)(void);
 void confirm(const char *title, const char *msg, const char *yes, confirm_fn fn);
+void confirm_danger(const char *title, const char *msg, const char *yes, confirm_fn fn);   // same, action in the bad colour (Forget, Stop)
 void ago(char *out, size_t n, uint32_t now, uint32_t t);
 double miles(double la1, double lo1, double la2, double lo2);
 const char *type_name(uint8_t t);

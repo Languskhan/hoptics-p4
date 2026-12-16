@@ -10,6 +10,7 @@
 #include "web.h"
 #include "hw.h"
 #include "sim.h"
+#include "node_util.h"
 
 sim_knobs_t g_knobs = { true, true, true, true, true, OTA_IDLE, 1, 1, 2 };
 static uint32_t now_unix(void) { return SIM_UNIX_AT_BOOT + (uint32_t)(g_sim_ms / 1000); }
@@ -128,6 +129,7 @@ static void make_messages(void) {
     msg_add(HX_MSG_DM, 0, 16, false, "Mike T-Deck", "Hey, can you check if my repeater shows up for you?", 2400);
     msg_add(HX_MSG_DM, 0, 16, true, "", "Yes, heard Auburn Ridge 9 min ago, SNR 6", 2300);
     hx_msg_t *f = msg_add(HX_MSG_DM, 0, 17, true, "", "Are you at the meetup Saturday?", 1800); f->state = HX_ST_FAILED;
+    f = msg_add(HX_MSG_DM, 0, 17, true, "", "Bringing the spare antenna", 1790); f->state = HX_ST_FAILED; memset(&f->pk, 0, sizeof f->pk);   // refused by the send limit
     msg_add(HX_MSG_DM, 0, 17, false, "Ava Heltec V4", "Sorry missed that, yes I'll be there", 600);
     msg_add(HX_MSG_DM, 0, 29, false, "Ño Ñame ✓ émoji 📡", "Ünïcödé test ✓ ✗ – “quotes” — and emoji 👍", 300);
     s_heard_v = 1;
@@ -185,10 +187,21 @@ extern "C" void hx_set_share_pos(bool on) { s_share = on; sim_note("hx_set_share
 extern "C" bool hx_get_share_pos(void) { return s_share; }
 extern "C" void hx_cmd_advert(bool flood) { sim_note("hx_cmd_advert(flood=%d)", flood); }
 extern "C" void hx_cmd_set_name(const char *name) { sim_note("hx_cmd_set_name(\"%s\")", name); g_knobs.named = name && name[0]; }
-extern "C" void hx_cmd_send_chan(int chan, const char *text) { sim_note("hx_cmd_send_chan(%d, \"%s\")", chan, text); msg_add(HX_MSG_CHAN, chan, -1, true, "", text, 0)->state = HX_ST_SENT; }
+// chat send limit: the real one from node_util.h (1 s apart, 10 a minute); a refused send is kept as failed, no packet
+static hx_chat_rl_t s_chat_rl;
+extern "C" uint32_t hx_chat_wait_ms(void) { return hx_chat_wait(&s_chat_rl, now32() ? now32() : 1); }
+static bool chat_take(hx_msg_t *m) {
+    uint32_t now = now32() ? now32() : 1;
+    if (hx_chat_wait(&s_chat_rl, now)) { m->state = HX_ST_FAILED; memset(&m->pk, 0, sizeof m->pk); sim_note("chat send refused by the limit"); return false; }
+    hx_chat_note(&s_chat_rl, now); return true;
+}
+extern "C" void hx_cmd_send_chan(int chan, const char *text) {
+    sim_note("hx_cmd_send_chan(%d, \"%s\")", chan, text);
+    hx_msg_t *m = msg_add(HX_MSG_CHAN, chan, -1, true, "", text, 0); m->state = HX_ST_SENT; chat_take(m);
+}
 extern "C" void hx_cmd_send_dm(const uint8_t pub6[6], const char *text) {
     sim_note("hx_cmd_send_dm(%02X%02X.., \"%s\")", pub6[0], pub6[1], text);
-    hx_msg_t *m = msg_add(HX_MSG_DM, 0, -1, true, "", text, 0); memcpy(m->peer, pub6, 6); m->state = HX_ST_SENDING;
+    hx_msg_t *m = msg_add(HX_MSG_DM, 0, -1, true, "", text, 0); memcpy(m->peer, pub6, 6); m->state = HX_ST_SENDING; chat_take(m);
 }
 extern "C" void hx_cmd_add_hashtag(const char *tag) { sim_note("hx_cmd_add_hashtag(\"%s\")", tag); }
 extern "C" void hx_cmd_save_now(void) { sim_note("hx_cmd_save_now()"); }

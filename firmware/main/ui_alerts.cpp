@@ -43,7 +43,8 @@ static int cat_of(const attn_t *a) {
     return 0;
 }
 static lv_color_t cat_color(int cat) {
-    switch (cat) { case CAT_FLEET: return C_WARN; case CAT_UPLINK: return C_ACC; case CAT_NOISE: return C_SOFT; default: return C_BAD; }
+    // Night red: its accent is red like 'bad', so uplink takes the pale amber there (radio and uplink stay apart)
+    switch (cat) { case CAT_FLEET: return C_WARN; case CAT_UPLINK: return hx_th()->night ? C_GOOD : C_ACC; case CAT_NOISE: return C_SOFT; default: return C_BAD; }
 }
 
 // ---- timeline: 48 half-hour buckets, newest on the right, by time since boot (no clock needed) ----
