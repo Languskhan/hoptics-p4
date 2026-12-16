@@ -60,7 +60,7 @@ static bool pos_of(const hx_contact_t *c, double *la, double *lo) {
     if (!c || (!c->lat && !c->lon)) return false;
     *la = c->lat / 1e6; *lo = c->lon / 1e6; return true;
 }
-static lv_color_t snr_col(const char *w) { return w[0] == 'g' ? C_GOOD : w[0] == 'o' ? C_ACC : w[0] == 'w' ? C_WARN : C_BAD; }
+static lv_color_t snr_col(const char *w) { return w[0] == 'g' ? C_GOOD : w[0] == 'o' ? C_WARN : C_BAD; }   // same as snr_color(): green / amber / red
 static void code_hex(char *o, size_t n, const uint8_t *h, int hs) {
     o[0] = 0; for (int k = 0; k < hs && k < 3 && 2 * k + 3 <= (int)n; k++) snprintf(o + 2 * k, 3, "%02X", h[k]);
 }
