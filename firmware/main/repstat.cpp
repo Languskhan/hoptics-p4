@@ -18,6 +18,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "esp_timer.h"
+#include "esp_log.h"
 #include "esp_attr.h"
 #include "nvs.h"
 #include "node.h"
@@ -48,6 +49,7 @@ static struct { bool full, remember, use_saved; uint8_t pub[6]; char pw[RS_PW_MA
 // mesh task only
 static char s_keep_pw[RS_PW_MAX + 1]; static bool s_keep, s_send_status, s_unsure; static uint32_t s_tag; static uint8_t s_perms;
 
+static const char *TAG = "REPSTAT";   // logs routes, sizes and tags only: never a password
 static uint32_t ms_now(void) { uint32_t t = (uint32_t)(esp_timer_get_time() / 1000); return t ? t : 1; }
 static void wipe(void *p, size_t n) { volatile uint8_t *v = (volatile uint8_t *)p; while (n--) *v++ = 0; }
 static bool active(uint8_t st) { return st == RS_SENDING || st == RS_LOGIN || st == RS_STATUS; }
@@ -179,6 +181,7 @@ static void start(const uint8_t pub[6], char *pw, bool remember, bool use_saved)
     if (r == 0) { job_set(RS_F_SEND); return; }                  // nothing went out: not counted against the limits
     bool clk = true;
     uint32_t to = timeout_for(r == 1 ? 0xFF : pl, LOGIN_REQ_B, LOGIN_RESP_B, &clk);
+    ESP_LOGI(TAG, "login sent (%s, path 0x%02X), wait %u ms", r == 1 ? "flood" : "direct", pl, (unsigned)to);
     LOCK();
     s_last_any = now;
     slot_t *e = slot_find(pub, true, now); e->t_req_ms = now; e->t_use_ms = now;
@@ -221,25 +224,29 @@ extern "C" void repstat_tick(void) {
             else {
                 uint32_t to = timeout_for(r == 1 ? 0xFF : pl, STAT_REQ_B, STAT_RESP_B, NULL);
                 s_tag = tag;
+                ESP_LOGI(TAG, "status request sent (%s, path 0x%02X), tag %08lX, wait %u ms", r == 1 ? "flood" : "direct", pl, (unsigned long)tag, (unsigned)to);
                 LOCK(); s_job.state = RS_STATUS; s_job.t_start_ms = ms_now(); s_job.timeout_ms = to; s_job.seq++; UNLOCK();
             }
         }
     }
 
     // 3. timeouts
-    uint32_t now = ms_now(); bool failed = false;
+    uint32_t now = ms_now(); bool failed = false; uint8_t lg_st = 0; uint32_t lg_to = 0;
     LOCK();
     if ((s_job.state == RS_LOGIN || s_job.state == RS_STATUS) && now - s_job.t_start_ms > s_job.timeout_ms) {
         if (s_job.state == RS_LOGIN) { slot_t *e = slot_find(s_job.pub, false, 0); if (e) e->t_noans_ms = s_job.t_start_ms; }
+        lg_st = s_job.state; lg_to = s_job.timeout_ms;
         s_job.state = s_job.state == RS_LOGIN ? RS_F_NOANSWER : RS_F_TIMEOUT; s_job.seq++; failed = true;
     }
     UNLOCK();
+    if (failed) ESP_LOGW(TAG, "no %s reply after %u ms", lg_st == RS_LOGIN ? "login" : "status", (unsigned)lg_to);
     if (failed) forget_pw();
 }
 extern "C" void repstat_on_response(const uint8_t *pub, uint8_t type, const uint8_t *data, int len) {
     if (!pub || !data || len <= 0) return;
     LOCK(); uint8_t st = s_job.state; bool ours = !memcmp(s_job.pub, pub, 6); UNLOCK();
     if (!ours) return;
+    ESP_LOGI(TAG, "reply in state %u: %d bytes, first 4 = %08lX (want %08lX)", st, len, len >= 4 ? (unsigned long)rs_u32(data) : 0ul, (unsigned long)s_tag);
     uint32_t now = ms_now();
     if (st == RS_LOGIN) {
         uint8_t perms = 0, fw = 0;

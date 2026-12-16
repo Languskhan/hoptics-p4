@@ -114,7 +114,7 @@ static inline uint32_t rs_timeout_ms(int hops, int req_bytes, int resp_bytes, in
     double a = hx_lora_toa_ms(req_bytes, sf, bw_khz, cr, pre) + hx_lora_toa_ms(resp_bytes, sf, bw_khz, cr, pre);
     double t = hops < 0 ? 1500.0 + 16.0 * a : 1500.0 + (double)(hops + 1) * (3.0 * a + 500.0);
     t += 300.0;
-    if (t < 6000.0) t = 6000.0;
+    if (t < 15000.0) t = 15000.0;   // floor: some repeaters (openHop on a Pi) answer after a queue and a 0.5 s delay
     if (t > 60000.0) t = 60000.0;
     return (uint32_t)t;
 }
