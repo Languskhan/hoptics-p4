@@ -135,4 +135,8 @@ void ui_reach_open_pkt(const hx_pkt_t *p);     // full-screen packet details: ro
 void ui_reach_open_msg(const hx_msg_t *m);     // same for a chat message (adds sender / heard-by)
 // Name of the one contact whose public key starts with these hash bytes; NULL if none or more than one match.
 const char *reach_hash_name(const uint8_t *h, int hs);
+// How many known contacts' keys start with these bytes (2-byte codes cached per contacts change). >= 2: ambiguous.
+int ui_prefix_users(const uint8_t *h, int hs);
+void ui_trace_contact(const uint8_t pub6[6]);  // opens the trace view and sends a there-and-back trace on its stored route
+void ui_discover_open(void);                   // opens "who hears me": asks nearby repeaters (max once a minute)
 // ==== [/B] ====

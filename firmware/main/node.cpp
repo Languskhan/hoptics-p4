@@ -225,6 +225,8 @@ static hx_msg_t *msg_find_locked(uint32_t id) {
     }
     return NULL;
 }
+static hx_trace_t s_tr;                  // under s_lock
+static hx_disc_res_t s_dc;               // under s_lock
 // ==== [/B] ====
 
 // ---------------- the mesh ----------------
@@ -590,6 +592,83 @@ public:
             return;
         }
     }
+    // ---- TRACE (see hx_cmd_trace) ----
+    uint32_t tr_tag = 0, dc_tag = 0;     // mesh task only; 0 = nothing pending
+    bool sendTrace(const uint8_t *path, int bytes, int hs, uint32_t &timeout_ms) {
+        uint32_t tag = 0, auth = 0;
+        getRNG()->random((uint8_t *)&tag, 4); if (!tag) tag = 1;
+        getRNG()->random((uint8_t *)&auth, 4);
+        mesh::Packet *pkt = createTrace(tag, auth, hs == 2 ? 1 : 0);  // flags: low 2 bits = log2(code size)
+        if (!pkt) return false;
+        uint32_t air = _radio->getEstAirtimeFor(2 + 9 + bytes);
+        sendDirect(pkt, path, (uint8_t)bytes, 0);                       // TRACE puts the codes in the payload
+        uint32_t t = 500 + (air * 6 + 250) * (uint32_t)(bytes / hs + 1);  // companion's direct timeout, per hop
+        timeout_ms = t < 5000 ? 5000 : t > 90000 ? 90000 : t;
+        tr_tag = tag;
+        return true;
+    }
+    // Route to a contact for a trace, from us outwards: its stored path, plus itself if it is a repeater, and
+    // back again. Returns HX_TR_WAIT if 'out' is ready, else HX_TR_NOROUTE / HX_TR_FAILED.
+    uint8_t contactTracePath(const uint8_t pub6[6], uint8_t *out, int &n, int &hs) {
+        ContactInfo *c = lookupContactByPubKey(pub6, 6);
+        if (!c || c->out_path_len == OUT_PATH_UNKNOWN) return HX_TR_NOROUTE;
+        hs = (c->out_path_len >> 6) + 1; int k = c->out_path_len & 63;
+        if (hs > 2 || k * hs > MAX_PATH_SIZE) return HX_TR_FAILED;
+        uint8_t fw[HX_TRACE_MAX * 2]; int m = 0;
+        if (k > HX_TRACE_MAX) return HX_TR_FAILED;
+        memcpy(fw, c->out_path, k * hs); m = k;
+        if (c->type == ADV_TYPE_REPEATER && m < HX_TRACE_MAX) { memcpy(fw + m * hs, c->id.pub_key, hs); m++; }
+        if (!m) return HX_TR_NOROUTE;
+        if (2 * m - 1 > HX_TRACE_MAX) return HX_TR_FAILED;
+        memcpy(out, fw, m * hs); n = m;
+        for (int i = m - 2; i >= 0; i--) { memcpy(out + n * hs, fw + i * hs, hs); n++; }   // and back
+        return HX_TR_WAIT;
+    }
+    void onTraceRecv(mesh::Packet *pkt, uint32_t tag, uint32_t, uint8_t flags, const uint8_t *snrs, const uint8_t *hashes, uint8_t len) override {
+        if (!tr_tag || tag != tr_tag) return;                             // not ours (or already answered)
+        xSemaphoreTake(s_lock, portMAX_DELAY);
+        int hs = 1 << (flags & 3), cnt = pkt->path_len;                   // path_len = SNRs collected
+        if (s_tr.state == HX_TR_WAIT && hs == s_tr.hs && len == s_tr.n * s_tr.hs && !memcmp(hashes, s_tr.path, len)) {
+            if (cnt > s_tr.n) cnt = s_tr.n;
+            for (int i = 0; i < cnt; i++) s_tr.snr4[i] = (int8_t)snrs[i];
+            s_tr.snr4[cnt] = (int8_t)(pkt->getSNR() * 4); s_tr.snr_n = (uint8_t)(cnt + 1);
+            s_tr.state = HX_TR_DONE; s_tr.rtt_ms = ms_now() - s_tr.t_start_ms; s_tr.seq++;
+            tr_tag = 0;
+        }
+        xSemaphoreGive(s_lock);
+    }
+    // ---- DISCOVER (see hx_cmd_discover); same packet format as MeshCore's repeaters use for neighbours ----
+    bool sendDiscover(void) {
+        uint8_t d[10]; uint32_t tag = 0, since = 0;
+        getRNG()->random((uint8_t *)&tag, 4); if (!tag) tag = 1;
+        d[0] = 0x80 | 1;                                                  // CTL_TYPE_NODE_DISCOVER_REQ, prefix only
+        d[1] = 1 << ADV_TYPE_REPEATER;                                    // who should answer
+        memcpy(d + 2, &tag, 4); memcpy(d + 6, &since, 4);
+        mesh::Packet *pkt = createControlData(d, sizeof d);
+        if (!pkt) return false;
+        sendZeroHop(pkt);
+        dc_tag = tag;
+        return true;
+    }
+    void onControlDataRecv(mesh::Packet *pkt) override {              // MeshCore only passes zero-hop ones here
+        if (!dc_tag || pkt->payload_len < 6 + 8 || (pkt->payload[0] & 0xF0) != 0x90 || (pkt->payload[0] & 0x0F) != ADV_TYPE_REPEATER) return;
+        uint32_t tag; memcpy(&tag, pkt->payload + 2, 4);
+        if (tag != dc_tag) return;
+        const uint8_t *pre = pkt->payload + 6;
+        if (!memcmp(pre, self_id.pub_key, 8)) return;
+        uint32_t now = ms_now();
+        xSemaphoreTake(s_lock, portMAX_DELAY);
+        if (now - s_dc.t_sent_ms < HX_DISC_WINDOW_MS) {
+            int k = 0; while (k < s_dc.n && memcmp(s_dc.r[k].pre, pre, 8)) k++;
+            if (k < HX_DISC_MAX) {
+                if (k == s_dc.n) s_dc.n++;
+                hx_disc_t &r = s_dc.r[k];
+                memcpy(r.pre, pre, 8); r.their4 = (int8_t)pkt->payload[1]; r.our4 = pkt->_snr; r.t_ms = now;
+                s_dc.seq++; bump();
+            }
+        } else dc_tag = 0;
+        xSemaphoreGive(s_lock);
+    }
     void resetPath(const uint8_t pub6[6]) {
         ContactInfo *c = lookupContactByPubKey(pub6, 6);
         if (c && c->out_path_len != OUT_PATH_UNKNOWN) { resetPathTo(*c); contacts_dirty = true; bump_contacts(); }
@@ -750,11 +829,66 @@ static void do_resend(uint32_t id, bool reset_path) {
     if ((m = msg_find_locked(id)) != NULL) { m->resent = true; bump_msgs(); }
     xSemaphoreGive(s_lock);
 }
+// ---- TRACE / DISCOVER commands: payload in text[] (n, then path bytes), code size in 'chan' ----
+#define C_TRACE 0x41
+#define C_TRACE_CONTACT 0x42
+#define C_DISCOVER 0x43
+extern "C" void hx_cmd_trace(const uint8_t *path, int n, int hs) {
+    if (!path || n < 1 || n > HX_TRACE_MAX || (hs != 1 && hs != 2)) return;
+    cmd_t c = {}; c.op = C_TRACE; c.chan = (int8_t)hs; c.text[0] = (char)n; memcpy(c.text + 1, path, n * hs); post(c);
+}
+extern "C" void hx_cmd_trace_contact(const uint8_t pub6[6]) { cmd_t c = {}; c.op = C_TRACE_CONTACT; memcpy(c.pub, pub6, 6); post(c); }
+extern "C" void hx_cmd_discover(void) { cmd_t c = {}; c.op = C_DISCOVER; post(c); }
+static void tr_result(uint8_t state) {                    // a trace that never went out
+    xSemaphoreTake(s_lock, portMAX_DELAY); s_tr.state = state; s_tr.n = 0; s_tr.snr_n = 0; s_tr.seq++; xSemaphoreGive(s_lock);
+}
+static void do_trace(const cmd_t &c) {
+    uint32_t now = ms_now(); if (!now) now = 1;
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    bool busy = (s_tr.t_start_ms && now - s_tr.t_start_ms < HX_TRACE_GAP_MS) ||
+                (s_tr.state == HX_TR_WAIT && now - s_tr.t_start_ms <= s_tr.timeout_ms);   // still waiting for the last one
+    xSemaphoreGive(s_lock);
+    if (busy) return;                                     // one per 15 s; the UI says so before posting
+    uint8_t path[HX_TRACE_MAX * 2]; int n = 0, hs = 0;
+    if (c.op == C_TRACE) {
+        n = (uint8_t)c.text[0]; hs = c.chan;
+        if (n < 1 || n > HX_TRACE_MAX || (hs != 1 && hs != 2)) return;
+        memcpy(path, c.text + 1, n * hs);
+    } else {
+        uint8_t st = s_mesh->contactTracePath(c.pub, path, n, hs);
+        if (st != HX_TR_WAIT) { tr_result(st); return; }
+    }
+    uint32_t to = 0;
+    if (!s_mesh->sendTrace(path, n * hs, hs, to)) { tr_result(HX_TR_FAILED); return; }
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    s_tr.state = HX_TR_WAIT; s_tr.hs = (uint8_t)hs; s_tr.n = (uint8_t)n; memcpy(s_tr.path, path, n * hs);
+    s_tr.snr_n = 0; s_tr.t_start_ms = now; s_tr.timeout_ms = to; s_tr.rtt_ms = 0; s_tr.seq++;
+    xSemaphoreGive(s_lock);
+}
+static void do_discover(void) {
+    uint32_t now = ms_now(); if (!now) now = 1;
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    bool busy = s_dc.t_sent_ms && now - s_dc.t_sent_ms < HX_DISC_GAP_MS;
+    xSemaphoreGive(s_lock);
+    if (busy || !s_mesh->sendDiscover()) return;
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    s_dc.n = 0; s_dc.sent = true; s_dc.t_sent_ms = now; s_dc.seq++;
+    xSemaphoreGive(s_lock);
+}
+extern "C" void hx_get_trace(hx_trace_t *o) {
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    if (s_tr.state == HX_TR_WAIT && ms_now() - s_tr.t_start_ms > s_tr.timeout_ms) { s_tr.state = HX_TR_TIMEOUT; s_tr.seq++; }
+    *o = s_tr;
+    xSemaphoreGive(s_lock);
+}
+extern "C" void hx_get_discover(hx_disc_res_t *o) { xSemaphoreTake(s_lock, portMAX_DELAY); *o = s_dc; xSemaphoreGive(s_lock); }
 // ==== [/B] ====
 
 static void handle(const cmd_t &c) {
     char text[HX_TEXT_MAX]; memcpy(text, c.text, sizeof text); text[sizeof text - 1] = 0;
     if (c.op == C_RESEND) { uint32_t id; memcpy(&id, c.text, 4); do_resend(id, c.flag); return; }   // [B]
+    if (c.op == C_TRACE || c.op == C_TRACE_CONTACT) { do_trace(c); return; }                      // [B]
+    if (c.op == C_DISCOVER) { do_discover(); return; }                                             // [B]
     switch (c.op) {
     case C_ADVERT: s_mesh->advert(c.flag, s_have_pos, s_lat, s_lon); break;
     case C_NAME: s_mesh->setName(text); break;

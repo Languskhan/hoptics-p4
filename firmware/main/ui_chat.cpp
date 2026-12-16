@@ -43,7 +43,7 @@ static void contact_for(const uint8_t pub6[6], const hx_contact_t **out) {
 }
 
 // ---- long-press menu (built once, on the top layer) ----
-static lv_obj_t *mn_ov, *mn_card, *mn_resend;
+static lv_obj_t *mn_ov, *mn_card, *mn_resend, *mn_info;
 static uint32_t s_menu_id, s_pending_id;
 static void menu_hide(void) { if (mn_ov) lv_obj_add_flag(mn_ov, LV_OBJ_FLAG_HIDDEN); }
 static bool resend_ok(const hx_msg_t *m) {                 // UI side of the rate limit (the mesh task checks again)
@@ -87,6 +87,8 @@ static void menu_build(void) {
     lv_obj_set_style_bg_color(mn_card, C_CARD, 0); lv_obj_set_style_border_color(mn_card, C_ACC, 0); lv_obj_set_style_border_width(mn_card, 1, 0);
     lv_obj_set_style_radius(mn_card, 8, 0); lv_obj_set_style_pad_all(mn_card, 8, 0); lv_obj_set_style_pad_row(mn_card, 6, 0);
     lv_obj_set_flex_flow(mn_card, LV_FLEX_FLOW_COLUMN); lv_obj_clear_flag(mn_card, LV_OBJ_FLAG_SCROLLABLE);
+    mn_info = text(mn_card, &hx_f14, C_DIM, 0, 0, "Channel names aren't checked: anyone with the channel key can type any name.");
+    lv_obj_set_width(mn_info, 244); lv_label_set_long_mode(mn_info, LV_LABEL_LONG_WRAP);
     static const char *lab[3] = {LV_SYMBOL_REFRESH "  Resend", LV_SYMBOL_EDIT "  Copy to input box", LV_SYMBOL_LIST "  Packet details"};
     for (int i = 0; i < 3; i++) {
         lv_obj_t *b = button(mn_card, 0, 0, 244, 48, lab[i], menu_cb, (void *)(intptr_t)i, false);
@@ -105,9 +107,11 @@ static void bubble_cb(lv_event_t *e) {
     if (!mn_ov) menu_build();
     s_menu_id = m->id;
     if (m->outgoing) lv_obj_clear_flag(mn_resend, LV_OBJ_FLAG_HIDDEN); else lv_obj_add_flag(mn_resend, LV_OBJ_FLAG_HIDDEN);
+    bool unv = !m->outgoing && m->kind == HX_MSG_CHAN;                      // explain the "unverified" tag
+    if (unv) lv_obj_clear_flag(mn_info, LV_OBJ_FLAG_HIDDEN); else lv_obj_add_flag(mn_info, LV_OBJ_FLAG_HIDDEN);
     lv_point_t pt = {512, 300};
     lv_indev_t *in = lv_indev_active(); if (in) lv_indev_get_point(in, &pt);
-    int h = m->outgoing ? 180 : 126;
+    int h = (m->outgoing ? 180 : 126) + (unv ? 60 : 0);
     int x = pt.x - 130, y = pt.y - h / 2;
     if (x < 8) x = 8;
     if (x > 1024 - 268) x = 1024 - 268;
@@ -152,7 +156,13 @@ static void bubble(const hx_msg_t *m, const hx_status_t *st, uint32_t now_ms) {
     lv_obj_clear_flag(b, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_add_event_cb(b, bubble_cb, LV_EVENT_ALL, (void *)(uintptr_t)m->id);
 
-    if (!m->outgoing) text(b, &hx_ox14, C_ACC, 0, 0, m->from[0] ? m->from : "?");
+    if (!m->outgoing) {
+        lv_obj_t *nr = meta_row(b);
+        text(nr, &hx_ox14, C_ACC, 0, 0, m->from[0] ? m->from : "?");
+        // channel names aren't authenticated (anyone with the key can type any name): a quiet tag, explained
+        // in the long-press menu. DMs are tied to the sender's key.
+        if (m->kind == HX_MSG_CHAN) { lv_obj_t *u = mono(nr, C_FAINT, "unverified"); lv_obj_set_style_pad_top(u, 2, 0); }
+    }
     lv_obj_t *l = lv_label_create(b);
     lv_label_set_text(l, m->text); lv_label_set_long_mode(l, LV_LABEL_LONG_WRAP);
     lv_obj_set_style_max_width(l, BUBBLE_MAX - 26, 0);
