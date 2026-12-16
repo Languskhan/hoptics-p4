@@ -38,6 +38,8 @@
 #include "repstat.h"   // [R]
 #include "map.h"
 #include "cJSON.h"
+#include "fieldtest_calc.h"   // [FT]
+#include "hw.h"               // [FT] hw_sd_ok
 
 static const char *TAG = "WEB";
 
@@ -401,6 +403,49 @@ static esp_err_t h_tile(httpd_req_t *r) {
     return e;
 }
 
+// ==== [FT] field test CSVs on the SD card: list, and download one (GET only: neither changes anything) ====
+static esp_err_t h_ft_list(httpd_req_t *r) {
+    if (!session_ok(r)) return deny(r);
+    const int MAXF = 64;
+    ft_file_t *f = (ft_file_t *)heap_caps_malloc(sizeof(ft_file_t) * MAXF, MALLOC_CAP_SPIRAM);
+    char *b = (char *)heap_caps_malloc(6144, MALLOC_CAP_SPIRAM);
+    if (!f || !b) { free(f); free(b); return send_json(r, "503 Service Unavailable", "{}"); }
+    int n = ft_list_files(f, MAXF);
+    jb_t j = {b, 6144, 0}; b[0] = 0;
+    jp(&j, "{\"sd\":%s,\"files\":[", hw_sd_ok() ? "true" : "false");
+    for (int i = 0; i < n; i++) { jp(&j, "%s{\"name\":", i ? "," : ""); js(&j, f[i].name); jp(&j, ",\"size\":%lu}", (unsigned long)f[i].size); }
+    jp(&j, "]}");
+    esp_err_t e = send_json(r, NULL, b);
+    free(f); free(b);
+    return e;
+}
+static esp_err_t h_ft_file(httpd_req_t *r) {
+    if (!session_ok(r)) return deny(r);
+    char q[64], name[40];
+    // whole query and name must fit (truncation is an error), and the name must match the strict whitelist:
+    // ft_YYYYMMDD_HHMMSS.csv or ft_nodate_NNNNNN.csv, so no path, dots or separators can get through
+    if (httpd_req_get_url_query_str(r, q, sizeof q) != ESP_OK || httpd_query_key_value(q, "name", name, sizeof name) != ESP_OK || !ft_name_ok(name))
+        return send_json(r, "400 Bad Request", "{\"ok\":false}");
+    char path[64]; snprintf(path, sizeof path, FT_DIR "/%s", name);
+    FILE *fp = hw_sd_ok() ? fopen(path, "rb") : NULL;
+    if (!fp) return send_json(r, "404 Not Found", "{\"ok\":false}");
+    char *buf = (char *)heap_caps_malloc(4096, MALLOC_CAP_SPIRAM);
+    if (!buf) { fclose(fp); return send_json(r, "503 Service Unavailable", "{}"); }
+    sec_headers(r);
+    httpd_resp_set_type(r, "text/csv; charset=utf-8");
+    char cd[80]; snprintf(cd, sizeof cd, "attachment; filename=\"%s\"", name);
+    httpd_resp_set_hdr(r, "Content-Disposition", cd);
+    esp_err_t e = ESP_OK; size_t k; uint32_t total = 0;
+    while ((k = fread(buf, 1, 4096, fp)) > 0 && total < 4u * 1024 * 1024) {     // streamed in 4 KB chunks; cap as a backstop
+        total += (uint32_t)k;
+        if ((e = httpd_resp_send_chunk(r, buf, (ssize_t)k)) != ESP_OK) break;
+    }
+    fclose(fp); free(buf);
+    if (e == ESP_OK) e = httpd_resp_send_chunk(r, NULL, 0);
+    return e;
+}
+// ==== [/FT] ====
+
 // Is this the start of a Hoptics P4 app image for this chip? (ESP-IDF re-checks everything incl. the hash at the end.)
 #define HDR_NEED (sizeof(esp_image_header_t) + sizeof(esp_image_segment_header_t) + sizeof(esp_app_desc_t))
 static const char *check_header(const uint8_t *buf, char *ver, size_t vn) {
@@ -553,7 +598,7 @@ extern "C" void web_start(void) {
     httpd_ssl_config_t cf = HTTPD_SSL_CONFIG_DEFAULT();
     cf.servercert = (const uint8_t *)crt; cf.servercert_len = strlen(crt) + 1;
     cf.prvtkey_pem = (const uint8_t *)key; cf.prvtkey_len = strlen(key) + 1;
-    cf.httpd.max_uri_handlers = 13;
+    cf.httpd.max_uri_handlers = 15;     // [FT] +2
     cf.httpd.max_open_sockets = 4;
     cf.httpd.lru_purge_enable = true;    // idle connections can't hold every slot; an upload is always the most recent activity
     cf.httpd.stack_size = 12288;
@@ -569,6 +614,7 @@ extern "C" void web_start(void) {
         {"/api/login", HTTP_POST, h_login, NULL}, {"/api/logout", HTTP_POST, h_logout, NULL},
         {"/api/status", HTTP_GET, h_status, NULL}, {"/api/ota", HTTP_POST, h_ota, NULL}, {"/api/ota/cancel", HTTP_POST, h_ota_cancel, NULL},
         {"/api/mqtt", HTTP_GET, h_mqtt_get, NULL}, {"/api/tile", HTTP_GET, h_tile, NULL}, {"/api/mqtt", HTTP_POST, h_mqtt_post, NULL},
+        {"/api/ft", HTTP_GET, h_ft_list, NULL}, {"/api/ft/file", HTTP_GET, h_ft_file, NULL},   // [FT]
     };
     for (size_t i = 0; i < sizeof U / sizeof U[0]; i++) httpd_register_uri_handler(s_srv, &U[i]);
     ESP_LOGI(TAG, "dashboard on https port 443");

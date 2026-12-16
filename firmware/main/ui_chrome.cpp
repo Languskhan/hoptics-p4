@@ -3,6 +3,7 @@
 #include "ui_int.h"
 LV_IMAGE_DECLARE(hx_logo);
 #include "net.h"
+#include "ui_fieldtest.h"   // [FT]
 
 static const char *NAV_ICON[P_COUNT] = {LV_SYMBOL_HOME, LV_SYMBOL_GPS, LV_SYMBOL_LIST, LV_SYMBOL_ENVELOPE,
                                         LV_SYMBOL_SHUFFLE, LV_SYMBOL_WIFI, LV_SYMBOL_WARNING, LV_SYMBOL_SETTINGS};
@@ -13,7 +14,7 @@ static const char *NAV_TEXT[P_COUNT] = {"HOME", "MAP", "FLEET", "CHATS", "REGION
 typedef struct { lv_obj_t *box, *dot, *lbl; } chip_t;
 static lv_obj_t *s_top_name, *s_top_sub, *s_clock, *s_rail_bar, *s_chips;
 static lv_obj_t *s_nav_icon[P_COUNT], *s_nav_text[P_COUNT];
-static chip_t s_wifi, s_gps, s_rxtx, s_mqtt;
+static chip_t s_wifi, s_gps, s_rxtx, s_mqtt, s_ft;   // [FT] s_ft: field test running
 
 static void nav_cb(lv_event_t *e) { show_page((int)(intptr_t)lv_event_get_user_data(e)); }
 
@@ -77,6 +78,12 @@ void build_chrome(lv_obj_t *scr) {
     lv_obj_align(row, LV_ALIGN_RIGHT_MID, -14, 0);
     no_click(row); s_chips = row;
     s_wifi = chip_new(row, true); s_gps = chip_new(row, true); s_rxtx = chip_new(row, false); s_mqtt = chip_new(row, true);
+    s_ft = chip_new(row, true);                                      // [FT] tap: open the field test view
+    lv_obj_add_flag(s_ft.box, LV_OBJ_FLAG_CLICKABLE); lv_obj_set_ext_click_area(s_ft.box, 10);
+    lv_obj_set_style_border_color(s_ft.box, C_ACC, LV_STATE_PRESSED);
+    lv_obj_add_event_cb(s_ft.box, [](lv_event_t *) { ft_ui_open(); }, LV_EVENT_CLICKED, NULL);
+    lv_obj_add_flag(s_ft.box, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_move_to_index(s_ft.box, 0);                               // leftmost chip
     lv_obj_add_flag(s_mqtt.box, LV_OBJ_FLAG_HIDDEN);
     s_clock = lv_label_create(row);
     lv_obj_set_style_text_font(s_clock, &hx_ox24, 0); lv_obj_set_style_text_color(s_clock, C_TEXT, 0);
@@ -162,6 +169,7 @@ void chrome_tick(const ui_ctx_t *c) {
     thousands(n1, sizeof n1, st.rx); thousands(n2, sizeof n2, st.tx);
     snprintf(b, sizeof b, "RX %s  TX %s", n1, n2); set_text_if(s_rxtx.lbl, b);
 
+    { ft_ui_tick(); lv_color_t fc; bool on = ft_ui_chip(b, sizeof b, &fc); show_if(s_ft.box, on); if (on) { set_text_if(s_ft.lbl, b); dot_color(&s_ft, fc); } }   // [FT]
     show_if(s_mqtt.box, s_ops.up_on > 0);
     if (s_ops.up_on) {
         snprintf(b, sizeof b, "MQTT %d/%d", s_ops.up_ok, s_ops.up_on); set_text_if(s_mqtt.lbl, b);

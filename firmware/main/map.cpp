@@ -24,6 +24,7 @@
 #include "map.h"
 #include "fonts.h"
 #include "theme.h"
+#include "ui_fieldtest.h"   // [FT]
 
 static const char *TAG = "MAP";
 #define TS 256
@@ -226,6 +227,7 @@ static void relayout(void) {
     static int lz = -1; static double lcx, lcy;
     bool inv = false;
     if (s_z != lz || s_cx != lcx || s_cy != lcy) { lz = s_z; lcx = s_cx; lcy = s_cy; lv_obj_invalidate(s_view); inv = true; }
+    ft_map_view(ox, oy, s_z);                        // [FT] (moves with the view; the map invalidation above redraws it)
     int tx0 = (int)floor(ox / TS), ty0 = (int)floor(oy / TS);
     tkey_t want[NWANT]; int nw = 0;
     for (int r = 0; r < s_rows; r++) for (int c = 0; c < s_cols; c++) {
@@ -359,6 +361,7 @@ extern "C" void map_build(lv_obj_t *page, int w, int h) {
     lv_obj_clear_flag(s_view, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_add_event_cb(s_view, drag_cb, LV_EVENT_PRESSING, NULL);
     for (int i = 0; i < s_cols * s_rows; i++) { s_img[i] = lv_image_create(s_view); lv_obj_add_flag(s_img[i], LV_OBJ_FLAG_HIDDEN); }
+    ft_map_attach(s_view);                           // [FT] field test points: above the tiles, under the markers
     for (int i = 0; i < NMARK; i++) {
         lv_obj_t *d = lv_obj_create(s_view); lv_obj_set_size(d, 12, 12); lv_obj_set_style_radius(d, 6, 0);
         lv_obj_set_style_border_color(d, lv_color_hex(0x0B0F14), 0); lv_obj_set_style_border_width(d, 2, 0);

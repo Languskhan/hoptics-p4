@@ -7,6 +7,7 @@
 #include "SHA256.h"
 #include "../main/node.h"   // [C] heard-history helpers (pure inline functions)
 #include "../main/reach_calc.h"   // [B]
+#include "../main/fieldtest_calc.h"   // [FT]
 static int fails = 0;
 #define CHECK(c, ...) do { if (!(c)) { printf("FAIL %s:%d ", __FILE__, __LINE__); printf(__VA_ARGS__); printf("\n"); fails++; } } while (0)
 
@@ -76,6 +77,102 @@ static void airtime_tests(void) {
     airtime_roll(0, 900, 2500); CHECK(s_st.chan_window_ms == 2500, "first minute window %u", s_st.chan_window_ms);
 }
 // ==== [/A] ====
+// ==== [FT] field test: airtime cap, CSV, file names, stats ====
+static ft_sample_t ft_s(uint32_t idx, int tr, int up4, int dn4, bool fix, int32_t lat, int32_t lon) {
+    ft_sample_t s = {}; s.idx = idx; s.el_s = idx * 60; s.trace = (uint8_t)tr; s.up4 = (int8_t)up4; s.down4 = (int8_t)dn4;
+    s.fix = fix; s.lat = lat; s.lon = lon; s.alt_m = INT16_MIN; s.hdop10 = 255; s.rssi = INT16_MIN; s.heard_total = 0xFF;
+    s.tests = FT_T_TRACE; s.ok = tr == FT_TR_OK; return s;
+}
+static void fieldtest_tests(void) {
+    // time on air of one ping on SMF (SF9 / 62.5 kHz / CR5, 16-symbol preamble): 13-byte trace, 12-byte discover
+    CHECK(ft_trace_air_ms(1, 2, 9, 62.5, 5) == 396, "trace air %u", ft_trace_air_ms(1, 2, 9, 62.5, 5));
+    CHECK(ft_disc_air_ms(9, 62.5, 5) == 355, "disc air %u", ft_disc_air_ms(9, 62.5, 5));
+    CHECK(ft_trace_air_ms(5, 2, 9, 62.5, 5) > ft_trace_air_ms(1, 2, 9, 62.5, 5), "longer route, more air");
+    // airtime cap: 1 % of 10 minutes = 6000 ms
+    ft_air_t a = {};
+    CHECK(ft_air_used(&a, 1000) == 0 && ft_air_fits(&a, 1000, 6000) && !ft_air_fits(&a, 1000, 6001), "empty budget");
+    uint32_t t = 1000; int sent = 0;
+    for (int i = 0; i < 40; i++, t += 30000) if (ft_air_fits(&a, t, 396)) { ft_air_add(&a, t, 396); sent++; }   // trace every 30 s for 20 min
+    CHECK(ft_air_used(&a, t) <= FT_AIR_BUDGET_MS, "never over the cap (%u)", ft_air_used(&a, t));
+    CHECK(sent > 20 && sent < 40, "some 30 s pings skipped (%d of 40)", sent);
+    ft_air_t b = {}; ft_air_add(&b, 0xFFFFF000u, 3000); ft_air_add(&b, 0x00001000u, 3000);           // across the 32-bit wrap
+    CHECK(ft_air_used(&b, 0x00002000u) == 6000 && !ft_air_fits(&b, 0x00002000u, 1), "wrap counted %u", ft_air_used(&b, 0x00002000u));
+    CHECK(ft_air_used(&b, 0x00001000u + FT_AIR_WINDOW_MS) == 0, "aged out");
+    ft_air_t c = {}; for (int i = 0; i < FT_AIR_SLOTS; i++) ft_air_add(&c, 5000 + i, 1);
+    CHECK(!ft_air_fits(&c, 6000, 1), "full log inside the window: refuse");
+    CHECK(ft_air_fits(&c, 5000 + FT_AIR_WINDOW_MS + 100, 1), "full log, all old: fine");
+    // settings check
+    ft_cfg_t g = {}; memset(g.pub, 0xAB, 6); strcpy(g.name, "Rpt"); g.tests = FT_T_TRACE; g.interval_s = 60; g.max_s = 1800;
+    CHECK(ft_cfg_valid(&g), "valid cfg");
+    g.interval_s = 10; CHECK(!ft_cfg_valid(&g), "interval floor"); g.interval_s = 45; CHECK(!ft_cfg_valid(&g), "interval list"); g.interval_s = 300;
+    g.max_s = 4 * 3600 + 1; CHECK(!ft_cfg_valid(&g), "max 4 h"); g.max_s = 60; CHECK(!ft_cfg_valid(&g), "min 5 min"); g.max_s = 1800;
+    g.tests = 0; CHECK(!ft_cfg_valid(&g), "no test"); g.tests = 4; CHECK(!ft_cfg_valid(&g), "bad bits"); g.tests = FT_T_TRACE;
+    memset(g.name, 'x', sizeof g.name); CHECK(!ft_cfg_valid(&g), "name not terminated"); strcpy(g.name, "Rpt");
+    memset(g.pub, 0, 6); CHECK(!ft_cfg_valid(&g), "trace needs a target"); g.tests = FT_T_HEARD; CHECK(ft_cfg_valid(&g), "heard-only needs none");
+    // CSV text fields: quoted, quotes doubled, controls dropped, formula prefix defused, UTF-8 never cut in half
+    char o[64];
+    ft_csv_text(o, sizeof o, "Rpt \"North\", 1"); CHECK(!strcmp(o, "\"Rpt \"\"North\"\", 1\""), "quotes %s", o);
+    ft_csv_text(o, sizeof o, "=HYPERLINK(1)"); CHECK(!strcmp(o, "\"'=HYPERLINK(1)\""), "formula %s", o);
+    ft_csv_text(o, sizeof o, "-1+2"); CHECK(!strcmp(o, "\"'-1+2\""), "minus %s", o);
+    ft_csv_text(o, sizeof o, "a\r\nb\tc"); CHECK(!strcmp(o, "\"abc\""), "controls %s", o);
+    CHECK(!ft_csv_text(o, 8, "\xC3\xA9\xC3\xA9\xC3\xA9\xC3\xA9") && !strcmp(o, "\"\xC3\xA9\xC3\xA9\""), "utf8 cut %s", o);
+    ft_csv_text(o, sizeof o, NULL); CHECK(!strcmp(o, "\"\""), "null");
+    char q[12]; ft_q4(q, sizeof q, -13); CHECK(!strcmp(q, "-3.25"), "q4 %s", q); ft_q4(q, sizeof q, 22); CHECK(!strcmp(q, "5.50"), "q4 %s", q);
+    ft_q4(q, sizeof q, -2); CHECK(!strcmp(q, "-0.50"), "q4 small %s", q); ft_q4(q, sizeof q, -128); CHECK(!strcmp(q, "-32.00"), "q4 min %s", q);
+    char e6[16]; ft_e6(e6, sizeof e6, -121234567); CHECK(!strcmp(e6, "-121.234567"), "e6 %s", e6); ft_e6(e6, sizeof e6, 5); CHECK(!strcmp(e6, "0.000005"), "e6 %s", e6);
+    ft_e6(e6, sizeof e6, -5); CHECK(!strcmp(e6, "-0.000005"), "e6 neg small %s", e6);
+    // a whole row
+    uint8_t tp[6] = {0xAB, 0xCD, 1, 2, 3, 4};
+    ft_sample_t s = ft_s(7, FT_TR_OK, 21, -13, true, 38680000, -121180000);
+    s.t = 1797457503u; s.el_s = 360; s.alt_m = 51; s.hdop10 = 12; s.sats = 9; s.rssi = -101; s.hops = 1; s.rtt_ms = 812;
+    s.tests = FT_T_TRACE | FT_T_HEARD; s.heard_total = 3; s.heard_n = 2;
+    s.heard[0][0] = 0xAB; s.heard[0][1] = 0xCD; s.heard_up4[0] = 20; s.heard_dn4[0] = -4;
+    s.heard[1][0] = 0x12; s.heard[1][1] = 0x34; s.heard_up4[1] = -30; s.heard_dn4[1] = -40;
+    char row[512];
+    int n = ft_csv_row(row, sizeof row, &s, tp, "Hill \"Top\"", true, 38680000, -121180000);
+    const char *want = "7,2026-12-16T21:45:03Z,360,1,38.680000,-121.180000,51,1.2,9,ABCD01020304,\"Hill \"\"Top\"\"\",trace+heard,ok,ok,5.25,-3.25,-101,1,812,3,ABCD:5.00/-1.00;1234:-7.50/-10.00,0\r\n";
+    CHECK(n == (int)strlen(want) && !strcmp(row, want), "csv row\n got %s\nwant %s", row, want);
+    ft_sample_t z = ft_s(8, FT_TR_NOREPLY, 0, 0, false, 0, 0);
+    n = ft_csv_row(row, sizeof row, &z, tp, "=cmd", false, 0, 0);
+    CHECK(n > 0 && !strcmp(row, "8,,480,0,,,,,0,ABCD01020304,\"'=cmd\",trace,no_reply,no_reply,,,,0,0,,,\r\n"), "csv no fix %s", row);
+    CHECK(ft_csv_row(row, 40, &s, tp, "x", true, 0, 0) == -1, "short buffer refused");
+    CHECK(strchr(FT_CSV_HEADER, '\n') && !strncmp(FT_CSV_HEADER, "sample,utc,", 11), "header");
+    { int commas = 0; for (const char *p = FT_CSV_HEADER; *p; p++) commas += *p == ','; int rc = 0; for (const char *p = want; *p; p++) rc += *p == ',';
+      CHECK(commas == rc, "columns line up (%d header commas, row %d)", commas, rc); }
+    // file names: what we make passes the whitelist; anything path-like or malformed doesn't
+    char fn[40]; ft_file_name(fn, sizeof fn, 1797457503u, true, 0); CHECK(!strcmp(fn, "ft_20261216_214503.csv") && ft_name_ok(fn), "dated %s", fn);
+    ft_file_name(fn, sizeof fn, 0, false, 1234567); CHECK(!strcmp(fn, "ft_nodate_234567.csv") && ft_name_ok(fn), "nodate %s", fn);
+    const char *bad[] = {"", "ft_.csv", "../ft_20261216_210503.csv", "ft_20261216_210503.csv/", "ft_2026121a_210503.csv", "ft_20261216-210503.csv",
+                         "ft_20261216_210503.CSV", "ft_20261216_210503.csvx", "ft_nodate_12345.csv", "ft_nodate_1234567.csv", "ft_nodate_12/456.csv",
+                         "/sd/fieldtest/ft_20261216_210503.csv", "ft_20261216_21050%.csv", "ft_nodate_123456.cs\\", "FT_20261216_210503.csv", NULL};
+    for (int i = 0; bad[i]; i++) CHECK(!ft_name_ok(bad[i]), "rejected: %s", bad[i]);
+    CHECK(!ft_name_ok(NULL), "null name");
+    // distance: one degree of latitude is about 69.1 miles
+    CHECK(fabs(ft_dist_mi(38000000, -121000000, 39000000, -121000000) - 69.09) < 0.05, "dist %f", ft_dist_mi(38000000, -121000000, 39000000, -121000000));
+    // stats: median of the replies, best / weakest link, farthest reply, success rate
+    ft_sample_t v[6] = {
+        ft_s(1, FT_TR_OK, 20, 8, true, 38000000, -121000000),      // link +2.0 dB
+        ft_s(2, FT_TR_OK, -10, -20, true, 38010000, -121000000),   // link -5.0 dB
+        ft_s(3, FT_TR_NOREPLY, 0, 0, true, 38100000, -121000000),  // farther, but no reply
+        ft_s(4, FT_TR_OK, 40, 30, true, 38020000, -121000000),     // link +7.5 dB, farthest reply
+        ft_s(5, FT_TR_OK, 0, -4, false, 0, 0),                     // link -1.0 dB, no fix
+        ft_s(6, FT_TR_NOTSENT, 0, 0, true, 38000000, -121000000)};
+    v[5].tests = 0; v[5].heard_total = 2; v[5].heard_n = 2; v[5].heard_up4[0] = -36; v[5].heard_up4[1] = -40; v[5].ok = 1;   // heard only: best -9 dB
+    int16_t scr[6]; ft_stats_t st;
+    ft_stats(v, 6, true, 38000000, -121000000, scr, &st);
+    CHECK(st.n == 6 && st.ok == 5 && st.trace_ok == 4 && fabs(st.succ_pct - 83.333f) < 0.01, "counts %u %u %u %f", st.n, st.ok, st.trace_ok, st.succ_pct);
+    CHECK(st.have_up && fabs(st.med_up - 2.5f) < 1e-6, "median up %f", st.med_up);           // ups x4: -10 0 20 40 -> (0+20)/2/4
+    CHECK(st.have_down && fabs(st.med_down - 0.5f) < 1e-6, "median down %f", st.med_down);  // downs x4: -20 -4 8 30 -> (-4+8)/2/4
+    CHECK(st.best == 3 && fabs(st.best_db - 7.5f) < 1e-6, "best %d %f", st.best, st.best_db);
+    CHECK(st.worst == 5 && fabs(st.worst_db + 9.0f) < 1e-6, "worst %d %f", st.worst, st.worst_db);
+    CHECK(st.far == 3 && fabs(st.far_mi - 1.382f) < 0.01, "far %d %f", st.far, st.far_mi);
+    CHECK(st.dur_s == 360, "dur %u", st.dur_s);
+    ft_stats(v, 0, false, 0, 0, scr, &st); CHECK(st.n == 0 && st.best == -1 && st.far == -1 && !st.have_up, "empty");
+    ft_stats(v + 2, 1, true, 38000000, -121000000, scr, &st); CHECK(st.ok == 0 && st.succ_pct == 0 && st.far == -1 && !st.have_up, "no replies");
+    ft_stats(v, 2, false, 0, 0, scr, &st); CHECK(st.far == -1 && fabs(st.med_up - 1.25f) < 1e-6, "no start: no distance; median of 2 = %f", st.med_up);
+}
+// ==== [/FT] ====
+
 int main(int argc, char **argv) {
     // 1) base64 of the published Public key must round to MeshCore's PUBLIC_GROUP_PSK
     const uint8_t pub[16] = {0x8b,0x33,0x87,0xe9,0xc5,0xcd,0xea,0x6a,0xc9,0xe5,0xed,0xba,0xa1,0x15,0xcd,0x72};
@@ -122,6 +219,7 @@ int main(int argc, char **argv) {
     CHECK(!strcmp(hx_snr_word(8.5, 9), "good") && !strcmp(hx_snr_word(-6, 9), "okay") && !strcmp(hx_snr_word(-9, 9), "weak") &&
           !strcmp(hx_snr_word(-11, 9), "at the edge"), "snr words");
     // ==== [/B] ====
+    fieldtest_tests();   // [FT]
     printf("%s (%d failures)\n", fails ? "FAILED" : "ALL PASS", fails);
     return fails != 0;
 }
