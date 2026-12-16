@@ -60,6 +60,7 @@ static void pressable(lv_obj_t *o) {                    // tap feedback on cards
 static void fmt_count(char *o, size_t n, uint32_t v) {
     if (v >= 100000) snprintf(o, n, "%luk", (unsigned long)(v / 1000));
     else if (v >= 10000) snprintf(o, n, "%lu.%luk", (unsigned long)(v / 1000), (unsigned long)(v % 1000 / 100));
+    else if (v >= 1000) snprintf(o, n, "%lu,%03lu", (unsigned long)(v / 1000), (unsigned long)(v % 1000));
     else snprintf(o, n, "%lu", (unsigned long)v);
 }
 static void btn_text(lv_obj_t *b, const char *t) { set_text_if(lv_obj_get_child(b, 0), t); }
@@ -150,6 +151,7 @@ static void detail_fill(void) {
 }
 static void show_card(bool node) {
     show_if(g_node, node); show_if(g_obs, !node);
+    lv_obj_set_height(g_card, node ? 360 : 470);           // the node card has no list: no empty band above its buttons
     lv_obj_remove_flag(g_ov, LV_OBJ_FLAG_HIDDEN); lv_obj_move_to_index(g_ov, -1);
 }
 static void row_cb(lv_event_t *e) {
@@ -175,6 +177,7 @@ static void obs_fill(void) {
         if (g_s->obs_nf_ok) snprintf(b, sizeof b, "%s \xC2\xB7 %u of %u reported in the last hour \xC2\xB7 avg noise %.0f dBm", g_s->code, g_s->obs_online, g_s->obs_total, (double)g_s->obs_nf_avg);
         else snprintf(b, sizeof b, "%s \xC2\xB7 %u of %u reported in the last hour", g_s->code, g_s->obs_online, g_s->obs_total);
     } else snprintf(b, sizeof b, "No observer list yet");
+    if (g_have && g_s->obs_ok && g_s->obs_total > g_s->obs_n) { size_t l = strlen(b); snprintf(b + l, sizeof b - l, " \xC2\xB7 first %u listed", g_s->obs_n); }
     set_text_if(g_sub, b);
     int n = g_have && g_s->obs_ok ? g_s->obs_n : 0;
     for (int i = 0; i < RG_OBS_MAX; i++) {
@@ -359,7 +362,7 @@ void build_region(lv_obj_t *pg) {
     lv_obj_t *x = button(g_card, 0, 0, 48, 48, LV_SYMBOL_CLOSE, ov_close, NULL, false);
     lv_obj_align(x, LV_ALIGN_TOP_RIGHT, 8, -8);
 
-    g_node = plain(g_card, 0, 66, 718, 362);
+    g_node = plain(g_card, 0, 66, 718, 254);
     static const char *CAP[8] = {"TODAY", "IN STORE", "AVG SNR", "LAST HEARD", "DIRECT OBS", "VIA RELAYS", "BEST OBSERVER", "DISTANCE"};
     for (int i = 0; i < 8; i++) {
         int cx = (i % 4) * 180, cy = 6 + (i / 4) * 64;
@@ -369,9 +372,9 @@ void build_region(lv_obj_t *pg) {
     g_note = text(g_node, &hx_f14, C_DIM, 0, 140, "Packets this node sent or relayed that the region's observers uploaded to CoreScope. "
                                                    "Today starts at 00:00 UTC. SNR is averaged over the observers that heard it directly.");
     lv_obj_set_width(g_note, 700); lv_label_set_long_mode(g_note, LV_LABEL_LONG_MODE_WRAP);
-    g_fleet = button(g_node, 0, 300, 240, 52, LV_SYMBOL_LIST "  Open in Fleet", fleet_cb, NULL, true);
-    g_trace = button(g_node, 256, 300, 220, 52, LV_SYMBOL_SHUFFLE "  Trace route", trace_cb, NULL, false);
-    g_notin = text(g_node, &hx_f14, C_MUTE, 0, 300, "Not in your contacts. It appears there once this radio hears its advert.");
+    g_fleet = button(g_node, 0, 200, 240, 52, LV_SYMBOL_LIST "  Open in Fleet", fleet_cb, NULL, true);
+    g_trace = button(g_node, 256, 200, 220, 52, LV_SYMBOL_SHUFFLE "  Trace route", trace_cb, NULL, false);
+    g_notin = text(g_node, &hx_f14, C_MUTE, 0, 216, "Not in your contacts. It appears there once this radio hears its advert.");
     lv_obj_set_width(g_notin, 700); lv_label_set_long_mode(g_notin, LV_LABEL_LONG_MODE_WRAP);
 
     g_obs = plain(g_card, 0, 66, 718, 362);
@@ -527,9 +530,13 @@ static void status_fill(const rg_status_t *st, const net_status_t *ns) {
 void region_tick(const ui_ctx_t *c) {
     static bool was = false;
     bool vis = s_page == P_REGION;
-    if (vis != was) { was = vis; region_set_visible(vis); }
+    if (vis != was) {
+        was = vis; region_set_visible(vis);
+        if (!vis && g_ov) { lv_obj_add_flag(g_ov, LV_OBJ_FLAG_HIDDEN); lv_obj_add_flag(g_cfg, LV_OBJ_FLAG_HIDDEN); }   // page left by code
+    }
     if (!vis || !g_s) return;
     if (!c->page_new && !c->second && !g_dirty) return;
+    if (ui_covered()) return;                          // our cards or another overlay hide the page: catch up when it closes
     static uint64_t fill_ms; static uint32_t cv;
     rg_status_t st; region_get_status(&st);
     net_status_t ns; net_get_status(&ns);

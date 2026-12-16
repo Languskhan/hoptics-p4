@@ -47,18 +47,18 @@ typedef struct {
 
 typedef struct {
     // node list (bulk-health)
-    bool list_ok; int64_t list_at;
+    bool list_ok;
     uint16_t n, raw_n;              // kept (repeaters + rooms) / entries in the response
-    bool saturated;                 // the response held as many entries as we asked for: counts are "at least"
+    bool saturated;                 // the reply (nearly) filled our limit, so it may have been cut: counts are "at least"
     uint16_t rpt_24h, nodes_24h;    // heard in the 24 h before the reference time
     rg_node_t nodes[RG_NODES_MAX];
     // observers (metrics summary)
-    bool obs_ok; int64_t obs_at;
+    bool obs_ok;
     uint16_t obs_total, obs_online; uint8_t obs_n;
     bool obs_nf_ok; float obs_nf_avg;
     rg_obs_t obs[RG_OBS_MAX];
     // packets per hour (analytics/rf)
-    bool rf_ok; int64_t rf_at;
+    bool rf_ok;
     uint8_t hours_n;                // valid entries in hours[] (oldest first, ending with the last complete hour)
     uint32_t hours[RG_HOURS];
     int64_t last_hour;              // unix start of hours[hours_n-1]
@@ -314,7 +314,10 @@ static inline bool rg_parse_nodes(const char *buf, size_t len, int64_t now, rg_s
         s->nodes[pos] = nd;
         if (s->n < RG_NODES_MAX) s->n++;
     }
-    s->saturated = s->raw_n >= RG_LIST_LIMIT;
+    // The server stops at our limit and only then drops blacklisted / hidden nodes, so a reply that fills most of the
+    // limit may have been cut: show the counts as "at least". (Its order is the database's last-seen, which can differ
+    // from stats.lastHeard, so the window can't prove the cut nodes are old.) Every entry counts, valid or not.
+    s->saturated = seen >= RG_LIST_LIMIT * 9 / 10;
     cJSON_Delete(root);
     return true;
 }
@@ -367,10 +370,10 @@ static inline bool rg_parse_rf(const char *buf, size_t len, int64_t now, rg_snap
         if (++k > 2000) break;
         int64_t t; if (cJSON_IsObject(e) && rg_iso(rg_str(e, "hour", 40), &t) && t > newest) newest = t;
     }
-    memset(s->hours, 0, sizeof s->hours); s->hours_n = 0; s->per_hour = 0; s->last_hour = 0;
+    uint32_t hours[RG_HOURS] = {0}; int64_t last = 0;
     if (newest) {
         int64_t cur = now > 0 ? now - now % 3600 : newest;          // the hour in progress
-        int64_t last = cur - 3600;                                  // last complete hour
+        last = cur - 3600;                                          // last complete hour
         if (newest < cur && cur - newest <= 3 * 3600) last = newest;  // server's data ends a little before our clock
         k = 0;
         cJSON_ArrayForEach(e, pph) {
@@ -380,14 +383,16 @@ static inline bool rg_parse_rf(const char *buf, size_t len, int64_t now, rg_snap
             if (t % 3600) continue;
             int64_t idx = (t - (last - (RG_HOURS - 1) * 3600)) / 3600;
             if (idx < 0 || idx >= RG_HOURS) continue;
-            uint64_t sum = (uint64_t)s->hours[idx] + (uint64_t)c;     // duplicate buckets add up, saturating
-            s->hours[idx] = sum > 0xFFFFFFFFu ? 0xFFFFFFFFu : (uint32_t)sum;
+            uint64_t sum = (uint64_t)hours[idx] + (uint64_t)c;        // duplicate buckets add up, saturating
+            hours[idx] = sum > 0xFFFFFFFFu ? 0xFFFFFFFFu : (uint32_t)sum;
         }
-        s->hours_n = RG_HOURS; s->last_hour = last; s->per_hour = s->hours[RG_HOURS - 1];
     }
     const cJSON *snr = cJSON_GetObjectItemCaseSensitive(root, "snr");
-    double v; s->snr_ok = cJSON_IsObject(snr) && rg_num(snr, "avg", -40, 40, &v);
-    s->snr_avg = s->snr_ok ? (float)v : 0;
+    double v; bool snr_ok = cJSON_IsObject(snr) && rg_num(snr, "avg", -40, 40, &v);
     cJSON_Delete(root);
-    return newest != 0 || s->snr_ok;
+    if (!newest && !snr_ok) return false;                           // nothing usable: the caller keeps its old values
+    memcpy(s->hours, hours, sizeof hours);
+    s->hours_n = newest ? RG_HOURS : 0; s->last_hour = last; s->per_hour = newest ? hours[RG_HOURS - 1] : 0;
+    s->snr_ok = snr_ok; s->snr_avg = snr_ok ? (float)v : 0;
+    return true;
 }

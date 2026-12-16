@@ -139,6 +139,17 @@ int main() {
     bool sorted = true; for (int i = 1; i < s.n; i++) if (s.nodes[i].today > s.nodes[i - 1].today) sorted = false;
     uint32_t mx = 0; for (int i = 0; i < 150; i++) if ((uint32_t)((i * 7919) % 1000) > mx) mx = (uint32_t)((i * 7919) % 1000);
     CHECK(sorted && s.nodes[0].today == mx, "top kept sorted (%u)", s.nodes[0].today);
+    // a reply that fills most of the limit may have been cut (the server drops hidden nodes after the cut): "at least";
+    // invalid entries still count toward that, and a short reply is exact
+    for (int cnt : {RG_LIST_LIMIT * 9 / 10, RG_LIST_LIMIT * 9 / 10 - 1}) {
+        std::string r = "[";
+        for (int i = 0; i < cnt; i++) r += i ? ",{\"public_key\":\"bad\"}" : "{\"public_key\":\"bad\"}";
+        r += "]";
+        CHECK(nodes(r, 0, &s) && s.raw_n == 0 && s.saturated == (cnt >= RG_LIST_LIMIT * 9 / 10), "saturation at %d", cnt);
+    }
+    // an rf reply with nothing usable leaves the previous hours and SNR alone (the caller keeps the old section)
+    CHECK(rf(rfs, 0, &s) && s.per_hour == 116, "rf baseline");
+    CHECK(!rf("{\"packetsPerHour\":[{\"hour\":\"bad\",\"count\":1}]}", 0, &s) && s.per_hour == 116 && s.hours_n == RG_HOURS && s.snr_ok, "rf failure keeps old values");
     // every truncation of a real sample is refused or parsed safely (ASan watches the reads)
     for (size_t i = 0; i < bh.size(); i += 7) { rg_snap_t *x = (rg_snap_t *)calloc(1, sizeof *x); nodes(bh.substr(0, i), 0, x); free(x); }
     for (size_t i = 0; i < rfs.size(); i += 5) { rg_snap_t *x = (rg_snap_t *)calloc(1, sizeof *x); rf(rfs.substr(0, i), 0, x); free(x); }

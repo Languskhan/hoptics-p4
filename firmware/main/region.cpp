@@ -16,6 +16,7 @@
 #include "esp_http_client.h"
 #include "esp_crt_bundle.h"
 #include "nvs.h"
+#include "lwip/sockets.h"
 #include "cJSON.h"
 #include "net.h"
 #include "node.h"
@@ -57,31 +58,59 @@ static void cfg_load(void) {
     nvs_close(h);
 }
 
+// ---- reply deadline ----
+// esp_http_client_read() keeps reading until its buffer is full, so a server that drips a byte every few seconds
+// would never trip the per-read timeout. A one-shot timer shuts the socket down at the deadline instead: the
+// blocked read then fails at once. The fd is handed over under a mutex so the timer can never touch a socket
+// that has been closed (and its number reused, e.g. by MQTT).
+#define RG_REPLY_US (20 * 1000000LL)
+static SemaphoreHandle_t s_dl_mx;
+static esp_timer_handle_t s_dl_t;
+static int s_dl_fd = -1;
+static bool s_dl_hit;
+static void dl_fire(void *) {
+    xSemaphoreTake(s_dl_mx, portMAX_DELAY);
+    if (s_dl_fd >= 0) { shutdown(s_dl_fd, SHUT_RDWR); s_dl_hit = true; s_dl_fd = -1; }
+    xSemaphoreGive(s_dl_mx);
+}
+static void dl_arm(int fd) {
+    xSemaphoreTake(s_dl_mx, portMAX_DELAY); s_dl_fd = fd; s_dl_hit = false; xSemaphoreGive(s_dl_mx);
+    if (fd >= 0) esp_timer_start_once(s_dl_t, RG_REPLY_US);
+}
+static bool dl_disarm(void) {                     // true if the deadline cut the reply; call before closing the socket
+    esp_timer_stop(s_dl_t);                       // may already have fired: the fd handover below settles it
+    xSemaphoreTake(s_dl_mx, portMAX_DELAY); s_dl_fd = -1; bool hit = s_dl_hit; xSemaphoreGive(s_dl_mx);
+    return hit;
+}
+
 // ---- one HTTPS GET into buf; returns the body length or -1 with a plain-words reason ----
+// Bounds: connect + TLS handshake within timeout_ms (esp-tls), then headers + body within RG_REPLY_US in total.
+// Content-Length over cap is refused before reading; a chunked or lying reply stops at cap and is refused if more
+// follows; a reply that ends before its declared length or final chunk is refused as cut off.
 static int http_get(esp_http_client_handle_t h, const char *url, char *buf, int cap, char *err, size_t en) {
     if (esp_http_client_set_url(h, url) != ESP_OK) { snprintf(err, en, "Bad address"); return -1; }
     esp_err_t e = esp_http_client_open(h, 0);
     if (e != ESP_OK) { snprintf(err, en, "Can't reach the server (%s)", esp_err_to_name(e)); esp_http_client_close(h); return -1; }
+    dl_arm(esp_http_client_get_socket(h));
     int64_t cl = esp_http_client_fetch_headers(h);
     int st = esp_http_client_get_status_code(h), n = -1;
-    if (cl < 0 && st <= 0) snprintf(err, en, "No reply from the server");
+    if (cl < 0) snprintf(err, en, "No reply from the server");
     else if (st != 200) snprintf(err, en, st == 429 ? "Server is busy (HTTP 429)" : st == 404 ? "Not a CoreScope server (HTTP 404)" : "Server answered HTTP %d", st);
     else if (cl > cap) snprintf(err, en, "Reply too large (%lld KB)", (long long)(cl / 1024));
     else {
-        int got = 0; int64_t t0 = esp_timer_get_time(); bool slow = false;
+        int got = 0;
         while (got < cap) {
             int r = esp_http_client_read(h, buf + got, cap - got);
             if (r <= 0) break;
             got += r;
-            if (esp_timer_get_time() - t0 > 20000000) { slow = true; break; }
         }
         char x;
-        if (slow) snprintf(err, en, "Reply took too long");
-        else if (got >= cap && esp_http_client_read(h, &x, 1) > 0) snprintf(err, en, "Reply too large (over %d KB)", cap / 1024);
+        if (got >= cap && esp_http_client_read(h, &x, 1) > 0) snprintf(err, en, "Reply too large (over %d KB)", cap / 1024);
         else if (!esp_http_client_is_complete_data_received(h)) snprintf(err, en, "Reply was cut off");
         else if (got == 0) snprintf(err, en, "Empty reply");
         else n = got;
     }
+    if (dl_disarm()) { snprintf(err, en, "Reply took too long"); n = -1; }
     esp_http_client_close(h);
     return n;
 }
@@ -128,7 +157,7 @@ static void cycle(char *buf, bool fresh_source) {
                                      : rg_parse_rf(buf, (size_t)n, now, s_work);
                     if (!good) snprintf(e1, sizeof e1, "Unexpected reply (not CoreScope data?)");
                 }
-                if (good) { ok++; if (step == 0) { s_work->list_ok = true; s_work->list_at = now; } else if (step == 1) { s_work->obs_ok = true; s_work->obs_at = now; } else { s_work->rf_ok = true; s_work->rf_at = now; } }
+                if (good) { ok++; if (step == 0) s_work->list_ok = true; else if (step == 1) s_work->obs_ok = true; else s_work->rf_ok = true; }
                 else {
                     static const char *what[3] = {"Repeaters", "Observers", "Packets"};
                     if (!err[0]) snprintf(err, sizeof err, "%s: %s", what[step], e1);
@@ -156,6 +185,9 @@ static void cycle(char *buf, bool fresh_source) {
     UNLOCK();
 }
 
+// esp_http_client + mbedTLS handshake (certificate-bundle check) on top of cycle()'s ~1.3 KB of locals. MQTT's TLS
+// task gets by with 6 KB here; 10 KB leaves margin, and the low-water mark is logged so it can be checked.
+#define RG_STACK 10240
 static uint32_t backoff_s(uint32_t fails) { uint32_t s = 60u << (fails > 5 ? 5 : fails - 1); return s > RG_BG_S ? RG_BG_S : s; }
 
 static void region_task(void *) {
@@ -186,6 +218,9 @@ static void region_task(void *) {
         LOCK(); s_cfg_new = false; s_st.next_s = 0; UNLOCK();
         last_try = now;
         cycle(buf, fresh);
+        static UBaseType_t low = UINT32_MAX;
+        UBaseType_t hw = uxTaskGetStackHighWaterMark(NULL);
+        if (hw < low) { low = hw; ESP_LOGI(TAG, "stack low-water %u of %u bytes free", (unsigned)hw, (unsigned)RG_STACK); }
     }
 }
 
@@ -195,11 +230,14 @@ extern "C" void region_start(void) {
     cJSON_Hooks hk = { js_malloc, js_free };
     cJSON_InitHooks(&hk);
     s_lock = xSemaphoreCreateMutex();
+    s_dl_mx = xSemaphoreCreateMutex();
+    esp_timer_create_args_t ta = {}; ta.callback = dl_fire; ta.name = "rg_dl";
+    if (!s_dl_mx || esp_timer_create(&ta, &s_dl_t) != ESP_OK) { ESP_LOGE(TAG, "no timer"); return; }
     s_pub = (rg_snap_t *)heap_caps_calloc(1, sizeof(rg_snap_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     s_work = (rg_snap_t *)heap_caps_calloc(1, sizeof(rg_snap_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (!s_lock || !s_pub || !s_work) { ESP_LOGE(TAG, "no memory"); return; }
     cfg_load();
-    if (xTaskCreatePinnedToCore(region_task, "region", 8192, NULL, 2, &s_task, 0) != pdPASS) { s_task = NULL; ESP_LOGE(TAG, "task not started"); }
+    if (xTaskCreatePinnedToCore(region_task, "region", RG_STACK, NULL, 2, &s_task, 0) != pdPASS) { s_task = NULL; ESP_LOGE(TAG, "task not started"); }
 }
 extern "C" void region_set_visible(bool on) {
     if (!s_lock) return;
