@@ -171,6 +171,23 @@ static void fieldtest_tests(void) {
     ft_stats(v, 0, false, 0, 0, scr, &st); CHECK(st.n == 0 && st.best == -1 && st.far == -1 && !st.have_up, "empty");
     ft_stats(v + 2, 1, true, 38000000, -121000000, scr, &st); CHECK(st.ok == 0 && st.succ_pct == 0 && st.far == -1 && !st.have_up, "no replies");
     ft_stats(v, 2, false, 0, 0, scr, &st); CHECK(st.far == -1 && fabs(st.med_up - 1.25f) < 1e-6, "no start: no distance; median of 2 = %f", st.med_up);
+    // what the cap does over time (setup screen): SMF numbers, trace 396 ms, who hears me 355 ms
+    int sk, nd;
+    ft_plan(396, 0, 60, &sk, &nd); CHECK(sk == 0 && nd == 0, "trace 60 s fits (%d %d)", sk, nd);
+    ft_plan(396, 0, 30, &sk, &nd); CHECK(sk >= 20 && sk <= 30 && nd == 0, "trace 30 s: about 1 in 4 skipped (%d)", sk);
+    ft_plan(396, 355, 30, &sk, &nd); CHECK(sk >= 20 && sk <= 30 && nd == 100, "trace+heard 30 s: traces first (%d %d)", sk, nd);
+    ft_plan(396, 355, 60, &sk, &nd); CHECK(sk == 0 && nd >= 40 && nd <= 60, "trace+heard 60 s: trace always, heard sometimes left out (%d %d)", sk, nd);
+    ft_plan(396, 355, 120, &sk, &nd); CHECK(sk == 0 && nd == 0, "trace+heard 2 min fits (%d %d)", sk, nd);
+    ft_plan(0, 355, 30, &sk, &nd); CHECK(sk == 0 && nd == 0, "heard alone waits for its minute (%d %d)", sk, nd);
+    ft_plan(0, 0, 30, &sk, &nd); CHECK(sk == 0 && nd == 0, "nothing");
+    ft_plan(7000, 0, 300, &sk, &nd); CHECK(sk == 100, "one ping over the whole budget: always skipped (%d)", sk);
+    // telling the session's trace from a hand trace in the shared slot
+    const uint8_t tg[6] = {0x3A, 0x6F, 1, 2, 3, 4};
+    const uint8_t d1[2] = {0x3A, 0x6F}, r3[6] = {0x11, 0x22, 0x3A, 0x6F, 0x11, 0x22}, x3[6] = {0x11, 0x22, 0x94, 0xD1, 0x11, 0x22};
+    CHECK(ft_trace_to(d1, 1, 2, 24, tg) && ft_trace_to(r3, 3, 2, 24, tg), "direct and 2-hop traces to the target");
+    CHECK(!ft_trace_to(x3, 3, 2, 24, tg) && !ft_trace_to(r3, 2, 2, 24, tg) && !ft_trace_to(r3, 3, 3, 24, tg) && !ft_trace_to(r3, 0, 2, 24, tg) &&
+          !ft_trace_to(r3, 25, 2, 24, tg) && !ft_trace_to(NULL, 1, 2, 24, tg), "other target, even length, bad code size or count");
+    const uint8_t h1[3] = {0x11, 0x3A, 0x11}; CHECK(ft_trace_to(h1, 3, 1, 24, tg), "1-byte codes");
 }
 // ==== [/FT] ====
 

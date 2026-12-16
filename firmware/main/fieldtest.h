@@ -24,7 +24,9 @@
 
 enum { FT_T_TRACE = 1, FT_T_HEARD = 2 };                                       // test bits
 enum { FT_IDLE = 0, FT_RUN, FT_PAUSED, FT_DONE };                              // session state
-enum { FT_W_NONE = 0, FT_W_GPS, FT_W_AIR, FT_W_RATE, FT_W_BUSY };              // why the next ping waits
+// why the next ping waits: RATE = the once-a-minute "who hears me" limit; MANUAL = a Trace or Nearby request made
+// by hand is using the radio (the session waits for it, then carries on)
+enum { FT_W_NONE = 0, FT_W_GPS, FT_W_AIR, FT_W_RATE, FT_W_MANUAL };
 enum { FT_END_NONE = 0, FT_END_USER, FT_END_TIME, FT_END_RADIO, FT_END_FULL };   // why it stopped
 enum { FT_TR_NONE = 0, FT_TR_OK, FT_TR_NOREPLY, FT_TR_NOROUTE, FT_TR_NOTSENT };  // trace result per sample
 enum { FT_SD_OFF = 0, FT_SD_OK, FT_SD_NOCARD, FT_SD_ERR, FT_SD_FULL };        // CSV logging state
@@ -61,6 +63,7 @@ typedef struct {
 
 typedef struct {
     uint32_t seq;                 // bumps on every change below
+    uint32_t gen;                 // session number (changes when a new session starts)
     uint8_t state, wait, end, sd;
     ft_cfg_t cfg;
     uint32_t n, ok, skipped_air;  // samples recorded, with a reply, pings skipped for the airtime cap
@@ -84,6 +87,8 @@ void ft_start(const ft_cfg_t *cfg);
 void ft_pause(bool pause);
 void ft_stop(void);
 void ft_get_status(ft_status_t *out);
+// True while a session is running or paused (cheap; for the manual Trace / Nearby pop-ups to say so).
+bool ft_active(void);
 // Copy samples with idx > since, oldest first (at most max). Returns the count.
 int ft_get_samples(ft_sample_t *out, int max, uint32_t since);
 // Saved sessions on the SD card, newest first. Returns the count (0 if no card).

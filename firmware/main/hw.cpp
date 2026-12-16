@@ -8,6 +8,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "freertos/queue.h"
+#include "freertos/semphr.h"
 #include "esp_log.h"
 #include "esp_check.h"
 #include "esp_timer.h"
@@ -276,8 +277,13 @@ bool hw_sd_ok(void) { return s_sd_ok; }
 // must NOT start or stop it again (Espressif host_sdcard_with_hosted example / IDF issue 16233).
 static esp_err_t sd_host_init_noop(void) { return ESP_OK; }
 static esp_err_t sd_host_deinit_noop(void) { return ESP_OK; }
+// Called from the map tile task (boot-time retries) and the field test logger: one mount at a time, and a caller
+// that waited behind another one sees its result. Never held across anything but the mount itself.
 bool hw_sd_mount(void) {
     if (s_sd_ok) return true;
+    static SemaphoreHandle_t m = xSemaphoreCreateMutex();   // C++ local static: created once, thread-safe
+    if (!m || xSemaphoreTake(m, pdMS_TO_TICKS(15000)) != pdTRUE) return s_sd_ok;
+    if (s_sd_ok) { xSemaphoreGive(m); return true; }
     esp_vfs_fat_sdmmc_mount_config_t mc = {};
     mc.format_if_mount_failed = false; mc.max_files = 4; mc.allocation_unit_size = 16 * 1024;
     sdmmc_slot_config_t sc = SDMMC_SLOT_CONFIG_DEFAULT();
@@ -289,5 +295,6 @@ bool hw_sd_mount(void) {
     esp_err_t e = esp_vfs_fat_sdmmc_mount("/sd", &h, &sc, &mc, &card);
     if (e == ESP_OK) { s_sd_ok = true; ESP_LOGI(TAG, "SD card mounted at /sd"); }
     else ESP_LOGW(TAG, "SD card not ready (%s)", esp_err_to_name(e));
+    xSemaphoreGive(m);
     return s_sd_ok;
 }
