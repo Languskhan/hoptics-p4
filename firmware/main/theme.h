@@ -13,6 +13,7 @@ typedef struct {
     uint8_t card_opa;      // card fill opacity over the background (LV_OPA_*); 255 = solid
     bool grid;             // draw the hex-grid / mesh background
     bool hud;              // HUD details: corner brackets, Oxanium headings, glow accents
+    bool night;            // night vision: map tiles drawn in red and map markers in the palette (nothing bright)
 } hx_theme_t;
 
 #ifdef __cplusplus

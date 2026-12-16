@@ -147,8 +147,8 @@ void build_settings(lv_obj_t *pg) {
         lv_obj_t *sw = lv_obj_create(b);                            // swatch: that theme's background with its accent
         lv_obj_set_pos(sw, 10, 13); lv_obj_set_size(sw, 18, 18); no_click(sw);
         lv_obj_set_style_bg_color(sw, lv_color_hex(t->bg), 0); lv_obj_set_style_bg_opa(sw, LV_OPA_COVER, 0);
-        lv_obj_set_style_border_width(sw, 3, 0); lv_obj_set_style_border_color(sw, lv_color_hex(t->acc), 0); lv_obj_set_style_radius(sw, 3, 0);
-        if (t != hx_th()) lv_obj_set_style_border_opa(sw, LV_OPA_40, 0);   // other themes dimmed (keeps Night red free of bright colours)
+        lv_obj_set_style_border_width(sw, 3, 0); lv_obj_set_style_border_color(sw, hx_th()->night ? C_DIM : lv_color_hex(t->acc), 0); lv_obj_set_style_radius(sw, 3, 0);
+        if (t != hx_th()) lv_obj_set_style_border_opa(sw, LV_OPA_40, 0);   // other themes dimmed (Night red shows no other accents)
         lv_obj_t *l = text(b, &hx_f14, C_DIM, 36, 0, t->name); lv_obj_align(l, LV_ALIGN_LEFT_MID, 36, 0);
         lv_obj_add_event_cb(b, theme_cb, LV_EVENT_CLICKED, (void *)(intptr_t)i);
         s_th_chip[i] = b;
@@ -309,7 +309,7 @@ static void wifi_refresh(uint64_t now_ms) {
     else if (ns.connected) snprintf(b, sizeof b, "Connected to %s\nDashboard: https://%s", ns.ssid, ns.ip);
     else if (!ns.have_creds) snprintf(b, sizeof b, "No network chosen yet.");
     else snprintf(b, sizeof b, "%s\n%s", ns.ssid, ns.note[0] ? ns.note : "Joining...");
-    lv_label_set_text(w_status, b);
+    set_text_if(w_status, b);
     if (esp_timer_get_time() < s_code_shown_until) {
         char fp[64]; web_get_fingerprint(fp, sizeof fp);
         web_get_code(code, sizeof code);
