@@ -516,7 +516,8 @@ private:
         if (!tx && s_st.clock_set && pkt->isRouteFlood())                                       // [C] heard history
             hh_mark_relays(pkt->path, p.hops, p.hash_size, getRTCClock()->getCurrentTime());
         xSemaphoreTake(s_lock, portMAX_DELAY);
-        if (!tx && s_watch_n && s_st.clock_set && p.hash_size >= 2 && p.hash_size <= 3 && p.hops > 0 &&
+        // flood paths list who already relayed; a direct packet's path lists hops still ahead, so it proves nothing
+        if (!tx && s_watch_n && s_st.clock_set && pkt->isRouteFlood() && p.hash_size >= 2 && p.hash_size <= 3 && p.hops > 0 &&
             (int)p.hops * p.hash_size <= MAX_PATH_SIZE) {
             uint32_t now = getRTCClock()->getCurrentTime();
             for (int h = 0; h < p.hops; h++) {
