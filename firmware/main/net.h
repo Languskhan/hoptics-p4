@@ -14,6 +14,8 @@ typedef struct {
     char ssid[33];
     char ip[16];
     char note[48];       // last problem, plain words ("" if none)
+    uint32_t drops;      // times Wi-Fi dropped since boot
+    uint32_t rejoins;    // times the uplink watchdog asked for a fresh join
 } net_status_t;
 
 typedef struct { char ssid[33]; int8_t rssi; uint8_t auth; bool secure_ok; } net_ap_t;
@@ -27,6 +29,7 @@ void net_scan(void);                             // async; results via net_scan_
 int  net_scan_results(net_ap_t *out, int max);   // -1 while a scan is running
 void net_connect(const char *ssid, const char *pass);   // saves and connects
 void net_forget(void);
+void net_rejoin(void);                           // drop and rejoin the saved network (uplink watchdog)
 void net_get_status(net_status_t *out);
 #ifdef __cplusplus
 }

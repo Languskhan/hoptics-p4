@@ -19,7 +19,7 @@
 
 static const char *TAG = "NET";
 
-enum { N_ENABLE, N_SCAN, N_CONNECT, N_FORGET };
+enum { N_ENABLE, N_SCAN, N_CONNECT, N_FORGET, N_REJOIN };
 typedef struct { uint8_t op; bool flag; char ssid[33]; char pass[65]; } ncmd_t;
 
 static QueueHandle_t s_q;
@@ -70,6 +70,7 @@ static void on_event(void *, esp_event_base_t base, int32_t id, void *data) {
             return;
         }
         bool was = s_st.connected;
+        if (was) s_st.drops++;
         s_st.connected = false; s_st.ip[0] = 0;
         if (r == WIFI_REASON_AUTH_FAIL || r == WIFI_REASON_4WAY_HANDSHAKE_TIMEOUT || r == WIFI_REASON_HANDSHAKE_TIMEOUT ||
             r == WIFI_REASON_CONNECTION_FAIL)
@@ -181,6 +182,12 @@ static void net_task(void *) {
                 s_st.enabled = true; save();
                 if (!s_started) do_enable(true); else { s_backoff_s = 2; do_connect(); }
                 break;
+            case N_REJOIN:
+                if (s_started && s_st.have_creds) {
+                    xSemaphoreTake(s_lock, portMAX_DELAY); s_st.rejoins++; xSemaphoreGive(s_lock);
+                    s_backoff_s = 2; s_retry_at = 0; do_connect();     // do_connect leaves and joins again
+                }
+                break;
             case N_FORGET:
                 esp_wifi_disconnect(); s_retry_at = 0;
                 xSemaphoreTake(s_lock, portMAX_DELAY); s_st.have_creds = false; s_st.ssid[0] = 0; s_st.connected = false; s_st.ip[0] = 0; xSemaphoreGive(s_lock);
@@ -219,6 +226,7 @@ extern "C" void net_start(void) {
 extern "C" void net_set_enabled(bool on) { ncmd_t c = {}; c.op = N_ENABLE; c.flag = on; post(&c); }
 extern "C" void net_scan(void) { ncmd_t c = {}; c.op = N_SCAN; post(&c); }
 extern "C" void net_forget(void) { ncmd_t c = {}; c.op = N_FORGET; post(&c); }
+extern "C" void net_rejoin(void) { ncmd_t c = {}; c.op = N_REJOIN; post(&c); }
 extern "C" void net_connect(const char *ssid, const char *pass) {
     if (!ssid || !ssid[0] || !pass) return;
     ncmd_t c = {}; c.op = N_CONNECT;

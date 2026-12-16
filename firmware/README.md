@@ -2,7 +2,7 @@
 
 A native ESP-IDF MeshCore companion for the CrowPanel Advanced 10.1" (ESP32-P4 rev v1.3) with the SX1262 module. No Arduino framework is used.
 
-**Status: 0.3.4-alpha.** Adds an MQTT observer (LetsMesh + a custom server such as SacMesh) and a live map with SD tile cache. Adds Wi-Fi (via the C6), an HTTPS dashboard with an access code, and Wi-Fi updates that need an on-screen Install tap and roll back on failure. Confirmed on the SMF mesh: it receives packets, its adverts reach other nodes, and GPS fix and time work.
+**Status: 0.4.3-alpha.** Console with ops-overview Home, live map, My fleet, MQTT observer (LetsMesh + a custom server such as SacMesh), Wi-Fi, an HTTPS dashboard and Wi-Fi updates with rollback. 0.4.3 makes the uplinks heal themselves, stops false fleet alarms and adds restart/memory diagnostics to the web page.
 
 ## Features
 - **MeshCore core:** pinned at commit `75b04ef` (vendored in `components/meshcore`), with direct messages, channels and contacts
@@ -21,6 +21,7 @@ A native ESP-IDF MeshCore companion for the CrowPanel Advanced 10.1" (ESP32-P4 r
 4. Use **Chat** for channels, and tap a contact under **Contacts** to send a direct message.
 
 ## Build
+`main/fonts/emoji20.bin` is generated, not committed: `python3 tools/gen_emoji.py <noto-emoji>/2D/png/72 main/fonts/emoji20.bin 20` (Noto Emoji, Apache-2.0).
 ```
 . $IDF_PATH/export.sh        # ESP-IDF v5.5.6
 idf.py build
@@ -35,6 +36,12 @@ Partition layout (`partitions.csv`): NVS 256 KB, two 5 MB app slots, 5.7 MB stor
 
 ## Tests
 `test/run.sh` runs host tests under ASan/UBSan. They cover base64, hashtag channel keys and HMAC, all checked against Python.
+
+## Uplinks and fleet status (0.4.3)
+- **Uplink self-heal:** an MQTT server that stays down for 3 minutes gets a fresh client (new DNS lookup, TLS session and login). If every server is down for 10 minutes while Wi-Fi still has an address, the Console rejoins Wi-Fi (at most once per 10 minutes).
+- **Uplink alerts:** shown only after a server has been down for 2 minutes, with the real reason (e.g. "Connection failed: ...") and how long.
+- **Fleet:** your repeaters count as heard when they advert *or* when their path hash shows up anywhere in a packet's path (2- and 3-byte hashes). Relay times are saved, so a restart doesn't forget them. "Quiet" (amber) after 6 h, "Not heard" (red, needs you) after 49 h, since stock repeaters flood an advert only every 47 h.
+- **Diagnostics:** the web page shows the last restart reasons, the lowest free internal RAM, Wi-Fi drops and how often each uplink dropped.
 
 ## Security notes
 - **Input handling:** all received text is sanitized before display; packet buffers are fixed-size and length-checked.

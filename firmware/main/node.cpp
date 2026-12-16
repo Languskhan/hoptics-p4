@@ -144,6 +144,7 @@ static SemaphoreHandle_t s_lock;
 static hx_status_t s_st;
 EXT_RAM_BSS_ATTR static hx_msg_t s_msgs[HX_MSG_HIST]; static uint32_t s_msg_next_id = 1; static int s_msg_head = 0, s_msg_count = 0;
 static hx_pkt_t s_pkts[HX_PKT_HIST]; static int s_pkt_head = 0, s_pkt_count = 0;
+static uint8_t s_watch[HX_WATCH_MAX][6]; static uint32_t s_watch_seen[HX_WATCH_MAX]; static int s_watch_n;   // under s_lock
 static uint32_t s_changes = 0;                        // bumped atomically, read by the UI
 static inline void bump(void) { __atomic_add_fetch(&s_changes, 1, __ATOMIC_RELAXED); }
 
@@ -448,6 +449,14 @@ private:
             }
         }
         xSemaphoreTake(s_lock, portMAX_DELAY);
+        if (!tx && s_watch_n && s_st.clock_set && p.hash_size >= 2 && p.hash_size <= 3 && p.hops > 0 &&
+            (int)p.hops * p.hash_size <= MAX_PATH_SIZE) {
+            uint32_t now = getRTCClock()->getCurrentTime();
+            for (int h = 0; h < p.hops; h++) {
+                const uint8_t *hh = pkt->path + h * p.hash_size;
+                for (int w = 0; w < s_watch_n; w++) if (!memcmp(s_watch[w], hh, p.hash_size)) s_watch_seen[w] = now;
+            }
+        }
         s_pkts[s_pkt_head] = p; s_pkt_head = (s_pkt_head + 1) % HX_PKT_HIST; if (s_pkt_count < HX_PKT_HIST) s_pkt_count++;
         bump();
         xSemaphoreGive(s_lock);
@@ -602,6 +611,26 @@ extern "C" int hx_get_messages(hx_msg_t *out, int max, uint32_t since) {
     }
     xSemaphoreGive(s_lock);
     return n;
+}
+extern "C" void hx_set_watch(const uint8_t pub6[][6], int n) {
+    if (n < 0) n = 0;
+    if (n > HX_WATCH_MAX) n = HX_WATCH_MAX;
+    uint8_t w[HX_WATCH_MAX][6]; uint32_t seen[HX_WATCH_MAX] = {0};
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    for (int i = 0; i < n; i++) {                                // keep what we already saw for devices still listed
+        memcpy(w[i], pub6[i], 6);
+        for (int k = 0; k < s_watch_n; k++) if (!memcmp(s_watch[k], pub6[i], 6)) { seen[i] = s_watch_seen[k]; break; }
+    }
+    memcpy(s_watch, w, sizeof w); memcpy(s_watch_seen, seen, sizeof seen); s_watch_n = n;
+    xSemaphoreGive(s_lock);
+}
+extern "C" void hx_get_watch_seen(const uint8_t pub6[][6], int n, uint32_t *seen) {
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    for (int i = 0; i < n; i++) {
+        seen[i] = 0;
+        for (int k = 0; k < s_watch_n; k++) if (!memcmp(s_watch[k], pub6[i], 6)) { seen[i] = s_watch_seen[k]; break; }
+    }
+    xSemaphoreGive(s_lock);
 }
 extern "C" int hx_get_packets(hx_pkt_t *out, int max) {
     int n = 0;
