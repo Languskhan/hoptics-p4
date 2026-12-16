@@ -1,7 +1,7 @@
 # Hoptics P4 UI simulator
 
 Runs the real console UI (`main/ui*.cpp`, `theme.cpp`, `fonts.cpp`, `fonts/*`, `hx_logo.c`, `map.cpp`) on a Linux
-host against LVGL 9.1, with a headless 1024x600 RGB565 display (partial rendering, like the panel), a scripted touch
+host against LVGL 9.3, with a headless 1024x600 RGB565 display (partial rendering, like the panel), a scripted touch
 screen and fake node data. It renders every page and pop-up in all five themes to PNG and checks that taps land.
 Nothing in `main/` is changed for it: every ESP-IDF, FreeRTOS, NVS and node API the UI calls has a stand-in here.
 
@@ -26,7 +26,7 @@ Options (environment variables):
 | Variable | Default | What |
 |---|---|---|
 | `FW` | the `firmware/` this script sits in | firmware tree to render (point it at another worktree) |
-| `LVGL_DIR` | `/tmp/p4b/deps/lvgl__lvgl` | LVGL 9.1 source (read only, never modified) |
+| `LVGL_DIR` | `/tmp/p4b/deps/lvgl__lvgl` | LVGL 9.3 source (read only, never modified) |
 | `BUILD` | `/tmp/hx_sim_build_<hash of FW>` | object files |
 | `THEMES` | `0 1 2 3 4` | themes for `pages.txt` |
 | `JOBS` | `2` | compile jobs |
@@ -52,12 +52,17 @@ One command per line, `#` starts a comment. Simulated time only moves when a com
 | `trace NAME` | trace to the first contact whose name contains NAME (answer comes back after 1.8 s) |
 | `nearby` | open "who hears me" (answers arrive every 0.7 s) |
 | `confirm` | open a sample two-button confirmation dialog |
+| `repstat NAME` | open the repeater stats pop-up for the first contact whose name contains NAME |
+| `fieldtest` | open the field test view (set-up, live or results, from the fake state: `set ft`) |
 | `close` | close pop-ups (deletes message boxes, taps outside other pop-ups) |
 | `msg dm\|chan FROM TEXT` | an incoming message, as if heard on the air |
 | `set gps\|clock\|wifi\|named 0\|1` | turn the fake GPS fix, clock, Wi-Fi link, node name on or off |
 | `set ota 0..4` | fake OTA state (2 = waiting for Install on the screen, 3 = installing) |
+| `set ft 0..3` | fake field test: 0 idle (set-up), 1 running (default, 25 samples), 2 paused, 3 finished (results) |
+| `set rs N` | repeater stats job (for Placerville RPT) in `repstat.h` state N: 2 waiting for login (default), 4 done, 5 no answer, 6 refused... |
 | `inspect X Y` | print every visible object under X,Y with its size and text (layout debugging) |
 | `expect_page NAME`, `expect_toast TEXT`, `expect_tap click\|noclick`, `expect_backlight PCT`, `expect_clicks N` | checks (PASS/FAIL) |
+| `expect_text TEXT`, `expect_no_text TEXT` | a visible label on the screen or the top layer contains TEXT (or none does) |
 | `echo TEXT` | print a note in the log |
 
 Screen coordinates: the rail is x 0..95 (buttons centred at x 48, y 88, 156, 224, 292, 360, 428, 496, 564),
@@ -84,6 +89,12 @@ All of it is in `src/sim_data.cpp` and is the same every run:
   repeaters in `RPT[]`)
 - messages: `make_messages()` (channels `CHANS[]`, DMs, one failed send, one with heard-by repeats)
 - node status (`hx_get_status`), Wi-Fi (`net_*`), MQTT slots, web/OTA, trace and discover answers: further down
+- repeater stats (`src/sim_repstat.cpp`): Folsom Lake RPT has two readings (deltas), Auburn Ridge RPT one, Placerville RPT a
+  login in flight; "Get stats" runs a 3 s fake exchange
+- field test (`src/sim_fieldtest.cpp`): 25 samples against Folsom Lake RPT along a route east of Sacramento, with a dead
+  stretch and one sample without a GPS fix
+- region feed (`src/sim_region.cpp`): a live.sacmesh.org-shaped snapshot; `RG_MODE=1..4` (environment) for loading,
+  error, empty and stale
 
 Add a contact by adding a line to `FC[]`; change what the node reports in `hx_get_status()`. If the firmware gains a
 new function the UI calls, the link step names it: add a stand-in to `sim_data.cpp` (data) or `sim_platform.cpp`
@@ -92,9 +103,10 @@ new function the UI calls, the link step names it: add a stand-in to `sim_data.c
 ## Files
 
 - `run.sh`: build + run + contact sheet; `Makefile`: the build (LVGL objects are compiled once per build dir)
-- `src/sim_main.cpp`: display, touch, script runner, PNG writer
+- `src/sim_main.cpp`: display, touch, script runner, PNG writer (uses LVGL's private class header for widget names)
 - `src/sim_platform.cpp`: simulated clock, in-memory NVS, logging; `src/sim_data.cpp`: fake node, Wi-Fi, MQTT, web, hardware
-- `include/`: stand-in ESP-IDF/FreeRTOS headers and `sim_kconfig.h` (the firmware's LVGL settings, with plain malloc)
+- `include/`: stand-in ESP-IDF/FreeRTOS headers and `sim_kconfig.h` (the firmware's LVGL 9.3 Kconfig values from a
+  build's `sdkconfig`, with plain malloc and LVGL warnings on)
 - `scripts/pages.txt` (every theme), `scripts/taps.txt`, `scripts/power.txt` (theme 0)
 - `contact_sheet.py`: needs Python 3 with Pillow
 

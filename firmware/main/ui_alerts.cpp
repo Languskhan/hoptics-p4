@@ -125,8 +125,8 @@ static lv_obj_t *alert_card(const char *icon, lv_color_t c, const char *tag, con
     lv_obj_set_style_pad_all(ib, 0, 0); no_click(ib);
     lv_obj_t *il = text(ib, &hx_f24, c, 0, 0, icon); lv_obj_center(il);
     lv_obj_t *tg = text(k, &hx_mono12, c, 92, 14, tag); lv_obj_set_style_text_letter_space(tg, 1, 0);
-    lv_obj_t *ti = text(k, &hx_ox18, C_TEXT, 92, 32, title); lv_obj_set_width(ti, 500); lv_label_set_long_mode(ti, LV_LABEL_LONG_MODE_DOTS);
-    lv_obj_t *su = text(k, &hx_f14, C_DIM, 92, 60, sub); lv_obj_set_width(su, 500); lv_label_set_long_mode(su, LV_LABEL_LONG_MODE_DOTS);
+    lv_obj_t *ti = text(k, &hx_ox18, C_TEXT, 92, 32, title); one_line(ti, 500);
+    lv_obj_t *su = text(k, &hx_f14, C_DIM, 92, 60, sub); one_line(su, 500);
     if (i >= 0 && i < ATTN_MAX) { al_ti[i] = ti; al_su[i] = su; }
     return k;
 }
@@ -189,7 +189,7 @@ static void alerts_render(void) {
 void build_alerts(lv_obj_t *pg) {
     text(pg, &hx_ox24, C_TEXT, 16, 10, "Alerts");
     al_sub = text(pg, &hx_mono12, C_DIM, 120, 21, "");
-    lv_obj_set_width(al_sub, 640); lv_label_set_long_mode(al_sub, LV_LABEL_LONG_MODE_DOTS);
+    one_line(al_sub, 640);
     al_unmute = button(pg, CONTENT_W - 12 - 140, 6, 140, 44, "Unmute all", unmute_cb, NULL, false);
     lv_obj_set_style_text_font(lv_obj_get_child(al_unmute, 0), &hx_f16, 0);
     lv_obj_add_flag(al_unmute, LV_OBJ_FLAG_HIDDEN);

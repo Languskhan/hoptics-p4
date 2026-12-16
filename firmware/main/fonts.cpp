@@ -22,6 +22,8 @@ static lv_image_dsc_t *s_dsc;
 static uint32_t cp_at(uint32_t i) { const uint8_t *p = s_cp + 4 * i; return p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24; }
 static const void *emoji_cb(const lv_font_t *, uint32_t u, uint32_t, int32_t *ofs_y, void *) {
     if (u < 0x203C) return NULL;
+    // plain check / ballot marks (not in Montserrat or the emoji set): draw the emoji forms instead of a box
+    if (u == 0x2713) u = 0x2714; else if (u == 0x2717 || u == 0x2718) u = 0x2716;
     uint32_t lo = 0, hi = s_n;
     while (lo < hi) { uint32_t m = (lo + hi) / 2, c = cp_at(m); if (c == u) { *ofs_y = -3; return &s_dsc[m]; } if (c < u) lo = m + 1; else hi = m; }
     return NULL;

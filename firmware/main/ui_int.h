@@ -78,6 +78,9 @@ void bg_color_if(lv_obj_t *o, lv_color_t c);
 lv_color_t snr_color(float snr);                 // received SNR: >= 0 dB good, -7..0 amber, below -7 red
 lv_obj_t *box(lv_obj_t *p, int x, int y, int w, int h, lv_color_t bg);
 lv_obj_t *text(lv_obj_t *p, const lv_font_t *f, lv_color_t c, int x, int y, const char *t);
+// One-line label cut with "...": width w, height one line of its font. (DOTS alone only cuts when the height is
+// fixed; with the default content height a long text wraps onto a second line instead.) Set the font first.
+void one_line(lv_obj_t *l, int32_t w);
 lv_obj_t *button(lv_obj_t *p, int x, int y, int w, int h, const char *t, lv_event_cb_t cb, void *ud, bool primary);
 lv_obj_t *field(lv_obj_t *p, int x, int y, int w, const char *placeholder, int maxlen);
 lv_obj_t *panel(lv_obj_t *p, int x, int y, int w, int h);

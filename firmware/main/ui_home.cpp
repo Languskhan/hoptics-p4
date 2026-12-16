@@ -58,7 +58,7 @@ static lv_obj_t *kpi_build(lv_obj_t *pg, int i, const char *title, lv_color_t sp
     k->val = lv_label_create(row); lv_obj_set_style_text_font(k->val, &hx_ox32, 0); lv_obj_set_style_text_color(k->val, C_ACC, 0); lv_label_set_text(k->val, "-");
     k->unit = lv_label_create(row); lv_obj_set_style_text_font(k->unit, &hx_f14, 0); lv_obj_set_style_text_color(k->unit, C_DIM, 0);
     lv_obj_set_style_pad_bottom(k->unit, 5, 0); lv_label_set_text(k->unit, "");
-    k->sub = text(t, &hx_mono12, C_MUTE, 0, 48, ""); lv_obj_set_width(k->sub, 152); lv_label_set_long_mode(k->sub, LV_LABEL_LONG_MODE_DOTS);
+    k->sub = text(t, &hx_mono12, C_MUTE, 0, 48, ""); one_line(k->sub, 152);
     lv_obj_t *c = lv_chart_create(t);
     lv_obj_set_pos(c, 0, 64); lv_obj_set_size(c, 152, 20);
     lv_chart_set_type(c, LV_CHART_TYPE_LINE); lv_chart_set_point_count(c, SPARK_N); lv_chart_set_div_line_count(c, 0, 0);
@@ -101,10 +101,10 @@ void build_home(lv_obj_t *pg) {
         lv_obj_set_size(d, 8, 8); lv_obj_set_pos(d, 0, 23 + i * 20); lv_obj_set_style_radius(d, 4, 0);
         lv_obj_set_style_border_width(d, 0, 0); lv_obj_set_style_bg_color(d, C_MUTE, 0); no_click(d); h_up_dot[i] = d;
         h_up_name[i] = text(uc, &hx_f14, C_TEXT, 14, 18 + i * 20, i ? "Custom" : "LetsMesh");
-        lv_obj_set_width(h_up_name[i], 84); lv_label_set_long_mode(h_up_name[i], LV_LABEL_LONG_MODE_DOTS);
+        one_line(h_up_name[i], 84);
         h_up_st[i] = text(uc, &hx_mono12, C_MUTE, 0, 20 + i * 20, ""); lv_obj_align(h_up_st[i], LV_ALIGN_TOP_RIGHT, 0, 20 + i * 20);
     }
-    h_up_foot = text(uc, &hx_mono12, C_MUTE, 0, 66, ""); lv_obj_set_width(h_up_foot, 152); lv_label_set_long_mode(h_up_foot, LV_LABEL_LONG_MODE_DOTS);
+    h_up_foot = text(uc, &hx_mono12, C_MUTE, 0, 66, ""); one_line(h_up_foot, 152);
 
     // ---- radar: contacts with a position, around you (tap for the map) ----
     lv_obj_t *r = h_radar = box(pg, 10, 124, 400, 414, C_CARD);
@@ -177,8 +177,8 @@ void build_home(lv_obj_t *pg) {
         lv_obj_set_pos(h_att_bar[i], 0, 0); lv_obj_set_size(h_att_bar[i], 3, 46); lv_obj_set_style_radius(h_att_bar[i], 0, 0);
         lv_obj_set_style_border_width(h_att_bar[i], 0, 0); no_click(h_att_bar[i]);
         h_att_tag[i] = text(b, &hx_mono12, C_BAD, 12, 15, ""); lv_obj_set_width(h_att_tag[i], 92); lv_label_set_long_mode(h_att_tag[i], LV_LABEL_LONG_MODE_CLIP);
-        h_att_title[i] = text(b, &hx_f16, C_TEXT, 110, 4, ""); lv_obj_set_width(h_att_title[i], 360); lv_label_set_long_mode(h_att_title[i], LV_LABEL_LONG_MODE_DOTS);
-        h_att_sub[i] = text(b, &hx_f14, C_DIM, 110, 25, ""); lv_obj_set_width(h_att_sub[i], 360); lv_label_set_long_mode(h_att_sub[i], LV_LABEL_LONG_MODE_DOTS);
+        h_att_title[i] = text(b, &hx_f16, C_TEXT, 110, 4, ""); one_line(h_att_title[i], 360);
+        h_att_sub[i] = text(b, &hx_f14, C_DIM, 110, 25, ""); one_line(h_att_sub[i], 360);
         lv_obj_add_event_cb(b, attn_cb, LV_EVENT_CLICKED, (void *)(intptr_t)i);
         lv_obj_add_flag(b, LV_OBJ_FLAG_HIDDEN);
         h_att_btn[i] = b;
@@ -186,7 +186,7 @@ void build_home(lv_obj_t *pg) {
     h_att_foot = text(h_att, &hx_f14, C_MUTE, 0, 24, "");
     lv_obj_add_flag(h_att_foot, LV_OBJ_FLAG_CLICKABLE); lv_obj_set_ext_click_area(h_att_foot, 16);
     lv_obj_add_event_cb(h_att_foot, goto_cb, LV_EVENT_CLICKED, (void *)(intptr_t)P_ALERTS);
-    lv_obj_set_width(h_att_foot, 478); lv_label_set_long_mode(h_att_foot, LV_LABEL_LONG_MODE_DOTS);
+    one_line(h_att_foot, 478);
 
     // ---- my fleet + live traffic ----
     h_fleet = hud_card(pg, 420, 194, 498, 344, NULL, true);
@@ -204,8 +204,8 @@ void build_home(lv_obj_t *pg) {
         lv_obj_set_style_arc_width(w->arc, 4, LV_PART_MAIN); lv_obj_set_style_arc_width(w->arc, 4, LV_PART_INDICATOR);
         lv_obj_set_style_arc_color(w->arc, C_LINE, LV_PART_MAIN); lv_obj_set_style_arc_color(w->arc, C_GOOD, LV_PART_INDICATOR);
         w->ico = text(o, &hx_f14, C_GOOD, 0, 13, ""); lv_obj_set_width(w->ico, 36); lv_obj_set_style_text_align(w->ico, LV_TEXT_ALIGN_CENTER, 0);
-        w->name = text(o, &hx_f16, C_TEXT, 48, 2, ""); lv_obj_set_width(w->name, 300); lv_label_set_long_mode(w->name, LV_LABEL_LONG_MODE_DOTS);
-        w->sub = text(o, &hx_f14, C_MUTE, 48, 23, ""); lv_obj_set_width(w->sub, 430); lv_label_set_long_mode(w->sub, LV_LABEL_LONG_MODE_DOTS);
+        w->name = text(o, &hx_f16, C_TEXT, 48, 2, ""); one_line(w->name, 300);
+        w->sub = text(o, &hx_f14, C_MUTE, 48, 23, ""); one_line(w->sub, 430);
         w->st = text(o, &hx_ox14, C_DIM, 0, 4, ""); lv_obj_align(w->st, LV_ALIGN_TOP_RIGHT, 0, 4); lv_obj_set_style_text_letter_space(w->st, 1, 0);
         lv_obj_add_flag(o, LV_OBJ_FLAG_HIDDEN);
     }
@@ -494,8 +494,8 @@ void build_map_extras(lv_obj_t *pg) {
     lv_obj_set_pos(m_banner, 12, CONTENT_H - 48 - 36); lv_obj_set_size(m_banner, mw - 24 - 220, 48);
     lv_obj_set_style_bg_color(m_banner, C_CARD, 0); lv_obj_set_style_shadow_width(m_banner, 0, 0);
     lv_obj_set_style_border_width(m_banner, 1, 0); lv_obj_set_style_radius(m_banner, 4, 0);
-    m_banner_l = text(m_banner, &hx_f16, C_TEXT, 0, 0, ""); lv_obj_set_width(m_banner_l, mw - 24 - 220 - 32);
-    lv_label_set_long_mode(m_banner_l, LV_LABEL_LONG_MODE_DOTS); lv_obj_align(m_banner_l, LV_ALIGN_LEFT_MID, 0, 0);
+    m_banner_l = text(m_banner, &hx_f16, C_TEXT, 0, 0, ""); one_line(m_banner_l, mw - 24 - 220 - 32);
+    lv_obj_align(m_banner_l, LV_ALIGN_LEFT_MID, 0, 0);
     lv_obj_add_event_cb(m_banner, goto_cb, LV_EVENT_CLICKED, (void *)(intptr_t)P_ALERTS);   // full list
     lv_obj_add_flag(m_banner, LV_OBJ_FLAG_HIDDEN);
 }

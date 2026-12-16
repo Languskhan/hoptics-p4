@@ -139,7 +139,11 @@ static lv_style_t st_txt, st_sb, st_btn, st_btn_pr, st_kb, st_kb_key, st_kb_key_
                   st_track, st_acc_bg, st_knob, st_list, st_list_btn, st_list_txt, st_ta, st_ta_focus, st_ta_cursor,
                   st_ta_ph, st_dd_sel;
 static void lvth_apply(lv_theme_t *, lv_obj_t *o) {
-    if (!lv_obj_check_type(o, &lv_label_class)) lv_obj_add_style(o, &st_txt, 0);   // labels keep inheriting from their parent
+    // Labels keep inheriting their colour from the parent, and get no scrollbar style: a label's measured size is its
+    // whole text, so a fixed-size label cut with "..." or CLIP counts as overflowing and would draw a scrollbar.
+    // (Flags can't be changed here: the theme is applied before the constructor sets them.)
+    if (lv_obj_check_type(o, &lv_label_class)) return;
+    lv_obj_add_style(o, &st_txt, 0);
     lv_obj_add_style(o, &st_sb, LV_PART_SCROLLBAR);
     if (lv_obj_check_type(o, &lv_button_class) || lv_obj_check_type(o, &lv_msgbox_footer_button_class) ||
         lv_obj_check_type(o, &lv_msgbox_header_button_class)) {
