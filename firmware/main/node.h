@@ -56,6 +56,8 @@ typedef struct {
     int16_t noise_floor;
     // GPS
     bool gps_fix; double lat, lon; uint8_t sats; float hdop;
+    bool gps_data;       // NMEA sentences arriving from the GPS (false = unplugged, wrong wiring or no power)
+    uint8_t gps_view;    // satellites in view (from GSV); 'sats' counts only those used in a fix
     uint32_t clock;              // unix time
     bool clock_set;
 } hx_status_t;
@@ -78,6 +80,8 @@ void hx_node_sign(const uint8_t *msg, int len, uint8_t sig[64]);   // Ed25519 wi
 
 // Position/time from GPS (called by the GPS task).
 void hx_node_set_position(bool fix, double lat, double lon, uint8_t sats, float hdop);
+void hx_node_set_gps_link(bool data, uint8_t in_view);
+void hx_node_set_time_ntp(uint32_t t);                   // internet time (sanity-checked, GPS wins)   // GPS task: data flowing? satellites in view
 void hx_node_set_time(uint32_t unix_time);
 
 // Snapshot reads for the UI. Each copies under the lock and returns quickly.
@@ -87,6 +91,8 @@ int  hx_get_channels(char names[][HX_NAME_MAX], int max);
 int  hx_get_messages(hx_msg_t *out, int max, uint32_t since_id); // oldest first
 int  hx_get_packets(hx_pkt_t *out, int max);                  // newest first
 uint32_t hx_change_counter(void);                             // bumps on any change
+uint32_t hx_msgs_version(void);                               // bumps only when a message is added or its state changes
+uint32_t hx_contacts_version(void);                           // bumps only when contacts change
 
 // Fleet watch: the mesh task looks for these devices' path hashes anywhere in every packet's path (2- and
 // 3-byte hashes only; 1-byte hashes match too many nodes). A hit means the device relayed that packet.

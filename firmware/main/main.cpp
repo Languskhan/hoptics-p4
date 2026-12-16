@@ -24,7 +24,7 @@ extern "C" void app_main(void) {
 
     bool radio = hx_node_start();                                  // mesh task on core 1
     bool display_ok = hw_display_init() == ESP_OK;
-    if (display_ok) { ui_start(); hw_backlight(80); }
+    if (display_ok) { ui_start(); hw_backlight(ui_saved_brightness()); }
     hw_sound_init();
     hw_gps_start();
     net_start();

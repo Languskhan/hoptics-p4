@@ -28,6 +28,7 @@
 #include "mbedtls/pk.h"
 #include "mbedtls/ecp.h"
 #include "mbedtls/x509_crt.h"
+#include "mbedtls/sha256.h"
 #include "node.h"
 #include "net.h"
 #include "web.h"
@@ -45,11 +46,10 @@ static httpd_handle_t s_srv;
 static char s_code[12];                 // "XXXXX-XXXXX"
 
 // ---------------- small helpers ----------------
-static void lock_init(void) {
-    static portMUX_TYPE m = portMUX_INITIALIZER_UNLOCKED;
-    portENTER_CRITICAL(&m);
-    if (!s_lock) s_lock = xSemaphoreCreateMutex();
-    portEXIT_CRITICAL(&m);
+static void lock_init(void) {                 // race-safe one-time create, no FreeRTOS call inside a critical section
+    if (__atomic_load_n(&s_lock, __ATOMIC_ACQUIRE)) return;
+    SemaphoreHandle_t m = xSemaphoreCreateMutex(), expect = NULL;
+    if (!__atomic_compare_exchange_n(&s_lock, &expect, m, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) vSemaphoreDelete(m);
 }
 static bool ct_equal(const char *a, const char *b, size_t n) {   // constant time for equal-length secrets
     uint8_t d = 0;
@@ -100,7 +100,9 @@ extern "C" void web_new_code(void) {
     s_fails = 0; s_lock_until = 0;
     xSemaphoreGive(s_lock);
 }
+static bool host_ok(httpd_req_t *r);
 static bool session_ok(httpd_req_t *r) {
+    if (!host_ok(r)) return false;
     char v[40]; size_t n = sizeof v;
     if (httpd_req_get_cookie_val(r, "hx", v, &n) != ESP_OK || strlen(v) != 32) return false;
     int64_t now = esp_timer_get_time(); bool ok = false;
@@ -124,8 +126,25 @@ static esp_err_t send_json(httpd_req_t *r, const char *status, const char *body)
     httpd_resp_set_type(r, "application/json");
     return httpd_resp_sendstr(r, body);
 }
+// The request must be addressed to this device by its IP (blocks DNS-rebinding style tricks), and a browser
+// Origin, when sent, must match it.
+static bool host_ok(httpd_req_t *r) {
+    net_status_t ns; net_get_status(&ns);
+    if (!ns.ip[0]) return false;
+    char host[48];
+    if (httpd_req_get_hdr_value_str(r, "Host", host, sizeof host) != ESP_OK) return false;
+    char *colon = strchr(host, ':');
+    if (colon) { if (strcmp(colon, ":443")) return false; *colon = 0; }
+    if (strcmp(host, ns.ip)) return false;
+    char origin[64];
+    if (httpd_req_get_hdr_value_str(r, "Origin", origin, sizeof origin) == ESP_OK) {
+        char want[64]; snprintf(want, sizeof want, "https://%s", ns.ip);
+        if (strcmp(origin, want)) return false;
+    }
+    return true;
+}
 static bool post_ok(httpd_req_t *r) {           // custom header: blocks cross-site form posts
-    char v[4]; return httpd_req_get_hdr_value_str(r, "X-Hoptics", v, sizeof v) == ESP_OK && !strcmp(v, "1");
+    char v[4]; return host_ok(r) && httpd_req_get_hdr_value_str(r, "X-Hoptics", v, sizeof v) == ESP_OK && !strcmp(v, "1");
 }
 static esp_err_t deny(httpd_req_t *r) { return send_json(r, "401 Unauthorized", "{\"ok\":false}"); }
 
@@ -166,12 +185,14 @@ static void restart_task(void *) { vTaskDelay(pdMS_TO_TICKS(1500)); esp_restart(
 extern "C" void web_ota_confirm(bool install) {
     lock_init(); xSemaphoreTake(s_lock, portMAX_DELAY);
     bool ready = s_ota.state == OTA_CONFIRM && esp_timer_get_time() <= s_ota_deadline && s_ota_part;
+    const esp_partition_t *part = s_ota_part;
+    // Claim the state now, under the lock, so no cancel or new upload can slip in before the restart
+    if (ready && install) { s_ota.state = OTA_INSTALLING; s_ota.note[0] = 0; }
     xSemaphoreGive(s_lock);
     if (!ready) return;
     if (!install) { ota_set(OTA_IDLE, ""); return; }
-    esp_err_t e = esp_ota_set_boot_partition(s_ota_part);
+    esp_err_t e = esp_ota_set_boot_partition(part);
     if (e != ESP_OK) { ota_set(OTA_FAILED, "Could not select the new version"); return; }
-    ota_set(OTA_INSTALLING, "");
     ESP_LOGW(TAG, "installing %s, restarting", s_ota.version);
     hx_cmd_save_now();                                           // flush contacts/channels first
     xTaskCreate(restart_task, "rst", 2048, NULL, 5, NULL);
@@ -264,7 +285,7 @@ static esp_err_t h_status(httpd_req_t *r) {
     jp(&j, ",\"id\":\"%s\",\"up\":%lu", st.pub_hex, (unsigned long)st.uptime_s);
     jp(&j, ",\"radio\":{\"ok\":%s,\"freq\":%.3f,\"bw\":%.1f,\"sf\":%u,\"cr\":%u,\"pwr\":%d,\"rx\":%lu,\"tx\":%lu,\"err\":%lu,\"err_weak\":%lu,\"err_strong\":%lu,\"noise\":%d,\"air\":%.3f}",
        st.radio_ok ? "true" : "false", F(st.freq), F(st.bw), st.sf, st.cr, st.tx_power, (unsigned long)st.rx, (unsigned long)st.tx, (unsigned long)st.rx_err, (unsigned long)st.rx_err_weak, (unsigned long)st.rx_err_strong, st.noise_floor, F(air));
-    jp(&j, ",\"gps\":{\"fix\":%s,\"sats\":%u,\"hdop\":%.1f,\"lat\":%.6f,\"lon\":%.6f}", st.gps_fix ? "true" : "false", st.sats, F(st.hdop), st.gps_fix ? F(st.lat) : 0.0, st.gps_fix ? F(st.lon) : 0.0);
+    jp(&j, ",\"gps\":{\"data\":%s,\"view\":%u,\"fix\":%s,\"sats\":%u,\"hdop\":%.1f,\"lat\":%.6f,\"lon\":%.6f}", st.gps_data ? "true" : "false", st.gps_view, st.gps_fix ? "true" : "false", st.sats, F(st.hdop), st.gps_fix ? F(st.lat) : 0.0, st.gps_fix ? F(st.lon) : 0.0);
     jp(&j, ",\"wifi\":{\"ssid\":"); js(&j, ns.ssid); jp(&j, ",\"ip\":"); js(&j, ns.ip); jp(&j, "}");
     jp(&j, ",\"heap\":{\"int\":%u,\"ps\":%u,\"int_min\":%u,\"int_big\":%u}", (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
        (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM), (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL),
@@ -292,7 +313,7 @@ static esp_err_t h_status(httpd_req_t *r) {
     for (int i = 0; i < cn; i++) {
         long age = (st.clock_set && ct[i].last_heard && ct[i].last_heard <= st.clock) ? (long)(st.clock - ct[i].last_heard) : -1;
         jp(&j, "%s{\"name\":", i ? "," : ""); js(&j, ct[i].name);
-        jp(&j, ",\"type\":\"%s\",\"hops\":%u,\"heard\":%ld}", ctype(ct[i].type), ct[i].path_len, age);
+        jp(&j, ",\"type\":\"%s\",\"hops\":%u,\"heard\":%ld}", ctype(ct[i].type), ct[i].path_len == 0xFF ? 255u : (unsigned)(ct[i].path_len & 63), age);   // low 6 bits = hops; top bits = hash size
     }
     jp(&j, "]}");
     esp_err_t e = send_json(r, NULL, b);
@@ -413,7 +434,8 @@ static esp_err_t h_ota(httpd_req_t *r) {
     while (!fail && done < total) {
         size_t want = CAP - have; if (want > total - done) want = total - done;
         int k = httpd_req_recv(r, (char *)buf + have, want);
-        if (k < 0) {                           // TLS "try again"/timeout: Wi-Fi pauses are normal, allow up to 30 s
+        if (k < 0 && k != HTTPD_SOCK_ERR_TIMEOUT) { fail = "Upload connection failed"; break; }   // dead socket: don't spin
+        if (k < 0) {                           // timeout: Wi-Fi pauses are normal, allow up to 30 s
             int64_t now = esp_timer_get_time();
             if (!stall) stall = now;
             if (now - stall < 30000000) { vTaskDelay(pdMS_TO_TICKS(20)); continue; }
@@ -482,6 +504,17 @@ static bool make_cert(char *crt, size_t crt_n, char *key, size_t key_n) {
     mbedtls_x509write_crt_free(&c); mbedtls_pk_free(&pk);
     return ok;
 }
+static char s_fp[64];                    // start of the certificate's SHA-256 fingerprint, shown on the device
+static void cert_fingerprint(const char *pem) {
+    mbedtls_x509_crt c; mbedtls_x509_crt_init(&c);
+    if (mbedtls_x509_crt_parse(&c, (const unsigned char *)pem, strlen(pem) + 1) == 0) {
+        uint8_t h[32]; mbedtls_sha256(c.raw.p, c.raw.len, h, 0);
+        size_t o = 0;
+        for (int i = 0; i < 8 && o + 4 < sizeof s_fp; i++) o += snprintf(s_fp + o, sizeof s_fp - o, "%s%02X", i ? ":" : "", h[i]);
+    }
+    mbedtls_x509_crt_free(&c);
+}
+extern "C" void web_get_fingerprint(char *out, size_t n) { lock_init(); xSemaphoreTake(s_lock, portMAX_DELAY); strlcpy(out, s_fp, n); xSemaphoreGive(s_lock); }
 static bool tls_identity(char **crt, char **key) {
     const size_t CN = 1536, KN = 512;
     *crt = (char *)calloc(1, CN); *key = (char *)calloc(1, KN);
@@ -498,6 +531,7 @@ static bool tls_identity(char **crt, char **key) {
         }
     }
     nvs_close(h);
+    if (have) { xSemaphoreTake(s_lock, portMAX_DELAY); cert_fingerprint(*crt); xSemaphoreGive(s_lock); }
     return have;
 }
 
@@ -514,7 +548,7 @@ extern "C" void web_start(void) {
     cf.prvtkey_pem = (const uint8_t *)key; cf.prvtkey_len = strlen(key) + 1;
     cf.httpd.max_uri_handlers = 13;
     cf.httpd.max_open_sockets = 4;
-    cf.httpd.lru_purge_enable = false;   // never drop an upload in progress to make room for a new connection
+    cf.httpd.lru_purge_enable = true;    // idle connections can't hold every slot; an upload is always the most recent activity
     cf.httpd.stack_size = 12288;
     cf.httpd.recv_wait_timeout = 10;
     cf.httpd.send_wait_timeout = 10;

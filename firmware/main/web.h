@@ -20,6 +20,7 @@ void web_start(void);                       // idempotent; makes the TLS key/cer
 bool web_running(void);
 void web_get_code(char *out, size_t n);     // access code shown on the device screen
 void web_new_code(void);                    // new code; signs out every browser
+void web_get_fingerprint(char *out, size_t n);   // first 8 bytes of the HTTPS certificate's SHA-256 ("" until the server has started)
 void web_get_ota(web_ota_t *out);
 void web_ota_confirm(bool install);         // only called from the touch screen
 #ifdef __cplusplus

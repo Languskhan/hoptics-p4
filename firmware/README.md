@@ -2,7 +2,14 @@
 
 A native ESP-IDF MeshCore companion for the CrowPanel Advanced 10.1" (ESP32-P4 rev v1.3) with the SX1262 module. No Arduino framework is used.
 
-**Status: 0.4.4-alpha.** Console with ops-overview Home, live map, My fleet, MQTT observer (LetsMesh + a custom server such as SacMesh), Wi-Fi, an HTTPS dashboard and Wi-Fi updates with rollback. 0.4.3 made the uplinks heal themselves, stopped false fleet alarms and added restart/memory diagnostics; 0.4.4 frees internal RAM (LVGL heap, MQTT outbox and UI buffers moved to PSRAM) and splits radio errors by signal strength.
+**Status: 0.4.5-alpha.** Console with ops-overview Home, live map, My fleet, MQTT observer (LetsMesh + a custom server such as SacMesh), Wi-Fi, an HTTPS dashboard and Wi-Fi updates with rollback. 0.4.3 made the uplinks heal themselves, stopped false fleet alarms and added restart/memory diagnostics; 0.4.4 frees internal RAM (LVGL heap, MQTT outbox and UI buffers moved to PSRAM) and splits radio errors by signal strength. 0.4.5 is a review-and-polish pass: security hardening of the web dashboard, OTA and MQTT, a real Alerts page, direct-message list with unread badges, saved screen settings, and smoother lists.
+
+### What changed in 0.4.5
+- **Security:** the dashboard only answers requests addressed to the device's own IP (blocks DNS-rebinding tricks), and changes need a matching Origin. Settings → Wi-Fi shows the start of the HTTPS certificate fingerprint so you can check it matches the browser warning. The access code is hidden until you tap it. Changing the custom MQTT server or username now requires typing the password again, so a stored password is never sent to a new server. Map tiles are checked before decoding. Network time can't jump the clock once GPS has set it.
+- **Alerts page:** the full list of what needs a look (Home shows the top 3). "+N more" on Home and the Map banner open it. The rail shows a count.
+- **Chat:** recent direct-message conversations are listed under the channels, with unread dots and an unread count on the Chat button. Messages over one mesh packet are refused with the reason; failed DMs are marked failed. Lists keep their scroll position and only redraw when something changed. The keyboard no longer covers the field you are typing in.
+- **Screen:** brightness and the message chime are remembered across restarts. Radar distances are in miles. GPS shows "searching, N in view" instead of a blank. Radio and About show the live radio settings and errors split into weak-signal and strong-signal.
+- **Confirmations:** New code and Forget Wi-Fi ask first.
 
 ## Features
 - **MeshCore core:** pinned at commit `75b04ef` (vendored in `components/meshcore`), with direct messages, channels and contacts
