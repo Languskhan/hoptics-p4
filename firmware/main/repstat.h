@@ -34,8 +34,9 @@ typedef struct {
     uint32_t t_start_ms, timeout_ms; // current step: when it started and how long we wait
     uint8_t perms, fw;               // from the login reply
     bool saved;                      // the password was remembered for this repeater
-    bool not_saved_admin;            // "remember" was ticked but the password gave admin rights: not stored
+    bool not_saved_admin;            // "remember" was ticked but the password gave more than read-only rights: not stored
     bool not_saved_full;             // "remember" was ticked but the store is full
+    bool clock_unset;                // our clock wasn't set when the login went out (see ui_repstat.cpp)
 } rs_job_t;
 
 typedef struct {

@@ -12,17 +12,21 @@
 #define K_ROW_H 52
 #define K_POOL 11                                  // 440 px list shows 8.5 rows: 11 covers it plus one either side
 #define K_HIST_W 192                               // 24 bars x 8 px
+#define DR_W 300                                   // node drawer width (over the right of the list)
+#define NAME_W 236                                 // row name + tags: longer names end in "..."
 
 enum { F_ALL, F_RPT, F_ROOM, F_CHAT, F_MINE, F_COUNT };
 static const char *F_NAME[F_COUNT] = {"All", "Repeaters", "Rooms", "Chat", "Mine"};
 static const int F_W[F_COUNT] = {58, 110, 80, 68, 68};
 
+typedef struct { uint32_t bits; lv_color_t c; uint8_t step, bar; } hbars_t;   // a 24 h heard strip (see hist_draw)
 typedef struct {
     lv_obj_t *row, *dot, *name, *tag, *dup, *sub, *hist, *cap, *dist, *ago, *st, *mbtn, *mlbl;
     int idx;                                       // list position shown in this slot, -1 = none
     uint8_t pub[6], type; bool mine;               // what the row shows (taps act on this, never on a stale index)
     char name_s[HX_NAME_MAX];
-    uint32_t bits; lv_color_t bar_c;
+    hbars_t hb;
+    bool sel;                                      // row shows the contact open in the drawer
 } krow_t;
 
 EXT_RAM_BSS_ATTR static hx_contact_t k_buf[HX_CONTACTS_MAX];
@@ -89,27 +93,31 @@ static bool passes(const hx_contact_t *c) {
 // ---- heard strip: one object, 24 bars drawn in its draw event ----
 static void hist_draw(lv_event_t *e) {
     lv_obj_t *o = (lv_obj_t *)lv_event_get_current_target(e);
-    const krow_t *r = (const krow_t *)lv_event_get_user_data(e);
+    const hbars_t *h = (const hbars_t *)lv_event_get_user_data(e);
     lv_area_t a; lv_obj_get_coords(o, &a);
     lv_layer_t *layer = lv_event_get_layer(e);
     lv_draw_rect_dsc_t on, off; lv_draw_rect_dsc_init(&on); lv_draw_rect_dsc_init(&off);
-    on.bg_color = r->bar_c; on.bg_opa = LV_OPA_COVER; on.radius = 1;
+    on.bg_color = h->c; on.bg_opa = LV_OPA_COVER; on.radius = 1;
     off.bg_color = C_LINE; off.bg_opa = LV_OPA_COVER; off.radius = 0;
     for (int i = 0; i < 24; i++) {                                  // oldest hour on the left, this hour on the right
-        bool heard = r->bits & (1u << (23 - i));
-        lv_area_t b = { a.x1 + i * 8, heard ? a.y1 : a.y2 - 1, a.x1 + i * 8 + 4, a.y2 };
+        bool heard = h->bits & (1u << (23 - i));
+        lv_area_t b = { a.x1 + i * h->step, heard ? a.y1 : a.y2 - 1, a.x1 + i * h->step + h->bar - 1, a.y2 };
         lv_draw_rect(layer, heard ? &on : &off, &b);
     }
+}
+static void hbars_set(lv_obj_t *o, hbars_t *h, uint32_t bits, lv_color_t c) {
+    if (bits != h->bits || !lv_color_eq(c, h->c)) { h->bits = bits; h->c = c; lv_obj_invalidate(o); }
 }
 
 // ---- actions ----
 static void fleet_refresh(void);
+static void drawer_open(const uint8_t pub[6]);
+static void row_sel(krow_t *r);
+static void drawer_fill(void);
 static void row_cb(lv_event_t *e) {
     const krow_t *r = (const krow_t *)lv_event_get_user_data(e);
     if (!r || r->idx < 0) return;
-    if (r->type == 2) { ui_repstat_open(r->pub, r->name_s); return; }                       // [R] repeater stats
-    if (r->type != 1) { toast("Messages go to chat nodes. Tap a repeater for its stats."); return; }
-    ui_open_dm(r->pub, r->name_s);
+    drawer_open(r->pub);
 }
 static void mine_cb(lv_event_t *e) {
     const krow_t *r = (const krow_t *)lv_event_get_user_data(e);
@@ -118,7 +126,7 @@ static void mine_cb(lv_event_t *e) {
     bool was = mine_find(pub) >= 0, on = mine_toggle(pub);
     if (!was && !on) return;                                       // fleet full: mine_toggle already said so
     toast(on ? "Added to your fleet" : "Removed from your fleet");
-    k_dirty = true; fleet_refresh();
+    k_dirty = true; fleet_refresh(); drawer_fill();
 }
 static void trace_cb(lv_event_t *e) {
     const krow_t *r = (const krow_t *)lv_event_get_user_data(e);
@@ -157,8 +165,16 @@ static void row_fill(krow_t *r, int idx) {
     default:       col = C_MUTE; word = "-"; break;
     }
     set_text_if(r->name, r->name_s);
+    bool dup = dup_has(c->pub);
+    // Fixed size (one line; the text's own width, capped): a content-sized label with only a max width shows nothing
+    // but "..." in LVGL 9.3 inside a flex row, and the MINE / CODE tags should still sit right after a short name.
+    static int32_t w_mine, w_dup;                                    // tag widths incl. the 8 px gap
+    if (!w_mine) { w_mine = lv_text_get_width("MINE", 4, &hx_mono12, 0) + 10 + 8; w_dup = lv_text_get_width(LV_SYMBOL_WARNING " CODE", 8, &hx_mono12, 0) + 8; }
+    int32_t nw = lv_text_get_width(r->name_s, strlen(r->name_s), &hx_f18, 0) + 2, cap = NAME_W - (r->mine ? w_mine : 0) - (dup ? w_dup : 0);
+    if (nw > cap) nw = cap;
+    if (lv_obj_get_style_width(r->name, 0) != nw) lv_obj_set_width(r->name, nw);
     show_if(r->tag, r->mine);
-    show_if(r->dup, dup_has(c->pub));
+    show_if(r->dup, dup);
     char b[64], route[16];
     if (c->path_len == 0xFF) snprintf(route, sizeof route, "flood");
     else snprintf(route, sizeof route, "%u hop%s", c->path_len & 63, (c->path_len & 63) == 1 ? "" : "s");
@@ -183,14 +199,181 @@ static void row_fill(krow_t *r, int idx) {
     text_color_if(r->st, col);
     bg_color_if(r->dot, col);
     set_text_if(r->cap, k_st.clock_set ? "heard \xC2\xB7 last 24 h" : "heard \xC2\xB7 needs the clock");
-    uint32_t bits = hx_heard_now(c, k_st.clock_set, k_st.clock);
-    lv_color_t bc = s == S_QUIET ? C_WARN : r->mine ? C_GOOD : C_ACC;
-    if (bits != r->bits || !lv_color_eq(bc, r->bar_c)) { r->bits = bits; r->bar_c = bc; lv_obj_invalidate(r->hist); }
+    hbars_set(r->hist, &r->hb, hx_heard_now(c, k_st.clock_set, k_st.clock), s == S_QUIET ? C_WARN : r->mine ? C_GOOD : C_ACC);
+    row_sel(r);
     set_text_if(r->mlbl, r->mine ? LV_SYMBOL_OK " MINE" : "+ ADD");
     lv_color_t mc = r->mine ? C_ACC : C_DIM, bc2 = r->mine ? C_ACC : C_LINE;
     text_color_if(r->mlbl, mc);
     if (!lv_color_eq(lv_obj_get_style_border_color(r->mbtn, 0), bc2)) lv_obj_set_style_border_color(r->mbtn, bc2, 0);
 }
+
+// ---- node drawer: tap a row; details and actions for one contact, over the right of the list ----
+// Weak stand-in until the map can centre on a point (map.cpp): then Show on map only opens the Map page.
+extern "C" __attribute__((weak)) void map_focus(double lat, double lon) { (void)lat; (void)lon; }
+enum { A_MAIN, A_TRACE, A_MAP, A_MINE, A_COUNT };
+static lv_obj_t *d_box, *d_kind, *d_name, *d_key, *d_chip, *d_ago, *d_hist, *d_snr, *d_btn[A_COUNT], *d_bl[A_COUNT];
+static hbars_t d_hb = {0, {}, 11, 7};
+static bool d_open; static uint8_t d_pub[6]; static char d_name_s[HX_NAME_MAX];
+static uint8_t d_type; static bool d_have, d_pos; static double d_lat, d_lon;
+static const hx_pkt_t *d_pk; static int d_pn;       // packet history from the last tick (newest first)
+
+static void row_sel(krow_t *r) {
+    bool sel = d_open && r->idx >= 0 && !memcmp(r->pub, d_pub, 6);
+    if (sel == r->sel) return;
+    r->sel = sel;
+    lv_obj_set_style_bg_opa(r->row, sel ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
+}
+static void rows_sel(void) { for (int i = 0; i < K_POOL; i++) row_sel(&k_rows[i]); }
+// A button that may be unavailable: disabled look + the reason as its label
+static void act_set(int i, bool on, const char *label) {
+    set_text_if(d_bl[i], label);
+    text_color_if(d_bl[i], !on ? C_DIM : i == A_MAIN ? C_ON_ACC : C_TEXT);   // the label doesn't share the button's state
+    if (on == lv_obj_has_state(d_btn[i], LV_STATE_DISABLED)) { if (on) lv_obj_remove_state(d_btn[i], LV_STATE_DISABLED); else lv_obj_add_state(d_btn[i], LV_STATE_DISABLED); }
+}
+// Our last SNR from this node: the newest packet in the log whose last hop is its path code (so we heard IT, a relay,
+// directly). Only when no other contact shares the code, else the packet might be the other node's.
+static bool last_snr(const uint8_t pub[6], float *snr, float *rssi) {
+    for (int i = 0; i < d_pn; i++) {
+        const hx_pkt_t *p = &d_pk[i];
+        int hs = p->hash_size;
+        if (p->tx || !p->hops || hs < 1 || hs > 3 || (int)p->hops * hs > (int)p->path_len) continue;
+        if (memcmp(p->path + (p->hops - 1) * hs, pub, hs) || ui_prefix_users(pub, hs) != 1) continue;
+        *snr = p->snr; *rssi = p->rssi; return true;
+    }
+    return false;
+}
+static void drawer_fill(void) {
+    if (!d_open) return;
+    const hx_contact_t *c = NULL;
+    for (int i = 0; i < s_oc_n; i++) if (!memcmp(s_oc[i].pub, d_pub, 6)) { c = &s_oc[i]; break; }
+    d_have = c != NULL;
+    char b[96];
+    if (!c) {                                                        // removed since the tap
+        set_text_if(d_kind, "CONTACT"); set_text_if(d_name, d_name_s);
+        set_text_if(d_key, "Not in the contact list any more"); show_if(d_chip, false); set_text_if(d_ago, ""); set_text_if(d_snr, "");
+        hbars_set(d_hist, &d_hb, 0, C_MUTE);
+        for (int i = 0; i < A_COUNT; i++) act_set(i, false, i == A_MAIN ? "Contact removed" : i == A_TRACE ? "Trace route" : i == A_MAP ? "Show on map" : "Mark as mine");
+        return;
+    }
+    d_type = c->type;
+    snprintf(d_name_s, sizeof d_name_s, "%s", c->name[0] ? c->name : "(no name)");
+    snprintf(b, sizeof b, "%s", type_name(c->type)); for (char *q = b; *q; q++) if (*q >= 'a' && *q <= 'z') *q -= 32;
+    set_text_if(d_kind, b);
+    set_text_if(d_name, d_name_s);
+    d_pos = c->lat || c->lon; d_lat = c->lat / 1e6; d_lon = c->lon / 1e6;
+    char route[16], dist[16] = "";
+    if (c->path_len == 0xFF) snprintf(route, sizeof route, "flood");
+    else snprintf(route, sizeof route, "%u hop%s", c->path_len & 63, (c->path_len & 63) == 1 ? "" : "s");
+    if (k_st.gps_fix && d_pos) {
+        double mi = miles(k_st.lat, k_st.lon, d_lat, d_lon);
+        if (mi < 100) snprintf(dist, sizeof dist, " \xC2\xB7 %.1f mi", mi); else if (mi < 100000) snprintf(dist, sizeof dist, " \xC2\xB7 %.0f mi", mi);
+    }
+    snprintf(b, sizeof b, "%02X%02X%02X%02X%02X%02X \xC2\xB7 %s%s", c->pub[0], c->pub[1], c->pub[2], c->pub[3], c->pub[4], c->pub[5], route, dist);
+    set_text_if(d_key, b);
+    bool mine = mine_find(c->pub) >= 0, inf = infra(c->type);
+    kage_t a = contact_age(c);
+    int s = status_of(a.age);
+    lv_color_t col = s == S_ONLINE ? (mine ? C_GOOD : C_ACC) : s == S_QUIET ? C_WARN : (s == S_DOWN && mine && inf) ? C_BAD : C_MUTE;
+    const char *word = s == S_ONLINE ? "ONLINE" : s == S_QUIET ? (inf ? "QUIET" : "AWAY") : s == S_DOWN ? (inf ? "DOWN" : "AWAY") : "UNKNOWN";
+    show_if(d_chip, true); set_text_if(d_chip, word); text_color_if(d_chip, col);
+    if (!lv_color_eq(lv_obj_get_style_border_color(d_chip, 0), col)) lv_obj_set_style_border_color(d_chip, col, 0);
+    if (a.relayed_h) snprintf(b, sizeof b, "relayed <%d h ago", a.rel_h);
+    else if (a.age == UINT32_MAX) snprintf(b, sizeof b, k_st.clock_set ? "not heard yet" : "no clock yet");
+    else { char ag[16]; ago(ag, sizeof ag, k_st.clock, k_st.clock - a.age); snprintf(b, sizeof b, "heard %s ago", ag); }
+    set_text_if(d_ago, b);
+    hbars_set(d_hist, &d_hb, hx_heard_now(c, k_st.clock_set, k_st.clock), s == S_QUIET ? C_WARN : mine ? C_GOOD : C_ACC);
+    float snr = 0, rssi = 0;
+    if (inf && last_snr(c->pub, &snr, &rssi)) {
+        if (isnan(rssi)) snprintf(b, sizeof b, "last SNR %+.1f dB", snr);
+        else snprintf(b, sizeof b, "last SNR %+.1f dB \xC2\xB7 RSSI %.0f", snr, rssi);
+        text_color_if(d_snr, snr_color(snr));
+    } else {
+        snprintf(b, sizeof b, inf ? (dup_has(c->pub) ? "last SNR: path code shared, can't tell" : "last SNR: not heard relaying lately")
+                                  : "last SNR: only for repeaters and rooms");
+        text_color_if(d_snr, C_MUTE);
+    }
+    set_text_if(d_snr, b);
+    // actions
+    if (c->type == 2) act_set(A_MAIN, true, LV_SYMBOL_DOWNLOAD "  Repeater stats");
+    else if (c->type == 1) act_set(A_MAIN, true, LV_SYMBOL_ENVELOPE "  Message");
+    else act_set(A_MAIN, false, c->type == 3 ? "No stats for rooms" : "No messages to sensors");
+    act_set(A_TRACE, true, LV_SYMBOL_SHUFFLE "  Trace route");
+    act_set(A_MAP, d_pos, d_pos ? LV_SYMBOL_GPS "  Show on map" : "No position known");
+    act_set(A_MINE, true, mine ? LV_SYMBOL_CLOSE "  Not mine" : LV_SYMBOL_OK "  Mark as mine");
+}
+static void drawer_close_cb(lv_event_t *) { d_open = false; show_if(d_box, false); rows_sel(); }
+static void drawer_open(const uint8_t pub[6]) {
+    memcpy(d_pub, pub, 6); d_open = true; d_name_s[0] = 0;
+    drawer_fill();
+    show_if(d_box, true);
+    rows_sel();
+}
+static void act_cb(lv_event_t *e) {
+    int a = (int)(intptr_t)lv_event_get_user_data(e);
+    if (!d_open || !d_have) return;
+    uint8_t pub[6]; memcpy(pub, d_pub, 6);
+    switch (a) {
+    case A_MAIN:
+        if (d_type == 2) ui_repstat_open(pub, d_name_s);                                        // [R] repeater stats
+        else if (d_type == 1) ui_open_dm(pub, d_name_s);
+        break;
+    case A_TRACE: ui_trace_contact(pub); break;
+    case A_MAP:
+        if (!d_pos) { toast("This node hasn't shared a position."); break; }
+        map_focus(d_lat, d_lon);
+        show_page(P_MAP);
+        break;
+    case A_MINE: {
+        bool was = mine_find(pub) >= 0, on = mine_toggle(pub);
+        if (!was && !on) break;                                     // fleet full: mine_toggle already said so
+        toast(on ? "Added to your fleet" : "Removed from your fleet");
+        k_dirty = true; fleet_refresh(); drawer_fill();
+        break;
+    }
+    }
+}
+static void drawer_build(lv_obj_t *pg) {
+    d_box = box(pg, CONTENT_W - 12 - DR_W, 106, DR_W, CONTENT_H - 118, C_CARD);
+    lv_obj_set_style_bg_opa(d_box, LV_OPA_COVER, 0);                 // over the list: opaque
+    lv_obj_set_style_border_color(d_box, C_ACC, 0); lv_obj_set_style_border_opa(d_box, LV_OPA_60, 0);
+    lv_obj_set_style_pad_all(d_box, 14, 0);
+    const int W = DR_W - 28 - 2;
+    d_kind = hud_label(d_box, 0, 0, "REPEATER");
+    lv_obj_t *x = button(d_box, W - 44 + 6, -8, 44, 44, LV_SYMBOL_CLOSE, drawer_close_cb, NULL, false);
+    lv_obj_set_ext_click_area(x, 4);
+    d_name = text(d_box, &hx_ox24, C_TEXT, 0, 24, "");
+    lv_obj_set_size(d_name, W, lv_font_get_line_height(&hx_ox24)); lv_label_set_long_mode(d_name, LV_LABEL_LONG_MODE_DOTS);
+    lv_obj_remove_flag(d_name, LV_OBJ_FLAG_SCROLLABLE);
+    d_key = text(d_box, &hx_mono12, C_DIM, 0, 58, "");
+    lv_obj_set_width(d_key, W); lv_label_set_long_mode(d_key, LV_LABEL_LONG_MODE_DOTS);
+    d_chip = text(d_box, &hx_mono12, C_ACC, 0, 80, "");
+    lv_obj_set_style_border_width(d_chip, 1, 0); lv_obj_set_style_border_color(d_chip, C_ACC, 0); lv_obj_set_style_radius(d_chip, 3, 0);
+    lv_obj_set_style_pad_hor(d_chip, 6, 0); lv_obj_set_style_pad_ver(d_chip, 2, 0);
+    d_ago = text(d_box, &hx_mono12, C_DIM, 90, 82, "");
+    lv_obj_set_width(d_ago, W - 90); lv_label_set_long_mode(d_ago, LV_LABEL_LONG_MODE_DOTS);
+    hud_label(d_box, 0, 112, "HEARD \xC2\xB7 LAST 24 H");
+    d_hist = lv_obj_create(d_box);
+    lv_obj_set_pos(d_hist, 0, 136); lv_obj_set_size(d_hist, 24 * 11, 24);
+    lv_obj_set_style_bg_opa(d_hist, LV_OPA_TRANSP, 0); lv_obj_set_style_border_width(d_hist, 0, 0); lv_obj_set_style_pad_all(d_hist, 0, 0);
+    no_click(d_hist);
+    lv_obj_add_event_cb(d_hist, hist_draw, LV_EVENT_DRAW_MAIN, &d_hb);
+    d_snr = text(d_box, &hx_mono12, C_MUTE, 0, 168, "");
+    lv_obj_set_width(d_snr, W); lv_label_set_long_mode(d_snr, LV_LABEL_LONG_MODE_DOTS);
+    for (int i = 0; i < A_COUNT; i++) {
+        d_btn[i] = button(d_box, 0, 196 + i * 54, W, 46, "", act_cb, (void *)(intptr_t)i, i == A_MAIN);
+        d_bl[i] = lv_obj_get_child(d_btn[i], 0);
+        lv_obj_set_style_bg_color(d_btn[i], C_LINE, LV_STATE_DISABLED); lv_obj_set_style_bg_opa(d_btn[i], LV_OPA_COVER, LV_STATE_DISABLED);
+        lv_obj_set_style_border_color(d_btn[i], C_LINE, LV_STATE_DISABLED);
+    }
+    lv_obj_add_flag(d_box, LV_OBJ_FLAG_HIDDEN);
+}
+// Region page (and anything else): open this contact in the drawer
+void ui_fleet_open_node(const uint8_t pub6[6]) {
+    if (!pub6) return;
+    show_page(P_CONTACTS);
+    if (d_box) drawer_open(pub6);
+}
+
 // Move the pool onto the visible rows; refill only slots whose row changed (or all, when the data changed)
 static void vl_update(bool force) {
     int32_t sy = lv_obj_get_scroll_y(k_list);
@@ -312,14 +495,17 @@ void build_contacts(lv_obj_t *pg) {
         lv_obj_set_style_border_width(r->dot, 0, 0); lv_obj_set_style_bg_opa(r->dot, LV_OPA_COVER, 0); lv_obj_set_style_bg_color(r->dot, C_MUTE, 0);
         no_click(r->dot);
         lv_obj_t *nr = lv_obj_create(o);                               // name + MINE tag side by side
-        lv_obj_set_pos(nr, 32, 5); lv_obj_set_size(nr, 240, 24);
+        lv_obj_set_pos(nr, 32, 5); lv_obj_set_size(nr, NAME_W + 4, 24);
+        lv_obj_remove_flag(nr, LV_OBJ_FLAG_SCROLLABLE);                 // no stray scrollbar when a name fills it
         lv_obj_set_style_bg_opa(nr, LV_OPA_TRANSP, 0); lv_obj_set_style_border_width(nr, 0, 0); lv_obj_set_style_pad_all(nr, 0, 0);
         lv_obj_set_style_pad_column(nr, 8, 0);
         lv_obj_set_flex_flow(nr, LV_FLEX_FLOW_ROW); lv_obj_set_flex_align(nr, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
         no_click(nr);
         r->name = lv_label_create(nr);
         lv_obj_set_style_text_font(r->name, &hx_f18, 0); lv_obj_set_style_text_color(r->name, C_TEXT, 0);
-        lv_obj_set_style_max_width(r->name, 150, 0); lv_label_set_long_mode(r->name, LV_LABEL_LONG_MODE_DOTS); lv_label_set_text(r->name, "");
+        lv_obj_set_size(r->name, NAME_W, lv_font_get_line_height(&hx_f18));   // one line: DOTS needs a fixed height too
+        lv_label_set_long_mode(r->name, LV_LABEL_LONG_MODE_DOTS); lv_label_set_text(r->name, "");
+        lv_obj_remove_flag(r->name, LV_OBJ_FLAG_SCROLLABLE);           // a cut name is "taller" than one line: no scrollbar stub
         r->tag = lv_label_create(nr);
         lv_obj_set_style_text_font(r->tag, &hx_mono12, 0); lv_obj_set_style_text_color(r->tag, C_ACC, 0);
         lv_obj_set_style_border_width(r->tag, 1, 0); lv_obj_set_style_border_color(r->tag, C_ACC, 0); lv_obj_set_style_radius(r->tag, 3, 0);
@@ -333,7 +519,8 @@ void build_contacts(lv_obj_t *pg) {
         lv_obj_set_pos(r->hist, 280, 9); lv_obj_set_size(r->hist, K_HIST_W, 18);
         lv_obj_set_style_bg_opa(r->hist, LV_OPA_TRANSP, 0); lv_obj_set_style_border_width(r->hist, 0, 0); lv_obj_set_style_pad_all(r->hist, 0, 0);
         no_click(r->hist);
-        lv_obj_add_event_cb(r->hist, hist_draw, LV_EVENT_DRAW_MAIN, r);
+        r->hb.step = 8; r->hb.bar = 5;
+        lv_obj_add_event_cb(r->hist, hist_draw, LV_EVENT_DRAW_MAIN, &r->hb);
         r->cap = text(o, &hx_mono12, C_FAINT, 280, 31, "");
         r->dist = text(o, &hx_mono14, C_TEXT, 482, 16, "");
         r->ago = text(o, &hx_mono12, C_DIM, 552, 18, "");
@@ -352,12 +539,15 @@ void build_contacts(lv_obj_t *pg) {
         lv_obj_set_style_text_font(r->mlbl, &hx_ox14, 0); lv_label_set_text(r->mlbl, "");
         lv_obj_add_event_cb(r->mbtn, mine_cb, LV_EVENT_CLICKED, r);
     }
+    drawer_build(pg);
 }
 
 void contacts_tick(const ui_ctx_t *c) {
     static uint32_t v = (uint32_t)-1; static uint64_t t = 0;
     if (s_page != P_CONTACTS) return;
     if (!c->page_new && !c->second) return;
+    d_pk = c->pk; d_pn = c->pn;                                      // for the drawer's last SNR (ui.cpp's buffer)
+    if (d_open) { k_st = c->st; drawer_fill(); }                     // ages, status, last SNR: once a second
     // new contact data: at most every 5 s; ages and the heard strips: every 30 s
     bool due = k_dirty || c->page_new || (c->contacts_v != v && c->now_ms - t >= 5000) || c->now_ms - t >= 30000;
     if (!due) return;

@@ -6,9 +6,11 @@
 //    most once per 60 s, and at most 20 exchanges in any hour (about 40 short packets: well under 1 % airtime).
 //  - The password is never logged. It sits in one RAM slot from the tap until the mesh task sends it, and is wiped
 //    then; if "remember" is ticked it is kept until the login answer and written to NVS only if the login worked and
-//    did not give admin rights. Stored passwords are capped (15 chars, 32 repeaters) and can be forgotten.
-//  - Replies are authenticated by MeshCore (shared-secret MAC) and matched to the repeater we asked; the bytes are
-//    still parsed with strict length checks (repstat_parse.h).
+//    gave guest or read-only rights (never read-write or admin). The NVS write happens in repstat_tick, never inside
+//    MeshCore's receive callback. Stored passwords are capped (15 chars, 32 repeaters) and can be forgotten.
+//  - Replies are authenticated by MeshCore (shared-secret MAC) and matched to the repeater we asked; a status reply
+//    must also echo our request tag, and a login answer must be login-sized, so a late reply to an earlier exchange
+//    is never taken for this one. The bytes are still parsed with strict length checks (repstat_parse.h).
 #include <string.h>
 #include <stdio.h>
 #include "freertos/FreeRTOS.h"
@@ -42,7 +44,7 @@ static rs_job_t s_job;                                // under s_mux
 static uint32_t s_last_any, s_hour[RS_HOUR_MAX]; static int s_hour_i;   // under s_mux
 static struct { bool full, remember, use_saved; uint8_t pub[6]; char pw[RS_PW_MAX + 1]; } s_mb;   // under s_mux
 // mesh task only
-static char s_keep_pw[RS_PW_MAX + 1]; static bool s_keep, s_send_status; static uint32_t s_tag;
+static char s_keep_pw[RS_PW_MAX + 1]; static bool s_keep, s_send_status; static uint32_t s_tag; static uint8_t s_perms;
 
 static uint32_t ms_now(void) { uint32_t t = (uint32_t)(esp_timer_get_time() / 1000); return t ? t : 1; }
 static void wipe(void *p, size_t n) { volatile uint8_t *v = (volatile uint8_t *)p; while (n--) *v++ = 0; }
@@ -150,8 +152,9 @@ extern "C" uint32_t repstat_wait_ms(const uint8_t pub6[6]) {
 }
 
 // ---- mesh task ----
-static uint32_t timeout_for(uint8_t path_len, int req_b, int resp_b) {
+static uint32_t timeout_for(uint8_t path_len, int req_b, int resp_b, bool *clock_set) {
     hx_status_t st; hx_get_status(&st);
+    if (clock_set) *clock_set = st.clock_set;
     int hops = -1, pb = FLOOD_PATH_B;
     if (path_len != 0xFF) { hops = path_len & 63; pb = hops * ((path_len >> 6) + 1); }
     return rs_timeout_ms(hops, req_b + pb, resp_b + pb, st.sf, st.bw, st.cr);
@@ -170,13 +173,14 @@ static void start(const uint8_t pub[6], char *pw, bool remember, bool use_saved)
     int r = hx_mesh_login(pub, pw, &type, &pl);
     if (r < 0) { job_set(RS_F_NOTREPEATER); return; }
     if (r == 0) { job_set(RS_F_SEND); return; }                  // nothing went out: not counted against the limits
-    uint32_t to = timeout_for(r == 1 ? 0xFF : pl, LOGIN_REQ_B, LOGIN_RESP_B);
+    bool clk = true;
+    uint32_t to = timeout_for(r == 1 ? 0xFF : pl, LOGIN_REQ_B, LOGIN_RESP_B, &clk);
     LOCK();
     s_last_any = now;
     slot_t *e = slot_find(pub, true, now); e->t_req_ms = now; e->t_use_ms = now;
     s_hour[s_hour_i] = now; s_hour_i = (s_hour_i + 1) % RS_HOUR_MAX;
     s_job.state = RS_LOGIN; s_job.flood = r == 1; s_job.hops = (uint8_t)(pl == 0xFF ? 0 : pl & 63);
-    s_job.t_start_ms = now; s_job.timeout_ms = to; s_job.seq++;
+    s_job.t_start_ms = now; s_job.timeout_ms = to; s_job.clock_unset = !clk; s_job.seq++;
     UNLOCK();
     if (remember && pw[0]) { strlcpy(s_keep_pw, pw, sizeof s_keep_pw); s_keep = true; }   // a blank password needs no saving
 }
@@ -193,16 +197,24 @@ extern "C" void repstat_tick(void) {
     if (m.got) { forget_pw(); s_send_status = false; m.pw[RS_PW_MAX] = 0; start(m.pub, m.pw, m.remember, m.use_saved); }
     wipe(&m, sizeof m);
 
-    // 2. logged in: ask for the status (same exchange, so not rate-limited again)
+    // 2. logged in: remember the password if asked (and allowed), then ask for the status (same exchange, so not
+    //    rate-limited again). Both here, outside MeshCore's receive path: an NVS write can take tens of ms.
     if (s_send_status) {
         s_send_status = false;
         uint8_t pub[6], pl = 0xFF; uint32_t tag = 0;
         LOCK(); memcpy(pub, s_job.pub, 6); bool still = s_job.state == RS_LOGIN; UNLOCK();
+        if (still && s_keep) {
+            bool saved = false, admin = false, full = false;
+            if (!rs_pw_storable(s_perms)) admin = true;            // never store a password that opens more than read-only
+            else saved = pw_save(pub, s_keep_pw, &full);
+            LOCK(); s_job.saved = saved; s_job.not_saved_admin = admin; s_job.not_saved_full = full; s_job.seq++; UNLOCK();
+        }
+        forget_pw();
         if (still) {
             int r = hx_mesh_status_req(pub, &tag, &pl);
             if (r <= 0) job_set(r < 0 ? RS_F_NOTREPEATER : RS_F_SEND);
             else {
-                uint32_t to = timeout_for(r == 1 ? 0xFF : pl, STAT_REQ_B, STAT_RESP_B);
+                uint32_t to = timeout_for(r == 1 ? 0xFF : pl, STAT_REQ_B, STAT_RESP_B, NULL);
                 s_tag = tag;
                 LOCK(); s_job.state = RS_STATUS; s_job.t_start_ms = ms_now(); s_job.timeout_ms = to; s_job.seq++; UNLOCK();
             }
@@ -226,25 +238,16 @@ extern "C" void repstat_on_response(const uint8_t *pub, uint8_t type, const uint
     if (st == RS_LOGIN) {
         uint8_t perms = 0, fw = 0;
         int r = rs_parse_login(data, len, &perms, &fw);
-        if (r == RS_L_SHORT) return;                               // not a login answer: keep waiting
+        if (r == RS_L_SHORT || r == RS_L_LONG) return;             // not a login answer (e.g. a late status reply): keep waiting
         if (r == RS_L_DENIED) { forget_pw(); job_set(RS_F_DENIED); return; }
-        bool saved = false, admin = false, full = false;
-        if (s_keep) {
-            if (RS_ROLE(perms) == 3) admin = true;                 // never store a password that opens admin
-            else saved = pw_save(pub, s_keep_pw, &full);
-        }
-        forget_pw();
-        LOCK(); s_job.perms = perms; s_job.fw = fw; s_job.saved = saved; s_job.not_saved_admin = admin; s_job.not_saved_full = full; s_job.seq++; UNLOCK();
-        s_send_status = true;                                      // sent from repstat_tick, outside MeshCore's receive path
+        s_perms = perms;
+        LOCK(); s_job.perms = perms; s_job.fw = fw; s_job.seq++; UNLOCK();
+        s_send_status = true;                                      // saved + sent from repstat_tick, outside MeshCore's receive path
         return;
     }
-    if (st != RS_STATUS) return;
-    uint32_t tag = 0; if (len >= 4) memcpy(&tag, data, 4);
+    if (st != RS_STATUS || !rs_tag_ok(data, len, s_tag)) return;  // not the answer to our status request: keep waiting
     rs_stats_t s;
-    if (rs_parse_status(data, len, type, &s) != RS_P_OK) {
-        if (tag == s_tag) job_set(RS_F_BADREPLY);                  // our answer, but malformed
-        return;                                                    // else something else from it: keep waiting
-    }
+    if (rs_parse_status(data, len, type, &s) != RS_P_OK) { job_set(RS_F_BADREPLY); return; }   // ours, but malformed
     LOCK();
     slot_t *e = slot_find(pub, true, now);
     if (e->e.have) { e->e.prev = e->e.cur; e->e.prev_t_ms = e->e.t_ms; e->e.have_prev = true; }
