@@ -1,0 +1,261 @@
+// Region feed task: fetches the CoreScope API for our region and publishes a snapshot for the UI.
+// Security: https only (validated base URL, CA-checked with the certificate bundle, no redirects followed), plain
+// GETs with no credentials, 8 s network timeout and 20 s per reply, replies capped at RG_MAX_BODY in one PSRAM
+// buffer, nesting depth checked before parsing, every field validated in region_parse.h. Nothing here transmits
+// on the mesh. Server load: three small requests every 5 min while the page is open, every 30 min otherwise,
+// manual refresh at most every 30 s, and doubling back-off (1 min up to 30 min) after failures.
+#include <string.h>
+#include <stdio.h>
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "freertos/semphr.h"
+#include "esp_log.h"
+#include "esp_timer.h"
+#include "esp_heap_caps.h"
+#include "esp_app_desc.h"
+#include "esp_http_client.h"
+#include "esp_crt_bundle.h"
+#include "nvs.h"
+#include "cJSON.h"
+#include "net.h"
+#include "node.h"
+#include "region.h"
+
+static const char *TAG = "REGION";
+
+static SemaphoreHandle_t s_lock;
+static TaskHandle_t s_task;
+static rg_snap_t *s_pub, *s_work;          // PSRAM; s_pub only under s_lock, s_work only on the task
+static bool s_have;
+static rg_status_t s_st;
+static char s_url[RG_URL_MAX + 1] = RG_DEFAULT_URL, s_code[RG_CODE_MAX + 1] = RG_DEFAULT_CODE;
+static bool s_visible, s_manual, s_cfg_new;
+static int64_t s_manual_us;                // last manual refresh (esp_timer us)
+
+#define LOCK() xSemaphoreTake(s_lock, portMAX_DELAY)
+#define UNLOCK() xSemaphoreGive(s_lock)
+static uint32_t up_s(void) { return (uint32_t)(esp_timer_get_time() / 1000000); }
+
+// cJSON trees go to PSRAM: one reply makes thousands of small items, and below CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL
+// plain malloc would take them from internal RAM (needed by Wi-Fi, TLS and DMA). Applies to every cJSON user;
+// heap_caps_free frees memory from either heap, so it is safe for trees made before or after.
+static void *js_malloc(size_t n) {
+    void *p = heap_caps_malloc(n, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    return p ? p : heap_caps_malloc(n, MALLOC_CAP_8BIT);
+}
+static void js_free(void *p) { heap_caps_free(p); }
+
+// ---- settings (NVS "hxrgn") ----
+static void cfg_load(void) {
+    nvs_handle_t h;
+    if (nvs_open("hxrgn", NVS_READONLY, &h) != ESP_OK) return;
+    char u[RG_URL_MAX + 1], c[RG_CODE_MAX + 1], v[RG_URL_MAX + 1];
+    size_t n = sizeof u;
+    if (nvs_get_str(h, "url", u, &n) == ESP_OK && rg_url_ok(u, v, sizeof v)) strlcpy(s_url, v, sizeof s_url);
+    n = sizeof c;
+    if (nvs_get_str(h, "code", c, &n) == ESP_OK && rg_code_ok(c, v, sizeof v)) strlcpy(s_code, v, sizeof s_code);
+    nvs_close(h);
+}
+
+// ---- one HTTPS GET into buf; returns the body length or -1 with a plain-words reason ----
+static int http_get(esp_http_client_handle_t h, const char *url, char *buf, int cap, char *err, size_t en) {
+    if (esp_http_client_set_url(h, url) != ESP_OK) { snprintf(err, en, "Bad address"); return -1; }
+    esp_err_t e = esp_http_client_open(h, 0);
+    if (e != ESP_OK) { snprintf(err, en, "Can't reach the server (%s)", esp_err_to_name(e)); esp_http_client_close(h); return -1; }
+    int64_t cl = esp_http_client_fetch_headers(h);
+    int st = esp_http_client_get_status_code(h), n = -1;
+    if (cl < 0 && st <= 0) snprintf(err, en, "No reply from the server");
+    else if (st != 200) snprintf(err, en, st == 429 ? "Server is busy (HTTP 429)" : st == 404 ? "Not a CoreScope server (HTTP 404)" : "Server answered HTTP %d", st);
+    else if (cl > cap) snprintf(err, en, "Reply too large (%lld KB)", (long long)(cl / 1024));
+    else {
+        int got = 0; int64_t t0 = esp_timer_get_time(); bool slow = false;
+        while (got < cap) {
+            int r = esp_http_client_read(h, buf + got, cap - got);
+            if (r <= 0) break;
+            got += r;
+            if (esp_timer_get_time() - t0 > 20000000) { slow = true; break; }
+        }
+        char x;
+        if (slow) snprintf(err, en, "Reply took too long");
+        else if (got >= cap && esp_http_client_read(h, &x, 1) > 0) snprintf(err, en, "Reply too large (over %d KB)", cap / 1024);
+        else if (!esp_http_client_is_complete_data_received(h)) snprintf(err, en, "Reply was cut off");
+        else if (got == 0) snprintf(err, en, "Empty reply");
+        else n = got;
+    }
+    esp_http_client_close(h);
+    return n;
+}
+
+// ---- one refresh: three requests; a section that fails keeps its previous values ----
+static void cycle(char *buf, bool fresh_source) {
+    char url[RG_URL_MAX + 1], code[RG_CODE_MAX + 1];
+    LOCK();
+    strlcpy(url, s_url, sizeof url); strlcpy(code, s_code, sizeof code);
+    if (fresh_source || !s_have) memset(s_work, 0, sizeof *s_work); else *s_work = *s_pub;
+    s_st.state = RG_ST_LOADING;
+    UNLOCK();
+    rg_host(url, s_work->host, sizeof s_work->host);
+    strlcpy(s_work->code, code, sizeof s_work->code);
+
+    char err[72] = "";
+    int ok = 0;
+    // TLS needs internal RAM even with mbedTLS buffers in PSRAM: skip this round rather than starve Wi-Fi
+    if (heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) < 16 * 1024) snprintf(err, sizeof err, "Low on memory, will retry");
+    else {
+        char ua[64]; snprintf(ua, sizeof ua, "HopticsP4/%.20s (region view)", esp_app_get_description()->version);
+        char u[RG_URL_MAX + 96];
+        snprintf(u, sizeof u, "%s/api/nodes/bulk-health?region=%s&limit=%d", url, code, RG_LIST_LIMIT);
+        esp_http_client_config_t c = {};
+        c.url = u; c.user_agent = ua; c.timeout_ms = 8000; c.crt_bundle_attach = esp_crt_bundle_attach;
+        c.disable_auto_redirect = true; c.max_redirection_count = 0; c.buffer_size = 4096; c.buffer_size_tx = 1024;
+        c.keep_alive_enable = false;
+        esp_http_client_handle_t h = esp_http_client_init(&c);
+        if (!h) snprintf(err, sizeof err, "Could not start HTTPS");
+        else {
+            esp_http_client_set_header(h, "Accept", "application/json");
+            esp_http_client_set_header(h, "Accept-Encoding", "identity");
+            hx_status_t hs; hx_get_status(&hs);
+            int64_t now = hs.clock_set ? (int64_t)hs.clock : 0;      // 0: parsers use the server's newest time
+            for (int step = 0; step < 3; step++) {
+                char e1[72] = "";
+                if (step == 1) snprintf(u, sizeof u, "%s/api/observers/metrics/summary?region=%s&window=1h", url, code);
+                if (step == 2) snprintf(u, sizeof u, "%s/api/analytics/rf?region=%s", url, code);
+                int n = http_get(h, u, buf, RG_MAX_BODY, e1, sizeof e1);
+                bool good = false;
+                if (n > 0) {
+                    good = step == 0 ? rg_parse_nodes(buf, (size_t)n, now, s_work)
+                         : step == 1 ? rg_parse_observers(buf, (size_t)n, s_work)
+                                     : rg_parse_rf(buf, (size_t)n, now, s_work);
+                    if (!good) snprintf(e1, sizeof e1, "Unexpected reply (not CoreScope data?)");
+                }
+                if (good) { ok++; if (step == 0) { s_work->list_ok = true; s_work->list_at = now; } else if (step == 1) { s_work->obs_ok = true; s_work->obs_at = now; } else { s_work->rf_ok = true; s_work->rf_at = now; } }
+                else {
+                    static const char *what[3] = {"Repeaters", "Observers", "Packets"};
+                    if (!err[0]) snprintf(err, sizeof err, "%s: %s", what[step], e1);
+                    ESP_LOGW(TAG, "%s: %s", what[step], e1);
+                    if (n < 0 && step == 0 && strstr(e1, "reach")) break;        // server unreachable: don't try the rest
+                }
+                vTaskDelay(pdMS_TO_TICKS(200));                                  // spread the requests a little
+            }
+            esp_http_client_cleanup(h);
+        }
+    }
+    hx_status_t hs; hx_get_status(&hs);
+    LOCK();
+    if (strcmp(url, s_url) || strcmp(code, s_code)) { UNLOCK(); return; }   // source changed meanwhile: drop these numbers
+    if (ok) {
+        *s_pub = *s_work; s_have = true; s_st.version++;
+        s_st.fails = 0; s_st.state = RG_ST_OK;
+        s_st.updated = hs.clock_set ? (int64_t)hs.clock : 0; s_st.updated_up_s = up_s() ? up_s() : 1;
+        snprintf(s_st.err, sizeof s_st.err, "%s", ok < 3 ? err : "");   // partial: say which part failed
+    } else {
+        if (fresh_source) { s_have = false; s_st.version++; s_st.updated = 0; s_st.updated_up_s = 0; }
+        s_st.fails++; s_st.state = RG_ST_ERROR;
+        snprintf(s_st.err, sizeof s_st.err, "%s", err[0] ? err : "Refresh failed");
+    }
+    UNLOCK();
+}
+
+static uint32_t backoff_s(uint32_t fails) { uint32_t s = 60u << (fails > 5 ? 5 : fails - 1); return s > RG_BG_S ? RG_BG_S : s; }
+
+static void region_task(void *) {
+    char *buf = (char *)heap_caps_malloc(RG_MAX_BODY, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!buf) {
+        ESP_LOGE(TAG, "no memory for the reply buffer");
+        LOCK(); s_st.state = RG_ST_ERROR; snprintf(s_st.err, sizeof s_st.err, "Not enough memory for the region feed"); UNLOCK();
+        vTaskDelete(NULL); return;
+    }
+    int64_t last_try = 0, wifi_since = 0;                    // esp_timer us
+    for (;;) {
+        ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(1000));
+        int64_t now = esp_timer_get_time();
+        net_status_t ns; net_get_status(&ns);
+        LOCK();
+        bool vis = s_visible, manual = s_manual, fresh = s_cfg_new; uint32_t fails = s_st.fails;
+        s_manual = false;
+        if (!ns.connected) { s_st.state = RG_ST_NO_WIFI; s_st.next_s = 0; UNLOCK(); wifi_since = 0; continue; }
+        if (s_st.state == RG_ST_NO_WIFI) s_st.state = s_have ? RG_ST_OK : RG_ST_IDLE;
+        UNLOCK();
+        if (!wifi_since) wifi_since = now;
+        int64_t gap = (int64_t)(fails ? backoff_s(fails) : (vis ? RG_OPEN_S : RG_BG_S)) * 1000000;
+        int64_t due = last_try ? last_try + gap : wifi_since + (vis ? 0 : 20000000);   // first fetch 20 s after Wi-Fi is up
+        if (!manual && !fresh && now < due) {
+            LOCK(); s_st.next_s = (uint32_t)((due - now) / 1000000) + 1; UNLOCK();
+            continue;
+        }
+        LOCK(); s_cfg_new = false; s_st.next_s = 0; UNLOCK();
+        last_try = now;
+        cycle(buf, fresh);
+    }
+}
+
+// ---- API ----
+extern "C" void region_start(void) {
+    if (s_task) return;
+    cJSON_Hooks hk = { js_malloc, js_free };
+    cJSON_InitHooks(&hk);
+    s_lock = xSemaphoreCreateMutex();
+    s_pub = (rg_snap_t *)heap_caps_calloc(1, sizeof(rg_snap_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    s_work = (rg_snap_t *)heap_caps_calloc(1, sizeof(rg_snap_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!s_lock || !s_pub || !s_work) { ESP_LOGE(TAG, "no memory"); return; }
+    cfg_load();
+    if (xTaskCreatePinnedToCore(region_task, "region", 8192, NULL, 2, &s_task, 0) != pdPASS) { s_task = NULL; ESP_LOGE(TAG, "task not started"); }
+}
+extern "C" void region_set_visible(bool on) {
+    if (!s_lock) return;
+    LOCK(); bool ch = s_visible != on; s_visible = on; UNLOCK();
+    if (ch && on && s_task) xTaskNotifyGive(s_task);
+}
+extern "C" int region_refresh(void) {
+    if (!s_lock || !s_task) return RG_MANUAL_S;
+    int64_t now = esp_timer_get_time();
+    LOCK();
+    int64_t left = s_manual_us ? s_manual_us + (int64_t)RG_MANUAL_S * 1000000 - now : 0;
+    if (left > 0) { UNLOCK(); return (int)(left / 1000000) + 1; }
+    s_manual_us = now; s_manual = true;
+    UNLOCK();
+    xTaskNotifyGive(s_task);
+    return 0;
+}
+extern "C" void region_get_status(rg_status_t *out) {
+    if (!s_lock) { memset(out, 0, sizeof *out); return; }
+    int64_t now = esp_timer_get_time();
+    LOCK(); *out = s_st;
+    int64_t left = s_manual_us ? s_manual_us + (int64_t)RG_MANUAL_S * 1000000 - now : 0;
+    out->wait_s = left > 0 ? (uint32_t)(left / 1000000) + 1 : 0;
+    UNLOCK();
+}
+extern "C" uint32_t region_version(void) { if (!s_lock) return 0; LOCK(); uint32_t v = s_st.version; UNLOCK(); return v; }
+extern "C" bool region_get(rg_snap_t *out) {
+    if (!s_lock) return false;
+    LOCK(); bool h = s_have; if (h) *out = *s_pub; UNLOCK();
+    return h;
+}
+extern "C" void region_get_cfg(char *url, size_t un, char *code, size_t cn) {
+    if (!s_lock) { snprintf(url, un, "%s", RG_DEFAULT_URL); snprintf(code, cn, "%s", RG_DEFAULT_CODE); return; }
+    LOCK(); snprintf(url, un, "%s", s_url); snprintf(code, cn, "%s", s_code); UNLOCK();
+}
+extern "C" bool region_set_cfg(const char *url, const char *code, char *err, size_t errn) {
+    char u[RG_URL_MAX + 1], c[RG_CODE_MAX + 1];
+    if (!url || !url[0]) url = RG_DEFAULT_URL;
+    if (!code || !code[0]) code = RG_DEFAULT_CODE;
+    if (!rg_url_ok(url, u, sizeof u)) { snprintf(err, errn, "Address must be https://host.name (no login, query or ..)"); return false; }
+    if (!rg_code_ok(code, c, sizeof c)) { snprintf(err, errn, "Region code: 2-12 letters or digits, like SMF"); return false; }
+    if (!s_lock) { snprintf(err, errn, "Region feed not running"); return false; }
+    nvs_handle_t h;
+    if (nvs_open("hxrgn", NVS_READWRITE, &h) != ESP_OK) { snprintf(err, errn, "Could not save"); return false; }
+    bool w = nvs_set_str(h, "url", u) == ESP_OK && nvs_set_str(h, "code", c) == ESP_OK && nvs_commit(h) == ESP_OK;
+    nvs_close(h);
+    if (!w) { snprintf(err, errn, "Could not save"); return false; }
+    LOCK();
+    bool changed = strcmp(s_url, u) || strcmp(s_code, c);
+    strlcpy(s_url, u, sizeof s_url); strlcpy(s_code, c, sizeof s_code);
+    if (changed) {                                     // never show one server's numbers under another's name
+        s_have = false; s_st.version++; s_st.updated = 0; s_st.updated_up_s = 0; s_st.fails = 0; s_st.err[0] = 0;
+        s_cfg_new = true;
+    }
+    UNLOCK();
+    if (changed && s_task) xTaskNotifyGive(s_task);
+    if (err && errn) err[0] = 0;
+    return true;
+}

@@ -500,6 +500,7 @@ static void refresh(lv_timer_t *) {
     chrome_tick(&c);
     home_tick(&c); map_extras_tick(&c); radio_tick(&c); chat_tick(&c);
     contacts_tick(&c); alerts_tick(&c); settings_tick(&c);
+    region_tick(&c);                                   // [R]
 }
 
 // ================= build =================
@@ -527,9 +528,7 @@ void ui_start(void) {
     build_radio(s_pages[P_RADIO]); build_settings(s_pages[P_SETTINGS]);
     map_build(s_pages[P_MAP], CONTENT_W - MAP_DRAWER, CONTENT_H);
     build_map_extras(s_pages[P_MAP]);
-    build_note(s_pages[P_REGION], "Region feed",
-               "Coming next: what every SMF observer hears, pulled from CoreScope. Busiest repeaters, live packets from the whole region, "
-               "and which observers are online, not just what this antenna hears.");
+    build_region(s_pages[P_REGION]);                   // [R] region feed from CoreScope (ui_region.cpp)
     build_alerts(s_pages[P_ALERTS]);
 
     // keyboard (shared)
