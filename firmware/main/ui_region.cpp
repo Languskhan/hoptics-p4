@@ -40,9 +40,6 @@ static orow_t g_orows[RG_OBS_MAX];
 static rg_node_t g_cur;                   // node shown in the detail card (a copy: the snapshot may change under it)
 static lv_obj_t *g_cfg, *g_cfg_url, *g_cfg_code, *g_cfg_err;
 
-// The Fleet page's node drawer, when a build has one; until then open the Fleet page.
-__attribute__((weak)) void ui_fleet_open_node(const uint8_t pub6[6]) { (void)pub6; show_page(P_CONTACTS); }
-
 // ---------------- helpers ----------------
 static lv_obj_t *plain(lv_obj_t *p, int x, int y, int w, int h) {
     lv_obj_t *o = lv_obj_create(p);
@@ -79,6 +76,8 @@ static uint32_t ref_now(const hx_status_t *hs, const rg_status_t *st) {
     uint32_t a = data_age(st);
     return m ? (uint32_t)m + (a == UINT32_MAX ? 0 : a) : 0;
 }
+// ui.cpp's ago() reads a time up to 5 min ahead of 'now' as a huge age: a server clock slightly ahead reads "0s"
+static void ago_c(char *o, size_t n, uint32_t now, uint32_t t) { ago(o, n, t > now && t <= now + 300 ? t : now, t); }
 static const hx_contact_t *contact_of(const uint8_t *pub) {
     for (int i = 0; i < s_oc_n; i++) if (!memcmp(s_oc[i].pub, pub, 6)) return &s_oc[i];
     return NULL;
@@ -117,7 +116,7 @@ static void list_fill(const hx_status_t *hs, const rg_status_t *st) {
         if (n->snr_ok) { snprintf(b, sizeof b, "%+.1f", (double)n->snr); bg_color_if(r->dot, snr_color(n->snr)); text_color_if(r->snr, snr_color(n->snr)); }
         else { snprintf(b, sizeof b, "-"); bg_color_if(r->dot, C_FAINT); text_color_if(r->snr, C_MUTE); }
         set_text_if(r->snr, b);
-        ago(b, sizeof b, now, (uint32_t)n->last_heard); set_text_if(r->ago, b);
+        ago_c(b, sizeof b, now, (uint32_t)n->last_heard); set_text_if(r->ago, b);
         show_if(r->row, true);
     }
 }
@@ -137,7 +136,7 @@ static void detail_fill(void) {
     fmt_count(v[0], sizeof v[0], n->today); strlcat(v[0], " pkts", sizeof v[0]);
     fmt_count(v[1], sizeof v[1], n->packets); strlcat(v[1], " pkts", sizeof v[1]);
     if (n->snr_ok) snprintf(v[2], sizeof v[2], "%+.1f dB", (double)n->snr); else snprintf(v[2], sizeof v[2], "no direct RX");
-    char a[16]; ago(a, sizeof a, ref_now(&hs, &st), (uint32_t)n->last_heard);
+    char a[16]; ago_c(a, sizeof a, ref_now(&hs, &st), (uint32_t)n->last_heard);
     if (n->last_heard) snprintf(v[3], sizeof v[3], "%s ago", a); else snprintf(v[3], sizeof v[3], "-");
     snprintf(v[4], sizeof v[4], "%u", n->observers);
     snprintf(v[5], sizeof v[5], "%u", n->relay_obs);
@@ -151,7 +150,7 @@ static void detail_fill(void) {
 }
 static void show_card(bool node) {
     show_if(g_node, node); show_if(g_obs, !node);
-    lv_obj_set_height(g_card, node ? 360 : 470);           // the node card has no list: no empty band above its buttons
+    lv_obj_set_height(g_card, node ? 360 : 476);           // the node card has no list: no empty band above its buttons
     lv_obj_remove_flag(g_ov, LV_OBJ_FLAG_HIDDEN); lv_obj_move_to_index(g_ov, -1);
 }
 static void row_cb(lv_event_t *e) {
@@ -236,8 +235,9 @@ static void tile_cb(lv_event_t *e) {
     if (i == 4) { refresh_cb(e); return; }
     if (i == 3) { obs_fill(); show_card(false); return; }
     if (!g_have) { toast("No region data yet"); return; }
-    if (i == 0) snprintf(m, sizeof m, "Repeaters and rooms %s observers heard in the last 24 h%s", g_s->code, g_s->saturated ? " (from the newest 100 nodes)" : "");
-    else if (i == 1) snprintf(m, sizeof m, "Nodes of every kind %s observers heard in the last 24 h%s", g_s->code, g_s->saturated ? " (from the newest 100)" : "");
+    // "+": the server lists only the newest RG_LIST_LIMIT nodes, so a full list means "at least this many"
+    if (i < 2 && g_s->saturated) snprintf(m, sizeof m, "%s %s observers heard in 24 h: at least, from the newest %d listed", i == 0 ? "Repeaters and rooms" : "Nodes of every kind", g_s->code, RG_LIST_LIMIT);
+    else if (i < 2) snprintf(m, sizeof m, "%s %s observers heard in 24 h", i == 0 ? "Repeaters and rooms" : "Nodes of every kind", g_s->code);
     else snprintf(m, sizeof m, "Packets %s observers uploaded in the last full hour", g_s->code);
     toast(m);
 }
@@ -255,8 +255,8 @@ static lv_obj_t *tile(lv_obj_t *pg, int i, const char *title) {
     g_kv[i] = lv_label_create(row); lv_obj_set_style_text_font(g_kv[i], &hx_ox32, 0); lv_obj_set_style_text_color(g_kv[i], C_ACC, 0); lv_label_set_text(g_kv[i], "-");
     g_ku[i] = lv_label_create(row); lv_obj_set_style_text_font(g_ku[i], &hx_f14, 0); lv_obj_set_style_text_color(g_ku[i], C_DIM, 0);
     lv_obj_set_style_pad_bottom(g_ku[i], 5, 0); lv_label_set_text(g_ku[i], "");
-    g_ks[i] = text(t, &hx_mono12, C_MUTE, 0, 48, ""); lv_obj_set_width(g_ks[i], 152); lv_label_set_long_mode(g_ks[i], LV_LABEL_LONG_MODE_DOTS);
-    g_ks2[i] = text(t, &hx_mono12, C_FAINT, 0, 66, ""); lv_obj_set_width(g_ks2[i], 152); lv_label_set_long_mode(g_ks2[i], LV_LABEL_LONG_MODE_DOTS);
+    g_ks[i] = text(t, &hx_mono12, C_MUTE, 0, 48, ""); one_line(g_ks[i], 152);
+    g_ks2[i] = text(t, &hx_mono12, C_FAINT, 0, 66, ""); one_line(g_ks2[i], 152);
     return t;
 }
 static lv_obj_t *chart(lv_obj_t *p, int x, int y, int w, int h, lv_chart_type_t type, lv_color_t c, lv_chart_series_t **ser) {
@@ -314,8 +314,8 @@ void build_region(lv_obj_t *pg) {
         lv_obj_add_flag(o, LV_OBJ_FLAG_CLICKABLE); lv_obj_add_flag(o, LV_OBJ_FLAG_HIDDEN);
         lv_obj_add_event_cb(o, row_cb, LV_EVENT_CLICKED, (void *)(intptr_t)i);
         r->rank = text(o, &hx_mono14, C_MUTE, 6, 13, "");
-        r->name = text(o, &hx_f16, C_TEXT, 36, 3, ""); lv_obj_set_width(r->name, 256); lv_label_set_long_mode(r->name, LV_LABEL_LONG_MODE_DOTS);
-        r->sub = text(o, &hx_mono12, C_MUTE, 36, 25, ""); lv_obj_set_width(r->sub, 256); lv_label_set_long_mode(r->sub, LV_LABEL_LONG_MODE_DOTS);
+        r->name = text(o, &hx_f16, C_TEXT, 36, 3, ""); one_line(r->name, 256);
+        r->sub = text(o, &hx_mono12, C_MUTE, 36, 25, ""); one_line(r->sub, 256);
         r->today = text(o, &hx_mono16, C_TEXT, 300, 12, ""); lv_obj_set_width(r->today, 84); lv_obj_set_style_text_align(r->today, LV_TEXT_ALIGN_RIGHT, 0);
         r->dot = lv_obj_create(o); lv_obj_set_pos(r->dot, 404, 17); lv_obj_set_size(r->dot, 10, 10);
         lv_obj_set_style_radius(r->dot, LV_RADIUS_CIRCLE, 0); lv_obj_set_style_border_width(r->dot, 0, 0); lv_obj_set_style_bg_color(r->dot, C_FAINT, 0); no_click(r->dot);
@@ -339,7 +339,7 @@ void build_region(lv_obj_t *pg) {
     lv_obj_t *ln = text(sc, &hx_mono12, C_MUTE, 0, 210, "last hour"); lv_obj_align(ln, LV_ALIGN_TOP_RIGHT, 0, 210);
     g_peak = text(sc, &hx_mono12, C_DIM, 0, 210, ""); lv_obj_align(g_peak, LV_ALIGN_TOP_MID, 0, 210);
     g_snr = text(sc, &hx_mono14, C_DIM, 0, 234, "");
-    g_srcl = text(sc, &hx_mono12, C_MUTE, 0, 258, ""); lv_obj_set_width(g_srcl, S_W - 22); lv_label_set_long_mode(g_srcl, LV_LABEL_LONG_MODE_DOTS);
+    g_srcl = text(sc, &hx_mono12, C_MUTE, 0, 258, ""); one_line(g_srcl, S_W - 22);
     g_ref = button(sc, 0, 286, S_W - 22, 50, LV_SYMBOL_REFRESH "  Refresh", refresh_cb, NULL, true);
     g_ref_l = lv_obj_get_child(g_ref, 0);
     lv_obj_set_style_bg_color(g_ref, lv_color_mix(C_MUTE, C_BG, 60), LV_STATE_DISABLED);
@@ -353,12 +353,12 @@ void build_region(lv_obj_t *pg) {
     lv_obj_set_style_border_width(g_ov, 0, 0); lv_obj_set_style_radius(g_ov, 0, 0); lv_obj_set_style_pad_all(g_ov, 0, 0);
     lv_obj_remove_flag(g_ov, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_add_event_cb(g_ov, ov_bg_cb, LV_EVENT_CLICKED, NULL);              // tap outside the card closes
-    g_card = box(g_ov, 0, 0, 760, 470, C_CARD);
+    g_card = box(g_ov, 0, 0, 760, 476, C_CARD);
     lv_obj_center(g_card); lv_obj_set_style_radius(g_card, 10, 0); lv_obj_set_style_pad_all(g_card, 20, 0);
     lv_obj_set_style_bg_opa(g_card, LV_OPA_COVER, 0);
     lv_obj_set_style_border_color(g_card, C_ACC, 0); lv_obj_set_style_border_opa(g_card, LV_OPA_50, 0);
-    g_title = text(g_card, &hx_ox24, C_TEXT, 0, 0, ""); lv_obj_set_width(g_title, 640); lv_label_set_long_mode(g_title, LV_LABEL_LONG_MODE_DOTS);
-    g_sub = text(g_card, &hx_f14, C_DIM, 0, 36, ""); lv_obj_set_width(g_sub, 660); lv_label_set_long_mode(g_sub, LV_LABEL_LONG_MODE_DOTS);
+    g_title = text(g_card, &hx_ox24, C_TEXT, 0, 0, ""); one_line(g_title, 640);
+    g_sub = text(g_card, &hx_f14, C_DIM, 0, 36, ""); one_line(g_sub, 660);
     lv_obj_t *x = button(g_card, 0, 0, 48, 48, LV_SYMBOL_CLOSE, ov_close, NULL, false);
     lv_obj_align(x, LV_ALIGN_TOP_RIGHT, 8, -8);
 
@@ -367,7 +367,7 @@ void build_region(lv_obj_t *pg) {
     for (int i = 0; i < 8; i++) {
         int cx = (i % 4) * 180, cy = 6 + (i / 4) * 64;
         g_cap[i] = text(g_node, &hx_ox14, C_DIM, cx, cy, CAP[i]); lv_obj_set_style_text_letter_space(g_cap[i], 2, 0);
-        g_val[i] = text(g_node, &hx_mono16, C_TEXT, cx, cy + 22, ""); lv_obj_set_width(g_val[i], 172); lv_label_set_long_mode(g_val[i], LV_LABEL_LONG_MODE_DOTS);
+        g_val[i] = text(g_node, &hx_mono16, C_TEXT, cx, cy + 22, ""); one_line(g_val[i], 172);
     }
     g_note = text(g_node, &hx_f14, C_DIM, 0, 140, "Packets this node sent or relayed that the region's observers uploaded to CoreScope. "
                                                    "Today starts at 00:00 UTC. SNR is averaged over the observers that heard it directly.");
@@ -377,7 +377,7 @@ void build_region(lv_obj_t *pg) {
     g_notin = text(g_node, &hx_f14, C_MUTE, 0, 216, "Not in your contacts. It appears there once this radio hears its advert.");
     lv_obj_set_width(g_notin, 700); lv_label_set_long_mode(g_notin, LV_LABEL_LONG_MODE_WRAP);
 
-    g_obs = plain(g_card, 0, 66, 718, 362);
+    g_obs = plain(g_card, 0, 66, 718, 368);                  // 8 rows fit without a scroll bar
     lv_obj_add_flag(g_obs, LV_OBJ_FLAG_SCROLLABLE); lv_obj_set_scroll_dir(g_obs, LV_DIR_VER);
     for (int i = 0; i < RG_OBS_MAX; i++) {
         orow_t *r = &g_orows[i];
@@ -385,7 +385,7 @@ void build_region(lv_obj_t *pg) {
         lv_obj_set_style_border_width(o, 1, 0); lv_obj_set_style_border_side(o, LV_BORDER_SIDE_BOTTOM, 0); lv_obj_set_style_border_color(o, C_LINE, 0);
         r->dot = lv_obj_create(o); lv_obj_set_pos(r->dot, 4, 17); lv_obj_set_size(r->dot, 10, 10);
         lv_obj_set_style_radius(r->dot, LV_RADIUS_CIRCLE, 0); lv_obj_set_style_border_width(r->dot, 0, 0); no_click(r->dot);
-        r->name = text(o, &hx_f16, C_TEXT, 24, 12, ""); lv_obj_set_width(r->name, 400); lv_label_set_long_mode(r->name, LV_LABEL_LONG_MODE_DOTS);
+        r->name = text(o, &hx_f16, C_TEXT, 24, 12, ""); one_line(r->name, 400);
         r->nf = text(o, &hx_mono14, C_TEXT, 440, 13, ""); lv_obj_set_width(r->nf, 110); lv_obj_set_style_text_align(r->nf, LV_TEXT_ALIGN_RIGHT, 0);
         r->rx = text(o, &hx_mono12, C_DIM, 570, 15, ""); lv_obj_set_width(r->rx, 120); lv_obj_set_style_text_align(r->rx, LV_TEXT_ALIGN_RIGHT, 0);
         lv_obj_add_flag(o, LV_OBJ_FLAG_HIDDEN);

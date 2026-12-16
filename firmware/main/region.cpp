@@ -59,23 +59,31 @@ static void cfg_load(void) {
 }
 
 // ---- reply deadline ----
-// esp_http_client_read() keeps reading until its buffer is full, so a server that drips a byte every few seconds
-// would never trip the per-read timeout. A one-shot timer shuts the socket down at the deadline instead: the
-// blocked read then fails at once. The fd is handed over under a mutex so the timer can never touch a socket
-// that has been closed (and its number reused, e.g. by MQTT).
+// esp_http_client_read() keeps reading until its buffer is full, and mbedTLS keeps reading until a whole record is
+// in, so a server that drips a byte every few seconds never trips the per-recv timeout (no read size fixes that).
+// A one-shot timer shuts the socket down at the deadline instead: lwIP (full-duplex netconns) then wakes the
+// blocked select/recv, the TLS read fails, and the normal close path frees everything. Safety:
+//  - the fd is set only while our request owns it and cleared under the mutex BEFORE the socket is closed, so the
+//    timer can never shut down a closed fd whose number was reused (MQTT, web server);
+//  - a callback that was already running when we disarmed and only gets the mutex after the next request armed
+//    sees that request's deadline still ahead and does nothing;
+//  - the mutex is only ever held for a few stores, or for the shutdown() call itself (a short tcpip-thread call).
 #define RG_REPLY_US (20 * 1000000LL)
 static SemaphoreHandle_t s_dl_mx;
 static esp_timer_handle_t s_dl_t;
 static int s_dl_fd = -1;
+static int64_t s_dl_at;                           // deadline of the armed request (esp_timer us)
 static bool s_dl_hit;
-static void dl_fire(void *) {
+static void dl_fire(void *) {                     // esp_timer task
     xSemaphoreTake(s_dl_mx, portMAX_DELAY);
-    if (s_dl_fd >= 0) { shutdown(s_dl_fd, SHUT_RDWR); s_dl_hit = true; s_dl_fd = -1; }
+    if (s_dl_fd >= 0 && esp_timer_get_time() >= s_dl_at) { shutdown(s_dl_fd, SHUT_RDWR); s_dl_hit = true; s_dl_fd = -1; }
     xSemaphoreGive(s_dl_mx);
 }
 static void dl_arm(int fd) {
-    xSemaphoreTake(s_dl_mx, portMAX_DELAY); s_dl_fd = fd; s_dl_hit = false; xSemaphoreGive(s_dl_mx);
-    if (fd >= 0) esp_timer_start_once(s_dl_t, RG_REPLY_US);
+    xSemaphoreTake(s_dl_mx, portMAX_DELAY);
+    s_dl_fd = fd; s_dl_hit = false; s_dl_at = esp_timer_get_time() + RG_REPLY_US;   // set before the timer starts
+    xSemaphoreGive(s_dl_mx);
+    if (fd >= 0 && esp_timer_start_once(s_dl_t, RG_REPLY_US) != ESP_OK) ESP_LOGW(TAG, "reply deadline not armed");
 }
 static bool dl_disarm(void) {                     // true if the deadline cut the reply; call before closing the socket
     esp_timer_stop(s_dl_t);                       // may already have fired: the fd handover below settles it
@@ -84,7 +92,8 @@ static bool dl_disarm(void) {                     // true if the deadline cut th
 }
 
 // ---- one HTTPS GET into buf; returns the body length or -1 with a plain-words reason ----
-// Bounds: connect + TLS handshake within timeout_ms (esp-tls), then headers + body within RG_REPLY_US in total.
+// Bounds: TCP connect and each TLS handshake read within timeout_ms (esp-tls; the socket isn't ours to cut until
+// open() returns), then headers + body within RG_REPLY_US in total.
 // Content-Length over cap is refused before reading; a chunked or lying reply stops at cap and is refused if more
 // follows; a reply that ends before its declared length or final chunk is refused as cut off.
 static int http_get(esp_http_client_handle_t h, const char *url, char *buf, int cap, char *err, size_t en) {
@@ -185,9 +194,10 @@ static void cycle(char *buf, bool fresh_source) {
     UNLOCK();
 }
 
-// esp_http_client + mbedTLS handshake (certificate-bundle check) on top of cycle()'s ~1.3 KB of locals. MQTT's TLS
-// task gets by with 6 KB here; 10 KB leaves margin, and the low-water mark is logged so it can be checked.
-#define RG_STACK 10240
+// Stack: region_task's own frame (cycle() and the parsers inlined) is about 2.2 KB (objdump, Dec 2026), and below it
+// esp_http_client + esp-tls + the mbedTLS handshake with the certificate-bundle check (TLS 1.2, HW MPI/ECDSA) need
+// about the 8 KB ESP-IDF's HTTPS examples give a whole task. 12 KB keeps ~2 KB spare; the low-water mark is logged.
+#define RG_STACK 12288
 static uint32_t backoff_s(uint32_t fails) { uint32_t s = 60u << (fails > 5 ? 5 : fails - 1); return s > RG_BG_S ? RG_BG_S : s; }
 
 static void region_task(void *) {
