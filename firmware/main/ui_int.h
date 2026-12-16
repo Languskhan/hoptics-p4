@@ -131,6 +131,7 @@ void build_alerts(lv_obj_t *pg);   void alerts_tick(const ui_ctx_t *c);         
 void build_settings(lv_obj_t *pg); void settings_tick(const ui_ctx_t *c);                           // ui_settings.cpp
 void build_overlays(lv_obj_t *scr);                                                                 // ui_settings.cpp: Wi-Fi picker, OTA prompt, setup
 void ui_open_dm(const uint8_t pub6[6], const char *name);                                          // ui_chat.cpp (also in ui.h)
+bool ui_covered(void);   // a full-screen overlay (Wi-Fi picker, OTA, setup, packet details, dialog) hides the page: skip redraws
 // ==== [C] HUD helpers and alert mutes ====
 // Section label: Oxanium 14 caps with letter spacing, accent diamond in HUD themes. Pass the text in capitals.
 lv_obj_t *hud_label(lv_obj_t *p, int x, int y, const char *caps);
