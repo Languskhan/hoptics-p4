@@ -1,0 +1,34 @@
+# Region round 2: Open in Fleet lands in the node drawer for that node; Trace route from the detail card is held
+# to one per 15 s (the second tap inside the gap is refused with the wait); observers card; long-name rows.
+#@ themes 0 1 2 3 4
+page region
+expect_page region
+tap 300 283
+expect_text SMF Sutter Butte RPT
+tap 272 432
+expect_page fleet
+shot rg2_fleet_drawer
+page region
+tap 300 283
+tap 518 432
+expect_tap click
+expect_text TRACE
+wait 2500
+shot rg2_trace
+close
+page region
+tap 300 283
+tap 518 432
+expect_toast One trace per 15 s
+close
+page region
+tap 744 114
+expect_text first 8 listed
+shot rg2_observers
+tap 860 96
+expect_tap click
+drag 400 540 400 200
+wait 600
+shot rg2_scrolled
+tap 192 114
+expect_toast at least, from the newest 100

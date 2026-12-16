@@ -1,0 +1,47 @@
+# Field test round 2 (r2-fieldtest): map_focus from the Fleet drawer, map_fit from the field test, chart faces.
+# Fleet drawer "Show on map": the map centres on that node at zoom 13 (map centre is x 410, y 326)
+page fleet
+tap 250 188
+expect_tap click
+tap 862 500
+wait 300
+expect_page map
+expect_text Zoom 13
+shot ft2_fleet_focus
+inspect 410 326
+# zoom out keeps the point centred
+tap 684 156
+wait 300
+expect_text Zoom 12
+# field test running: the live Map button fits the whole track (25 points, about 14 mi): zoom 11
+set ft 1
+fieldtest
+wait 400
+expect_text SNR OVER TIME
+expect_text NO REPLY
+shot ft2_live
+tap 904 550
+wait 400
+expect_page map
+expect_text Zoom 11
+expect_text FIELD TEST
+shot ft2_live_map
+# summary: Show on map fits the same box; the session chart is there
+set ft 3
+fieldtest
+wait 400
+expect_text LINK OVER THE SESSION
+expect_text WEAKER WAY
+shot ft2_summary
+tap 120 550
+wait 400
+expect_page map
+expect_text Zoom 11
+# set-up: the dropdown never shows LVGL's placeholder options
+set ft 0
+fieldtest
+wait 400
+expect_no_text Option 1
+shot ft2_setup
+tap 952 38
+wait 300
