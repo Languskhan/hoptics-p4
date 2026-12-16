@@ -10,7 +10,7 @@ static const char *NAV_TEXT[P_COUNT] = {"HOME", "MAP", "FLEET", "CHATS", "REGION
 #define NAV_H 64
 
 typedef struct { lv_obj_t *box, *dot, *lbl; } chip_t;
-static lv_obj_t *s_top_name, *s_top_sub, *s_clock, *s_rail_bar;
+static lv_obj_t *s_top_name, *s_top_sub, *s_clock, *s_rail_bar, *s_chips;
 static lv_obj_t *s_nav_icon[P_COUNT], *s_nav_text[P_COUNT];
 static chip_t s_wifi, s_gps, s_rxtx, s_mqtt;
 
@@ -100,7 +100,7 @@ void build_chrome(lv_obj_t *scr) {
     lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
     lv_obj_set_flex_align(row, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_align(row, LV_ALIGN_RIGHT_MID, -14, 0);
-    no_click(row);
+    no_click(row); s_chips = row;
     s_wifi = chip_new(row, true); s_gps = chip_new(row, true); s_rxtx = chip_new(row, false); s_mqtt = chip_new(row, true);
     lv_obj_add_flag(s_mqtt.box, LV_OBJ_FLAG_HIDDEN);
     s_clock = lv_label_create(row);
@@ -196,5 +196,8 @@ void chrome_tick(const ui_ctx_t *c) {
     char tb[8] = "--:--";
     if (st.clock_set) { time_t t = st.clock; struct tm tm; localtime_r(&t, &tm); strftime(tb, sizeof tb, "%H:%M", &tm); }
     set_text_if(s_clock, tb);
+    // name and sub line end where the chips start (the chips grow with "WIFI JOINING", MQTT, big RX counts)
+    int32_t nw = lv_obj_get_x(s_chips) - 200 - 12; nw = nw < 120 ? 120 : nw > 300 ? 300 : nw;
+    if (lv_obj_get_width(s_top_name) != nw) { lv_obj_set_width(s_top_name, nw); lv_obj_set_width(s_top_sub, nw); }
     badges_update();
 }

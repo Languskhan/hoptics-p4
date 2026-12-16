@@ -115,7 +115,8 @@ static void mine_cb(lv_event_t *e) {
     const krow_t *r = (const krow_t *)lv_event_get_user_data(e);
     if (!r || r->idx < 0) return;
     uint8_t pub[6]; memcpy(pub, r->pub, 6);
-    bool on = mine_toggle(pub);
+    bool was = mine_find(pub) >= 0, on = mine_toggle(pub);
+    if (!was && !on) return;                                       // fleet full: mine_toggle already said so
     toast(on ? "Added to your fleet" : "Removed from your fleet");
     k_dirty = true; fleet_refresh();
 }
@@ -231,7 +232,8 @@ static void fleet_refresh(void) {
             kage_t a = contact_age(c);
             int s = status_of(a.age);
             if (mine) cnt[0]++;
-            if (s == S_ONLINE) cnt[1]++; else if (s == S_QUIET) cnt[2]++; else if (s == S_DOWN) cnt[3]++;
+            if (s == S_ONLINE) cnt[1]++;                             // quiet/down: only nodes that should always be on
+            else if (s == S_QUIET && infra(c->type)) cnt[2]++; else if (s == S_DOWN && infra(c->type)) cnt[3]++;
             if (a.age <= 86400) cnt[4]++;
         }
     char b[12];
@@ -334,7 +336,6 @@ void build_contacts(lv_obj_t *pg) {
         lv_obj_set_width(r->ago, 124); lv_label_set_long_mode(r->ago, LV_LABEL_LONG_DOT);
         r->st = text(o, &hx_ox14, C_MUTE, 680, 17, "");
         lv_obj_set_style_text_letter_space(r->st, 1, 0);
-        r->mbtn = lv_button_create(o);
         lv_obj_t *tb = button(o, 0, 0, 64, 40, "TRACE", trace_cb, r, false);     // trace route to this node
         lv_obj_align(tb, LV_ALIGN_RIGHT_MID, -72, 0); lv_obj_set_ext_click_area(tb, 4);
         lv_obj_set_style_text_font(lv_obj_get_child(tb, 0), &hx_ox14, 0); lv_obj_set_style_text_color(lv_obj_get_child(tb, 0), C_DIM, 0);
