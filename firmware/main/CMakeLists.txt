@@ -1,6 +1,7 @@
 idf_component_register(EMBED_FILES "fonts/emoji20.bin"
                        SRCS "main.cpp" "diag.cpp" "lv_mem_psram.cpp" "node.cpp" "hw.cpp" "ui.cpp" "ui_chrome.cpp" "ui_home.cpp" "ui_radio.cpp" "ui_chat.cpp" "ui_fleet.cpp" "ui_alerts.cpp" "ui_settings.cpp" "theme.cpp" "hx_logo.c" "net.cpp" "web.cpp" "mqtt_obs.cpp" "map.cpp" "fonts.cpp" "fonts/hx_extra_14.c" "fonts/hx_extra_16.c" "fonts/hx_extra_18.c" "fonts/hx_extra_20.c" "fonts/hx_extra_24.c" "fonts/hx_extra_36.c" "fonts/hx_ox_14.c" "fonts/hx_ox_18.c" "fonts/hx_ox_24.c" "fonts/hx_ox_32.c" "fonts/hx_mono_12.c" "fonts/hx_mono_14.c" "fonts/hx_mono_16.c"
                             "ui_reach.cpp"   # [B]
+                            "repstat.cpp" "ui_repstat.cpp"   # [R]
                        INCLUDE_DIRS "."
                        WHOLE_ARCHIVE                     # lv_mem_psram.cpp is only referenced from inside LVGL
                        REQUIRES meshcore compat rweather_crypto jgromes__radiolib esp_driver_gpio esp_driver_spi

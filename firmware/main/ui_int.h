@@ -160,3 +160,6 @@ int ui_prefix_users(const uint8_t *h, int hs);
 void ui_trace_contact(const uint8_t pub6[6]);  // opens the trace view and sends a there-and-back trace on its stored route
 void ui_discover_open(void);                   // opens "who hears me": asks nearby repeaters (max once a minute)
 // ==== [/B] ====
+// ==== [R] repeater stats pop-up (ui_repstat.cpp) ====
+void ui_repstat_open(const uint8_t pub6[6], const char *name);   // guest login + status request for one repeater
+// ==== [/R] ====

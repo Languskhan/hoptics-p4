@@ -35,6 +35,7 @@
 #include "web_assets.h"
 #include "mqtt_obs.h"
 #include "diag.h"
+#include "repstat.h"   // [R]
 #include "map.h"
 #include "cJSON.h"
 
@@ -312,7 +313,14 @@ static esp_err_t h_status(httpd_req_t *r) {
     for (int i = 0; i < cn; i++) {
         long age = (st.clock_set && ct[i].last_heard && ct[i].last_heard <= st.clock) ? (long)(st.clock - ct[i].last_heard) : -1;
         jp(&j, "%s{\"name\":", i ? "," : ""); js(&j, ct[i].name);
-        jp(&j, ",\"type\":\"%s\",\"hops\":%u,\"heard\":%ld}", ctype(ct[i].type), ct[i].path_len == 0xFF ? 255u : (unsigned)(ct[i].path_len & 63), age);   // low 6 bits = hops; top bits = hash size
+        jp(&j, ",\"type\":\"%s\",\"hops\":%u,\"heard\":%ld", ctype(ct[i].type), ct[i].path_len == 0xFF ? 255u : (unsigned)(ct[i].path_len & 63), age);   // low 6 bits = hops; top bits = hash size
+        rs_entry_t re;                                                    // [R] last repeater stats (numbers only)
+        if (ct[i].type == 2 && repstat_get(ct[i].pub, &re))
+            jp(&j, ",\"rs\":{\"age\":%lu,\"mv\":%u,\"up\":%lu,\"noise\":%d,\"rx\":%lu,\"tx\":%lu,\"air\":%lu,\"dups\":%lu,\"q\":%u}",
+               (unsigned long)(((uint32_t)now_ms - re.t_ms) / 1000), re.cur.batt_mv, (unsigned long)re.cur.up_s, re.cur.noise_ok ? re.cur.noise : 0,
+               (unsigned long)re.cur.recv, (unsigned long)re.cur.sent, (unsigned long)re.cur.air_tx_s,
+               (unsigned long)((uint32_t)re.cur.dup_flood + re.cur.dup_direct), re.cur.queue);
+        jp(&j, "}");
     }
     jp(&j, "]}");
     esp_err_t e = send_json(r, NULL, b);
