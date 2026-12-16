@@ -22,3 +22,13 @@ g++ -std=c++17 -g -fsanitize=address,undefined -fno-sanitize-recover=all -Wall -
 T=$(mktemp /tmp/hx_mqtt_test.XXXXXX)
 g++ -std=c++17 -g -fsanitize=address,undefined -fno-sanitize-recover=all -Wall -Wextra mqtt_test.cpp -o "$T"
 "$T"; rc=$?; rm -f "$T"; [ $rc -eq 0 ] || exit $rc
+# Vendored MeshCore receive path (Mesh.cpp HOPTICS PATCH bounds checks) against hostile PATH / TRACE packets.
+# The ed25519 C library is built with ASan only: it shifts negative values by design (UBSan would flag that).
+C=$(cd ../components && pwd); R=$C/rweather_crypto; M=$C/meshcore; O=$(mktemp -d /tmp/hx_mesh_rx.XXXXXX)
+FL="-std=c++17 -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -w -I$M/src -I$M/lib/ed25519 -I$R -I$R/utility -I$C/compat/include -include Arduino.h"
+for f in $M/lib/ed25519/*.c; do gcc -std=c99 -g -O1 -fsanitize=address -w -I$M/lib/ed25519 -c "$f" -o "$O/$(basename "$f").o"; done
+for f in $M/src/Mesh.cpp $M/src/Dispatcher.cpp $M/src/Packet.cpp $M/src/Utils.cpp $M/src/Identity.cpp mesh_rx_test.cpp \
+         $R/AES128.cpp $R/AESCommon.cpp $R/BlockCipher.cpp $R/SHA256.cpp $R/SHA512.cpp $R/Hash.cpp $R/Crypto.cpp $R/Ed25519.cpp \
+         $R/Curve25519.cpp $R/BigNumberUtil.cpp; do g++ $FL -c "$f" -o "$O/$(basename "$f").o"; done
+g++ -fsanitize=address,undefined "$O"/*.o -o "$O/t" 2>/dev/null
+"$O/t"; rc=$?; rm -rf "$O"; [ $rc -eq 0 ] || exit $rc

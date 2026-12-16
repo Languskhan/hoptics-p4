@@ -115,6 +115,7 @@ extern "C" bool repstat_request(const uint8_t pub6[6], const char *pw, bool reme
     if (!pub6) return false;
     if (!pw) pw = "";
     bool bad = !rs_pw_ok(pw), ok = false;
+    hx_status_t st; hx_get_status(&st);                            // no radio = no mesh task to take the request
     LOCK();
     if (!s_mb.full && !active(s_job.state)) {
         uint32_t seq = s_job.seq;
@@ -122,6 +123,7 @@ extern "C" bool repstat_request(const uint8_t pub6[6], const char *pw, bool reme
         s_job.seq = seq + 1;
         memcpy(s_job.pub, pub6, 6); s_job.t_start_ms = ms_now();
         if (bad) s_job.state = RS_F_BADPW;
+        else if (!st.radio_ok) s_job.state = RS_F_SEND;
         else {
             s_job.state = RS_SENDING;
             memcpy(s_mb.pub, pub6, 6); strlcpy(s_mb.pw, pw, sizeof s_mb.pw);

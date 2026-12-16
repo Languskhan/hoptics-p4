@@ -9,6 +9,7 @@
 #include "../main/reach_calc.h"   // [B]
 #include "../main/fieldtest_calc.h"   // [FT]
 #include "../main/power_calc.h"   // [D] screen sleep / night dim rules
+#include "../main/node_util.h"   // [R] clean_text, chat send limiter
 static int fails = 0;
 #define CHECK(c, ...) do { if (!(c)) { printf("FAIL %s:%d ", __FILE__, __LINE__); printf(__VA_ARGS__); printf("\n"); fails++; } } while (0)
 
@@ -258,6 +259,44 @@ int main(int argc, char **argv) {
       CHECK(dark == 0, "only OFF may be dark (%d cases)", dark); }
     CHECK(pw_allowed(PW_DIM_MIN, PW_N(PW_DIM_MIN), 5) && !pw_allowed(PW_DIM_MIN, PW_N(PW_DIM_MIN), 3) && !pw_allowed(PW_OFF_MIN, PW_N(PW_OFF_MIN), 255), "allowed lists");
     // ==== [/D] ====
+    // ==== [R] node name / text cleaning: cut only on UTF-8 boundaries, controls dropped ====
+    { char o[32];
+      // 30 ASCII + a 3-byte character: it doesn't fit whole in 31 bytes, so it is dropped, never cut in half
+      clean_text(o, sizeof o, "abcdefghijklmnopqrstuvwxyz0123\xE2\x82\xAC");
+      CHECK(strlen(o) == 30 && !strcmp(o + 26, "0123"), "cut before a multi-byte char: '%s'", o);
+      clean_text(o, sizeof o, "abcdefghijklmnopqrstuvwxyz012\xE2\x82\xAC");     // 29 + 3 = 32 > 31: dropped too
+      CHECK(strlen(o) == 29, "exact edge %zu", strlen(o));
+      clean_text(o, sizeof o, "abcdefghijklmnopqrstuvwxyz01\xE2\x82\xAC");      // 28 + 3 = 31: fits
+      CHECK(strlen(o) == 31, "fits %zu", strlen(o));
+      clean_text(o, sizeof o, "a\x01" "b\x1B[2Jc\x7F\nd");
+      CHECK(!strcmp(o, "ab[2Jc d"), "controls '%s'", o);
+      clean_text(o, sizeof o, "x\xE2\x82");                                        // truncated sequence at the end
+      CHECK(!strcmp(o, "x"), "dangling lead '%s'", o);
+      clean_text(o, sizeof o, "\xC0\xAFok\xED\xA0\x80");                         // overlong '/' and a surrogate
+      CHECK(!strcmp(o, "ok"), "bad forms '%s'", o);
+      // every cut of a long multi-byte string is valid UTF-8 and NUL-terminated
+      const char *u = "\xC3\xA9\xE2\x82\xAC\xF0\x9F\x93\xA1" "abc\xC3\xA9\xE2\x82\xAC\xF0\x9F\x93\xA1";
+      for (size_t cap = 1; cap <= 24; cap++) {
+          char b[24]; memset(b, 'Z', sizeof b); clean_text(b, cap, u);
+          size_t n = strnlen(b, cap); bool okc = n < cap;
+          for (size_t i = 0; okc && i < n;) {
+              unsigned char c = (unsigned char)b[i]; size_t k = c < 0x80 ? 1 : (c & 0xE0) == 0xC0 ? 2 : (c & 0xF0) == 0xE0 ? 3 : (c & 0xF8) == 0xF0 ? 4 : 0;
+              if (!k || i + k > n) okc = false; else i += k;
+          }
+          CHECK(okc, "cap %zu not valid UTF-8", cap);
+      } }
+    // ==== chat send limiter: 1 s apart, 10 a minute ====
+    { hx_chat_rl_t r; memset(&r, 0, sizeof r);
+      uint32_t t = 5000;
+      CHECK(hx_chat_wait(&r, t) == 0, "first send");
+      hx_chat_note(&r, t);
+      CHECK(hx_chat_wait(&r, t + 400) == 600, "gap %u", hx_chat_wait(&r, t + 400));
+      CHECK(hx_chat_wait(&r, t + 1000) == 0, "after 1 s");
+      for (int k = 1; k < 10; k++) { CHECK(hx_chat_wait(&r, t + 1000u * k) == 0, "send %d", k); hx_chat_note(&r, t + 1000u * k); }
+      CHECK(hx_chat_wait(&r, t + 10000) == 50000, "11th in the minute waits %u", hx_chat_wait(&r, t + 10000));
+      CHECK(hx_chat_wait(&r, t + 60000) == 0, "a minute after the first");
+      hx_chat_rl_t w; memset(&w, 0, sizeof w); hx_chat_note(&w, 0xFFFFFF00u);   // ms clock wraps
+      CHECK(hx_chat_wait(&w, 0x400u) == 0 && hx_chat_wait(&w, 0x10u) > 0, "wrap"); }
     printf("%s (%d failures)\n", fails ? "FAILED" : "ALL PASS", fails);
     return fails != 0;
 }

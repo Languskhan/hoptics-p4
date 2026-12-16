@@ -118,6 +118,7 @@ int Utils::encrypt(const uint8_t* shared_secret, uint8_t* dest, const uint8_t* s
     memset(tmp, 0, 16);
     memcpy(tmp, src, src_len);
     aes.encryptBlock(dp, tmp);
+    for (volatile uint8_t* v = tmp; v < tmp + 16; ) *v++ = 0;   // HOPTICS PATCH: may hold a login password's tail
     dp += 16;
   }
   return dp - dest;  // will always be multiple of 16

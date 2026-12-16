@@ -619,6 +619,8 @@ int BaseChatMesh::sendLogin(const ContactInfo& recipient, const char* password, 
     }
 
     pkt = createAnonDatagram(PAYLOAD_TYPE_ANON_REQ, self_id, recipient.id, recipient.getSharedSecret(self_id), temp, tlen);
+    // HOPTICS PATCH: don't leave the password on the stack (volatile, so the compiler can't drop the wipe)
+    for (volatile uint8_t* v = temp; v < temp + sizeof(temp); ) *v++ = 0;
   }
   if (pkt) {
     uint32_t t = _radio->getEstAirtimeFor(pkt->getRawLength());
