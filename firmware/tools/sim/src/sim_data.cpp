@@ -12,7 +12,7 @@
 #include "sim.h"
 #include "node_util.h"
 
-sim_knobs_t g_knobs = { true, true, true, true, true, OTA_IDLE, 1, 1, 2 };
+sim_knobs_t g_knobs = { true, true, true, true, true, OTA_IDLE, 1, 1, 2, false };
 static uint32_t now_unix(void) { return SIM_UNIX_AT_BOOT + (uint32_t)(g_sim_ms / 1000); }
 static uint32_t now32(void) { return (uint32_t)g_sim_ms; }
 
@@ -131,7 +131,7 @@ static void make_messages(void) {
     hx_msg_t *f = msg_add(HX_MSG_DM, 0, 17, true, "", "Are you at the meetup Saturday?", 1800); f->state = HX_ST_FAILED;
     f = msg_add(HX_MSG_DM, 0, 17, true, "", "Bringing the spare antenna", 1790); f->state = HX_ST_FAILED; memset(&f->pk, 0, sizeof f->pk);   // refused by the send limit
     msg_add(HX_MSG_DM, 0, 17, false, "Ava Heltec V4", "Sorry missed that, yes I'll be there", 600);
-    msg_add(HX_MSG_DM, 0, 29, false, "Ño Ñame ✓ émoji 📡", "Ünïcödé test ✓ ✗ – “quotes” — and emoji 👍", 300);
+    msg_add(HX_MSG_DM, 0, sim_contact_find("Ño Ñame"), false, "Ño Ñame ✓ émoji 📡", "Ünïcödé test ✓ ✗ – “quotes” — and emoji 👍", 300);
     s_heard_v = 1;
 }
 
@@ -204,16 +204,18 @@ static bool chat_take(hx_msg_t *m) {
     hx_chat_note(&s_chat_rl, now); return true;
 }
 extern "C" bool hx_cmd_send_chan(int chan, const char *text) {
-    sim_note("hx_cmd_send_chan(%d, \"%s\")", chan, text);
+    sim_note("hx_cmd_send_chan(%d, \"%s\")%s", chan, text, g_knobs.busy ? ": queue full" : "");
+    if (g_knobs.busy) return false;
     hx_msg_t *m = msg_add(HX_MSG_CHAN, chan, -1, true, "", text, 0); m->state = HX_ST_SENT; chat_take(m); return true;
 }
 extern "C" bool hx_cmd_send_dm(const uint8_t pub6[6], const char *text) {
-    sim_note("hx_cmd_send_dm(%02X%02X.., \"%s\")", pub6[0], pub6[1], text);
+    sim_note("hx_cmd_send_dm(%02X%02X.., \"%s\")%s", pub6[0], pub6[1], text, g_knobs.busy ? ": queue full" : "");
+    if (g_knobs.busy) return false;
     hx_msg_t *m = msg_add(HX_MSG_DM, 0, -1, true, "", text, 0); memcpy(m->peer, pub6, 6); m->state = HX_ST_SENDING; chat_take(m); return true;
 }
 extern "C" void hx_cmd_add_hashtag(const char *tag) { sim_note("hx_cmd_add_hashtag(\"%s\")", tag); }
 extern "C" void hx_cmd_save_now(void) { sim_note("hx_cmd_save_now()"); }
-extern "C" bool hx_cmd_resend(uint32_t id, bool reset) { sim_note("hx_cmd_resend(%u, reset_path=%d)", id, reset); return true; }
+extern "C" bool hx_cmd_resend(uint32_t id, bool reset) { sim_note("hx_cmd_resend(%u, reset_path=%d)%s", id, reset, g_knobs.busy ? ": queue full" : ""); return !g_knobs.busy; }
 
 // trace: answers 1.8 s after the request, there and back through one repeater
 static hx_trace_t s_tr; static uint32_t s_tr_seq;

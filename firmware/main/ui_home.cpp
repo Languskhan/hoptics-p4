@@ -497,12 +497,20 @@ void build_map_extras(lv_obj_t *pg) {
     m_banner = lv_button_create(pg);
     const int bw = mw - 24 - 150;                                    // clear of the attribution's right part
     lv_obj_set_pos(m_banner, 12, CONTENT_H - 48 - 36); lv_obj_set_size(m_banner, bw, 48);
-    lv_obj_set_style_bg_color(m_banner, C_CARD, 0); lv_obj_set_style_shadow_width(m_banner, 0, 0);
+    lv_obj_set_style_bg_color(m_banner, C_CARD, 0); lv_obj_set_style_bg_opa(m_banner, LV_OPA_COVER, 0);   // solid over the tiles
+    lv_obj_set_style_shadow_width(m_banner, 0, 0);
     lv_obj_set_style_border_width(m_banner, 1, 0); lv_obj_set_style_radius(m_banner, 4, 0);
     m_banner_l = text(m_banner, &hx_f16, C_TEXT, 0, 0, ""); one_line(m_banner_l, bw - 32);
     lv_obj_align(m_banner_l, LV_ALIGN_LEFT_MID, 0, 0);
     lv_obj_add_event_cb(m_banner, goto_cb, LV_EVENT_CLICKED, (void *)(intptr_t)P_ALERTS);   // full list
     lv_obj_add_flag(m_banner, LV_OBJ_FLAG_HIDDEN);
+}
+// Contact labels give way to the attention banner: map.cpp asks before placing one (box in map view coordinates,
+// which are the Map page's: the view sits at 0,0). False while the banner is hidden.
+bool map_banner_busy(int x1, int y1, int x2, int y2) {
+    if (!m_banner || lv_obj_has_flag(m_banner, LV_OBJ_FLAG_HIDDEN)) return false;
+    int32_t bx = lv_obj_get_x(m_banner), by = lv_obj_get_y(m_banner);
+    return x1 <= bx + lv_obj_get_width(m_banner) + 4 && x2 >= bx - 4 && y1 <= by + lv_obj_get_height(m_banner) + 4 && y2 >= by - 4;
 }
 static void map_extras_render(const hx_status_t *st) {
     char b[160];
