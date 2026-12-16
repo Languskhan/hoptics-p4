@@ -14,6 +14,7 @@ static lv_obj_t *r_tool, *t_note, *t_chain, *t_list, *t_foot, *t_btn;           
 static lv_timer_t *r_tm;
 enum { M_INFO, M_TRACE, M_DISC };
 static int r_mode;
+static lv_obj_t *s_age[HX_DISC_MAX]; static uint32_t s_age_t[HX_DISC_MAX]; static int s_rows;   // discover "Ns ago" labels (in t_list), updated in place
 static uint32_t now32(void) { return (uint32_t)(esp_timer_get_time() / 1000); }
 
 // ---- contacts by path-hash prefix ----
@@ -68,7 +69,7 @@ static void code_hex(char *o, size_t n, const uint8_t *h, int hs) {
 static void hide(void) {
     lv_obj_add_flag(r_ov, LV_OBJ_FLAG_HIDDEN);
     lv_timer_pause(r_tm);
-    lv_obj_clean(r_chain); lv_obj_clean(t_chain); lv_obj_clean(t_list);   // free the chips until next time
+    lv_obj_clean(r_chain); lv_obj_clean(t_chain); lv_obj_clean(t_list); s_rows = 0;   // free the chips until next time
 }
 static void close_cb(lv_event_t *e) {
     if (lv_event_get_target(e) != lv_event_get_current_target(e)) return;   // only taps on this object itself
@@ -281,7 +282,7 @@ static void trace_start(const char *sub) {
     if (!r_ov) build();
     set_text_if(r_title, "TRACE");
     set_text_if(r_sub, sub);
-    lv_obj_clean(t_chain); lv_obj_clean(t_list);
+    lv_obj_clean(t_chain); lv_obj_clean(t_list); s_rows = 0;
     lv_obj_clear_flag(t_chain, LV_OBJ_FLAG_HIDDEN); lv_obj_add_flag(t_list, LV_OBJ_FLAG_HIDDEN);
     lv_label_set_text(lv_obj_get_child(t_btn, 0), LV_SYMBOL_REFRESH "  Trace again");
     set_text_if(t_foot, "");
@@ -376,7 +377,7 @@ void ui_discover_open(void) {
     if (!r_ov) build();
     set_text_if(r_title, "WHO HEARS ME");
     set_text_if(r_sub, "Repeaters in direct range answer with how well they hear this console");
-    lv_obj_clean(t_chain); lv_obj_clean(t_list);
+    lv_obj_clean(t_chain); lv_obj_clean(t_list); s_rows = 0;
     lv_obj_add_flag(t_chain, LV_OBJ_FLAG_HIDDEN); lv_obj_clear_flag(t_list, LV_OBJ_FLAG_HIDDEN);
     lv_label_set_text(lv_obj_get_child(t_btn, 0), LV_SYMBOL_REFRESH "  Ask again");
     set_text_if(t_note, "");
@@ -385,7 +386,7 @@ void ui_discover_open(void) {
     show(M_DISC);
     disc_ask(true);                                                  // opening it is the request; quiet if too soon
 }
-static void disc_row(const hx_disc_t *r, const hx_status_t *st, uint32_t now) {
+static lv_obj_t *disc_row(const hx_disc_t *r, const hx_status_t *st, uint32_t now) {
     lv_obj_t *o = plain(t_list, 0, 0, 790, 54);
     lv_obj_set_style_bg_color(o, C_BG, 0); lv_obj_set_style_bg_opa(o, LV_OPA_COVER, 0); lv_obj_set_style_radius(o, 6, 0);
     lv_obj_set_style_border_width(o, 1, 0); lv_obj_set_style_border_color(o, C_LINE, 0);
@@ -403,6 +404,7 @@ static void disc_row(const hx_disc_t *r, const hx_status_t *st, uint32_t now) {
     snprintf(t, sizeof t, "you hear   %.1f dB %s", us, w2); text(o, &hx_mono12, snr_col(w2), 340, 30, t);
     snprintf(t, sizeof t, "%lus ago", (unsigned long)((now - r->t_ms) / 1000));
     lv_obj_t *a = text(o, &hx_mono12, C_MUTE, 0, 0, t); lv_obj_align(a, LV_ALIGN_RIGHT_MID, -12, 0);
+    return a;
 }
 static int disc_cmp(const void *a, const void *b) {                 // best two-way link first
     const hx_disc_t *x = (const hx_disc_t *)a, *y = (const hx_disc_t *)b;
@@ -423,13 +425,19 @@ static void disc_tick(void) {
                       "too often (each answers about 4 times in 2 minutes).", ago_s);
     }
     set_text_if(t_note, m);
-    if (d.seq == s_dc_seen && now - s_dc_drawn < 5000) return;      // redraw on news, and every 5 s for the ages
+    if (d.seq == s_dc_seen) {                                        // no news: just age the rows every 5 s
+        if (now - s_dc_drawn < 5000) return;
+        s_dc_drawn = now;
+        for (int i = 0; i < s_rows; i++) { char a[24]; snprintf(a, sizeof a, "%lus ago", (unsigned long)((now - s_age_t[i]) / 1000)); set_text_if(s_age[i], a); }
+        return;
+    }
     s_dc_seen = d.seq; s_dc_drawn = now;
     int n = d.n <= HX_DISC_MAX ? d.n : HX_DISC_MAX;
     qsort(d.r, n, sizeof d.r[0], disc_cmp);
     hx_status_t st; hx_get_status(&st);
     lv_obj_clean(t_list);
-    for (int i = 0; i < n; i++) disc_row(&d.r[i], &st, now);
+    for (int i = 0; i < n; i++) { s_age[i] = disc_row(&d.r[i], &st, now); s_age_t[i] = d.r[i].t_ms; }
+    s_rows = n;
 }
 static void tool_btn_cb(lv_event_t *) {
     if (r_mode == M_DISC) { disc_ask(false); return; }

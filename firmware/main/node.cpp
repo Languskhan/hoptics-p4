@@ -676,7 +676,7 @@ public:
         if (!tr_tag || tag != tr_tag) return;                             // not ours (or already answered)
         xSemaphoreTake(s_lock, portMAX_DELAY);
         int hs = 1 << (flags & 3), cnt = pkt->path_len;                   // path_len = SNRs collected
-        if (s_tr.state == HX_TR_WAIT && hs == s_tr.hs && len == s_tr.n * s_tr.hs && !memcmp(hashes, s_tr.path, len)) {
+        if (s_tr.state == HX_TR_WAIT && ms_now() - s_tr.t_start_ms <= s_tr.timeout_ms && hs == s_tr.hs && len == s_tr.n * s_tr.hs && !memcmp(hashes, s_tr.path, len)) {
             if (cnt > s_tr.n) cnt = s_tr.n;
             for (int i = 0; i < cnt; i++) s_tr.snr4[i] = (int8_t)snrs[i];
             s_tr.snr4[cnt] = (int8_t)(pkt->getSNR() * 4); s_tr.snr_n = (uint8_t)(cnt + 1);
