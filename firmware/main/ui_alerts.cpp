@@ -127,7 +127,7 @@ static lv_obj_t *alert_card(const char *icon, lv_color_t c, const char *tag, con
     lv_obj_t *il = text(ib, &hx_f24, c, 0, 0, icon); lv_obj_center(il);
     lv_obj_t *tg = text(k, &hx_mono12, c, 92, 14, tag); lv_obj_set_style_text_letter_space(tg, 1, 0);
     lv_obj_t *ti = text(k, &hx_ox18, C_TEXT, 92, 32, title); one_line(ti, 500);
-    lv_obj_t *su = text(k, &hx_f14, C_DIM, 92, 60, sub); one_line(su, 500);
+    lv_obj_t *su = text(k, &hx_f14, C_DIM, 92, 60, sub); one_line(su, i < 0 ? CONTENT_W - 92 - 40 : 500);   // no buttons: use the width
     if (i >= 0 && i < ATTN_MAX) { al_ti[i] = ti; al_su[i] = su; }
     return k;
 }

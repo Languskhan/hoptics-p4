@@ -30,7 +30,18 @@ static const void *emoji_cb(const lv_font_t *, uint32_t u, uint32_t, int32_t *of
 
 // Check and ballot marks (in names and messages from the air) are drawn with Montserrat's tick / cross symbols, so
 // they take the text colour in every theme instead of a grey emoji bitmap (unreadable on Night red).
+// Invisible code points that ride along with emoji in names (variation selectors such as U+FE0F, zero-width joiners,
+// tag characters, keycap and skin-tone modifiers): no font here has them, so LVGL drew a box after the emoji. They
+// get an empty, zero-width glyph instead.
+static bool invisible(uint32_t u) {
+    return (u >= 0x200B && u <= 0x200F) || (u >= 0x2060 && u <= 0x2064) || (u >= 0xFE00 && u <= 0xFE0F) || u == 0xFEFF ||
+           u == 0x20E3 || (u >= 0x1F3FB && u <= 0x1F3FF) || (u >= 0xE0000 && u <= 0xE007F) || (u >= 0xE0100 && u <= 0xE01EF);
+}
 static bool marks_dsc(const lv_font_t *f, lv_font_glyph_dsc_t *d, uint32_t u, uint32_t) {
+    if (invisible(u)) {
+        lv_memzero(d, sizeof *d); d->format = LV_FONT_GLYPH_FORMAT_NONE; d->resolved_font = f;
+        return true;
+    }
     if (u == 0x2713 || u == 0x2714) u = 0xF00C;                       // LV_SYMBOL_OK
     else if (u == 0x2716 || u == 0x2717 || u == 0x2718) u = 0xF00D;   // LV_SYMBOL_CLOSE
     else return false;
