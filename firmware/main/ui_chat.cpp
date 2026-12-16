@@ -125,7 +125,8 @@ static void bubble_cb(lv_event_t *e) {
     if (unv) lv_obj_remove_flag(mn_info, LV_OBJ_FLAG_HIDDEN); else lv_obj_add_flag(mn_info, LV_OBJ_FLAG_HIDDEN);
     lv_point_t pt = {512, 300};
     lv_indev_t *in = lv_indev_active(); if (in) lv_indev_get_point(in, &pt);
-    int h = (m->outgoing ? 180 : 126) + (unv ? 60 : 0);
+    lv_obj_update_layout(mn_card);                                          // real height with the rows now shown
+    int h = (int)lv_obj_get_height(mn_card);
     int x = pt.x - 130, y = pt.y - h / 2;
     if (x < 8) x = 8;
     if (x > 1024 - 268) x = 1024 - 268;
@@ -172,7 +173,8 @@ static void bubble(const hx_msg_t *m, const hx_status_t *st, uint32_t now_ms) {
 
     if (!m->outgoing) {
         lv_obj_t *nr = meta_row(b);
-        text(nr, &hx_ox14, C_ACC, 0, 0, m->from[0] ? m->from : "?");
+        lv_obj_t *fl = text(nr, &hx_ox14, C_ACC, 0, 0, m->from[0] ? m->from : "?");
+        lv_obj_set_style_pad_top(fl, 3, 0);                     // room for accents on capitals (Ñ, Ü) from the fallback font
         // channel names aren't authenticated (anyone with the key can type any name): a quiet tag, explained
         // in the long-press menu. DMs are tied to the sender's key.
         if (m->kind == HX_MSG_CHAN) { lv_obj_t *u = mono(nr, C_FAINT, "unverified"); lv_obj_set_style_pad_top(u, 2, 0); }
@@ -337,8 +339,9 @@ static void preview_of(char *o, size_t n, const hx_msg_t *m) {
 }
 static void initial(char *o, const char *name) {              // first letter (whole UTF-8 sequence), upper-cased
     const unsigned char *s = (const unsigned char *)name;
-    int n = !s[0] ? 0 : s[0] < 0x80 ? 1 : (s[0] & 0xE0) == 0xC0 ? 2 : (s[0] & 0xF0) == 0xE0 ? 3 : 4;
-    int k = 0; while (k < n && s[k]) k++;
+    int n = !s[0] ? 0 : s[0] < 0x80 ? 1 : (s[0] & 0xE0) == 0xC0 ? 2 : (s[0] & 0xF0) == 0xE0 ? 3 : (s[0] & 0xF8) == 0xF0 ? 4 : 0;
+    int k = 0; while (k < n && s[k] && (k == 0 || (s[k] & 0xC0) == 0x80)) k++;   // a stray or cut sequence shows '?'
+
     if (k != n || !n) { o[0] = '?'; o[1] = 0; return; }
     memcpy(o, s, n); o[n] = 0;
     if (n == 1 && o[0] >= 'a' && o[0] <= 'z') o[0] -= 32;
@@ -419,6 +422,10 @@ static void send_cb(lv_event_t *e) {
         char m[72]; snprintf(m, sizeof m, "Too long for one mesh message (%u of %u; emoji count as 4)", (unsigned)len, (unsigned)lim);
         toast(m); return;
     }
+    // a double tap (or SEND plus the keyboard's Enter) must not post twice: one send per 1.5 s from this screen
+    static uint32_t last_ms; uint32_t now = (uint32_t)(esp_timer_get_time() / 1000);
+    if (last_ms && now - last_ms < 1500) { toast("Sent a moment ago. Wait a second before the next one."); return; }
+    last_ms = now ? now : 1;
     if (c_chan >= 0) hx_cmd_send_chan(c_chan, t); else hx_cmd_send_dm(c_peer, t);
     lv_textarea_set_text(c_input, "");
     counter_update();

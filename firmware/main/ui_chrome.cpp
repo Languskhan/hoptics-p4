@@ -13,7 +13,7 @@ static const char *NAV_TEXT[P_COUNT] = {"HOME", "MAP", "FLEET", "CHATS", "REGION
 #define CHIPS_W 680                     // chip row: x 330..1010, so the node name keeps at least 120 px
 
 typedef struct { lv_obj_t *box, *dot, *lbl; } chip_t;
-static lv_obj_t *s_top_name, *s_top_sub, *s_clock, *s_rail_bar, *s_chips;
+static lv_obj_t *s_top, *s_top_name, *s_top_sub, *s_clock, *s_rail_bar, *s_chips;
 static lv_obj_t *s_nav_icon[P_COUNT], *s_nav_text[P_COUNT];
 static chip_t s_wifi, s_gps, s_rxtx, s_mqtt, s_ft;   // [FT] s_ft: field test running
 
@@ -50,7 +50,7 @@ static void thousands(char *out, size_t n, uint32_t v) {          // 1284 -> "1,
 }
 
 void build_chrome(lv_obj_t *scr) {
-    lv_obj_t *top = lv_obj_create(scr);
+    lv_obj_t *top = s_top = lv_obj_create(scr);
     lv_obj_set_pos(top, 0, 0); lv_obj_set_size(top, 1024, TOP_H);
     lv_obj_set_style_bg_color(top, C_RAIL, 0); lv_obj_set_style_bg_opa(top, LV_OPA_COVER, 0); lv_obj_set_style_radius(top, 0, 0);
     lv_obj_set_style_border_width(top, 1, 0); lv_obj_set_style_border_side(top, LV_BORDER_SIDE_BOTTOM, 0); lv_obj_set_style_border_color(top, C_LINE, 0);
@@ -130,6 +130,10 @@ void build_chrome(lv_obj_t *scr) {
     no_click(s_rail_bar);
 }
 
+// Called once the pages exist: the top bar goes above them (still below the keyboard and the full-screen
+// overlays built later), so a page slid up for the keyboard passes under the bar instead of over it.
+void chrome_raise(void) { if (s_top) lv_obj_move_foreground(s_top); }
+
 void chrome_page(int p) {
     for (int i = 0; i < P_COUNT; i++) {
         bool on = i == p;
@@ -153,11 +157,6 @@ void chrome_tick(const ui_ctx_t *c) {
     const hx_status_t &st = c->st;
     char b[64], n1[16], n2[16];
     set_text_if(s_top_name, st.named ? st.name : "(unnamed)");
-    if (st.radio_ok) snprintf(b, sizeof b, "%.8s \xC2\xB7 COMPANION \xC2\xB7 SMF %.3f", st.pub_hex, st.freq);
-    else snprintf(b, sizeof b, "%.8s \xC2\xB7 LORA RADIO NOT FOUND", st.pub_hex);
-    set_text_if(s_top_sub, b);
-    lv_color_t sc = st.radio_ok ? C_DIM : C_BAD;
-    text_color_if(s_top_sub, sc);
 
     net_status_t nst; net_get_status(&nst);
     if (!nst.enabled) { set_text_if(s_wifi.lbl, "WIFI OFF"); dot_color(&s_wifi, C_FAINT); }
@@ -191,5 +190,10 @@ void chrome_tick(const ui_ctx_t *c) {
     }
     int32_t nw = lv_obj_get_x(s_chips) + cx - 200 - 12; nw = nw < 120 ? 120 : nw > 300 ? 300 : nw;
     if (lv_obj_get_width(s_top_name) != nw) { lv_obj_set_width(s_top_name, nw); lv_obj_set_width(s_top_sub, nw); }
+    // sub line: drop "COMPANION" when the chips leave less than its 259 px (mono12), so the frequency still shows
+    if (st.radio_ok) snprintf(b, sizeof b, nw >= 262 ? "%.8s \xC2\xB7 COMPANION \xC2\xB7 SMF %.3f" : "%.8s \xC2\xB7 SMF %.3f", st.pub_hex, st.freq);
+    else snprintf(b, sizeof b, "%.8s \xC2\xB7 LORA RADIO NOT FOUND", st.pub_hex);
+    set_text_if(s_top_sub, b);
+    text_color_if(s_top_sub, st.radio_ok ? C_DIM : C_BAD);
     badges_update();
 }

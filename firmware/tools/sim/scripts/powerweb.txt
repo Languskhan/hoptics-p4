@@ -1,4 +1,5 @@
 # Settings page, Display pop-up and Radio packet log: every control gives a visible result (REVIEW-POWERWEB).
+#@ themes 0
 page settings
 # node name / hashtag with empty fields: say what is needed
 tap 388 126

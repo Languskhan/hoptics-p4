@@ -227,6 +227,9 @@ static bool run_line(char *line, int ln) {
         bool ok = sim_backlight() == x; printf("  %s: backlight %u (expected %d)\n", ok ? "PASS" : "FAIL", sim_backlight(), x); if (!ok) s_fail++;
     } else if (!strcmp(cmd, "inspect") && sscanf(rest, "%d %d", &x, &y) == 2) {
         inspect_at(x, y);
+    } else if (!strcmp(cmd, "othertrace")) {                       // a trace someone else started (the field test)
+        uint8_t p[2] = {0xAB, 0xCD}; hx_cmd_trace(p, 1, 2); run_ms(100);
+    } else if (!strcmp(cmd, "toast")) { toast(r.c_str()); run_ms(100);
     } else if (!strcmp(cmd, "echo")) { printf("  %s\n", r.c_str());
     } else { printf("ERROR line %d: cannot read '%s'\n", ln, line); return false; }
     return true;

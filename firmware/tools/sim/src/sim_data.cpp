@@ -129,7 +129,7 @@ static void make_messages(void) {
     msg_add(HX_MSG_DM, 0, 16, true, "", "Yes, heard Auburn Ridge 9 min ago, SNR 6", 2300);
     hx_msg_t *f = msg_add(HX_MSG_DM, 0, 17, true, "", "Are you at the meetup Saturday?", 1800); f->state = HX_ST_FAILED;
     msg_add(HX_MSG_DM, 0, 17, false, "Ava Heltec V4", "Sorry missed that, yes I'll be there", 600);
-    msg_add(HX_MSG_DM, 0, 29, false, "Ño Ñame ✓ émoji 📡", "Ünïcödé test ✓ – “quotes” — and emoji 👍", 300);
+    msg_add(HX_MSG_DM, 0, 29, false, "Ño Ñame ✓ émoji 📡", "Ünïcödé test ✓ ✗ – “quotes” — and emoji 👍", 300);
     s_heard_v = 1;
 }
 

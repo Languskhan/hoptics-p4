@@ -5,6 +5,7 @@
 // results); path bytes came from the air, so every length is re-checked here before use.
 #include "ui_int.h"
 #include "reach_calc.h"
+#include "fieldtest.h"
 #include "esp_timer.h"
 #include <stdlib.h>
 
@@ -83,14 +84,21 @@ static lv_obj_t *plain(lv_obj_t *p, int x, int y, int w, int h) {    // transpar
     lv_obj_remove_flag(o, LV_OBJ_FLAG_SCROLLABLE);
     return o;
 }
-static lv_obj_t *chain_box(lv_obj_t *p, int y) {                    // chips, scrolls sideways when long
-    lv_obj_t *c = plain(p, 0, y, 800, 116);
+// Chips: one row that scrolls sideways (packet view), or rows that wrap and scroll down (trace: 4 hops per row,
+// up to 3 rows in view, so a there-and-back route is seen whole without swiping).
+static lv_obj_t *chain_box(lv_obj_t *p, int y, int h, bool wrap) {
+    lv_obj_t *c = plain(p, 0, y, 800, h);
     lv_obj_add_flag(c, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_set_style_pad_all(c, 4, 0);
-    lv_obj_set_flex_flow(c, LV_FLEX_FLOW_ROW);
-    lv_obj_set_flex_align(c, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lv_obj_set_scroll_dir(c, LV_DIR_HOR);
+    lv_obj_set_style_pad_all(c, 4, 0); lv_obj_set_style_pad_column(c, 0, 0); lv_obj_set_style_pad_row(c, 4, 0);
+    lv_obj_set_flex_flow(c, wrap ? LV_FLEX_FLOW_ROW_WRAP : LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(c, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_START);
+    lv_obj_set_scroll_dir(c, wrap ? LV_DIR_VER : LV_DIR_HOR);
     return c;
+}
+// The tool button shows when it can be used: greyed with the wait ("Ask again in 41 s") while a rate limit runs.
+static void tool_btn_set(bool on, const char *label) {
+    set_text_if(lv_obj_get_child(t_btn, 0), label);
+    if (on == lv_obj_has_state(t_btn, LV_STATE_DISABLED)) { if (on) lv_obj_remove_state(t_btn, LV_STATE_DISABLED); else lv_obj_add_state(t_btn, LV_STATE_DISABLED); }
 }
 static void trace_pkt_cb(lv_event_t *e);
 static void tool_btn_cb(lv_event_t *e);
@@ -130,7 +138,7 @@ static void build(void) {
     lv_obj_set_style_text_letter_space(r_ptitle, 2, 0);
     r_pnote = text(r_info, &hx_f14, C_DIM, 110, 144, "");
     one_line(r_pnote, 690);
-    r_chain = chain_box(r_info, 170);
+    r_chain = chain_box(r_info, 170, 116, false);
     r_foot = text(r_info, &hx_f16, C_TEXT, 0, 296, "");
     lv_obj_set_width(r_foot, 560); lv_label_set_long_mode(r_foot, LV_LABEL_LONG_MODE_WRAP);
     r_trbtn = button(r_info, 800 - 220, 360, 220, 52, LV_SYMBOL_SHUFFLE "  Trace this path", trace_pkt_cb, NULL, true);
@@ -139,7 +147,7 @@ static void build(void) {
     r_tool = plain(r_card, 0, 60, 800, 420);
     t_note = text(r_tool, &hx_f16, C_TEXT, 0, 4, "");
     lv_obj_set_width(t_note, 800); lv_label_set_long_mode(t_note, LV_LABEL_LONG_MODE_WRAP);
-    t_chain = chain_box(r_tool, 64);
+    t_chain = chain_box(r_tool, 56, 240, true);
     t_list = plain(r_tool, 0, 56, 800, 234);                         // 4 answer rows (54 + 6), then it scrolls; ends above t_foot
     lv_obj_add_flag(t_list, LV_OBJ_FLAG_SCROLLABLE); lv_obj_set_scroll_dir(t_list, LV_DIR_VER);
     lv_obj_set_flex_flow(t_list, LV_FLEX_FLOW_COLUMN); lv_obj_set_style_pad_row(t_list, 6, 0);
@@ -264,7 +272,9 @@ static void show(int mode) {
 
 // ================= TRACE =================
 // The UI keeps what it asked for, so "Trace again" repeats it. Results come from hx_get_trace().
-static struct { bool contact, posted; uint8_t pub[6]; uint8_t path[HX_TRACE_MAX * 2]; int n, hs; uint32_t seq0, t_post; } s_tq;
+// The trace slot is shared with the field test: the pop-up follows only the trace it started (its send time, and its
+// path when it gave one) and stops once that trace has an answer, so a later field-test trace never shows as yours.
+static struct { bool contact, posted, have0; uint8_t pub[6]; uint8_t path[HX_TRACE_MAX * 2]; int n, hs; uint32_t seq0, t_post, start0; } s_tq;
 static uint32_t s_tr_seen = (uint32_t)-1;
 static bool trace_wait_ok(void) {                                    // same rule the mesh task applies
     hx_trace_t t; hx_get_trace(&t);
@@ -278,7 +288,7 @@ static bool trace_wait_ok(void) {                                    // same rul
 }
 static void trace_post(void) {
     hx_trace_t t; hx_get_trace(&t);
-    s_tq.seq0 = t.seq; s_tq.t_post = now32(); s_tq.posted = true; s_tr_seen = (uint32_t)-1;
+    s_tq.seq0 = t.seq; s_tq.t_post = now32(); s_tq.posted = true; s_tq.have0 = false; s_tr_seen = (uint32_t)-1;
     if (s_tq.contact) hx_cmd_trace_contact(s_tq.pub); else hx_cmd_trace(s_tq.path, s_tq.n, s_tq.hs);
 }
 static void trace_start(const char *sub) {
@@ -287,7 +297,7 @@ static void trace_start(const char *sub) {
     set_text_if(r_sub, sub);
     lv_obj_clean(t_chain); lv_obj_clean(t_list); s_rows = 0;
     lv_obj_remove_flag(t_chain, LV_OBJ_FLAG_HIDDEN); lv_obj_add_flag(t_list, LV_OBJ_FLAG_HIDDEN);
-    lv_label_set_text(lv_obj_get_child(t_btn, 0), LV_SYMBOL_REFRESH "  Trace again");
+    tool_btn_set(true, LV_SYMBOL_REFRESH "  Trace again");
     set_text_if(t_foot, "");
     s_tq.posted = false;
     show(M_TRACE);
@@ -349,6 +359,14 @@ static void trace_tick(void) {
         if (now - s_tq.t_post > 3000) set_text_if(t_note, "The trace didn't start. Try again in a few seconds.");
         return;
     }
+    bool same_path = s_tq.contact || t.n == 0 || (t.hs == s_tq.hs && t.n == s_tq.n && !memcmp(t.path, s_tq.path, s_tq.n * s_tq.hs));
+    if (!s_tq.have0) {
+        if (!same_path) {                                            // someone else's trace took the slot first
+            if (now - s_tq.t_post > 3000) set_text_if(t_note, "The trace didn't start. Try again in a few seconds.");
+            return;
+        }
+        s_tq.have0 = true; s_tq.start0 = t.t_start_ms;
+    } else if (t.t_start_ms != s_tq.start0 || !same_path) { s_tq.posted = false; return; }   // a newer trace (field test): keep ours
     switch (t.state) {
     case HX_TR_WAIT: {
         uint32_t el = now - t.t_start_ms, left = t.timeout_ms > el ? (t.timeout_ms - el) / 1000 + 1 : 0;
@@ -363,10 +381,11 @@ static void trace_tick(void) {
     }
     set_text_if(t_note, m);
     if (t.seq != s_tr_seen) { s_tr_seen = t.seq; hx_status_t st; hx_get_status(&st); trace_draw(&t, &st); }
+    if (t.state != HX_TR_WAIT) s_tq.posted = false;                  // answered: this pop-up is done following the slot
 }
 
 // ================= DISCOVER =================
-static uint32_t s_dc_seen = (uint32_t)-1, s_dc_drawn;
+static uint32_t s_dc_seen = (uint32_t)-1, s_dc_drawn, s_dc_asked;   // s_dc_asked: when we posted (0 = not pending)
 static void disc_ask(bool quiet) {
     hx_disc_res_t d; hx_get_discover(&d);
     uint32_t now = now32();
@@ -374,7 +393,7 @@ static void disc_ask(bool quiet) {
         if (!quiet) { char m[64]; snprintf(m, sizeof m, "Once a minute: ask again in %lu s", (unsigned long)((HX_DISC_GAP_MS - (now - d.t_sent_ms)) / 1000 + 1)); toast(m); }
         return;
     }
-    hx_cmd_discover();
+    hx_cmd_discover(); s_dc_asked = now ? now : 1;
 }
 void ui_discover_open(void) {
     if (!r_ov) build();
@@ -382,7 +401,7 @@ void ui_discover_open(void) {
     set_text_if(r_sub, "Repeaters in direct range answer with how well they hear this console");
     lv_obj_clean(t_chain); lv_obj_clean(t_list); s_rows = 0;
     lv_obj_add_flag(t_chain, LV_OBJ_FLAG_HIDDEN); lv_obj_remove_flag(t_list, LV_OBJ_FLAG_HIDDEN);
-    lv_label_set_text(lv_obj_get_child(t_btn, 0), LV_SYMBOL_REFRESH "  Ask again");
+    tool_btn_set(true, LV_SYMBOL_REFRESH "  Ask again");
     set_text_if(t_note, "");
     set_text_if(t_foot, "Answers aren't signed: the code is what each repeater says about itself.");
     s_dc_seen = (uint32_t)-1;
@@ -418,7 +437,7 @@ static void disc_tick(void) {
     static hx_disc_res_t d;                                          // keep it off the LVGL task stack
     hx_get_discover(&d);
     uint32_t now = now32();
-    char m[200];
+    char m[256];
     if (!d.sent) snprintf(m, sizeof m, "Sending the question...");
     else {
         unsigned long ago_s = (now - d.t_sent_ms) / 1000;
@@ -426,6 +445,7 @@ static void disc_tick(void) {
         else if (d.n) snprintf(m, sizeof m, "Asked %lu s ago: %u repeater%s answered.", ago_s, d.n, d.n == 1 ? "" : "s");
         else snprintf(m, sizeof m, "Asked %lu s ago: no repeater answered. None may be in direct range, or they were asked "
                       "too often (each answers about 4 times in 2 minutes).", ago_s);
+        if (ft_active()) { size_t l = strlen(m); snprintf(m + l, sizeof m - l, " (field test running: includes its pings)"); }
     }
     set_text_if(t_note, m);
     if (d.seq == s_dc_seen) {                                        // no news: just age the rows every 5 s
@@ -446,9 +466,27 @@ static void tool_btn_cb(lv_event_t *) {
     if (r_mode == M_DISC) { disc_ask(false); return; }
     if (r_mode == M_TRACE && trace_wait_ok()) { set_text_if(t_note, "Sending the trace..."); trace_post(); }
 }
+static void tool_btn_tick(void) {
+    uint32_t now = now32(), left = 0; char b[48];
+    if (r_mode == M_DISC) {
+        hx_disc_res_t d; hx_get_discover(&d);
+        if (d.sent && now - d.t_sent_ms < HX_DISC_GAP_MS) left = (HX_DISC_GAP_MS - (now - d.t_sent_ms)) / 1000 + 1;
+        else if (s_dc_asked && now - s_dc_asked < 3000) left = HX_DISC_GAP_MS / 1000;   // posted, not sent yet
+        if (left) snprintf(b, sizeof b, LV_SYMBOL_REFRESH "  Ask again in %lu s", (unsigned long)left);
+        tool_btn_set(!left, left ? b : LV_SYMBOL_REFRESH "  Ask again");
+        return;
+    }
+    hx_trace_t t; hx_get_trace(&t);                                  // same rule as trace_wait_ok()
+    bool queued = s_tq.posted && t.seq == s_tq.seq0 && now - s_tq.t_post < 3000;   // posted, the mesh task not there yet
+    if (t.state == HX_TR_WAIT || queued) { tool_btn_set(false, LV_SYMBOL_REFRESH "  Waiting..."); return; }
+    if (t.t_start_ms && now - t.t_start_ms < HX_TRACE_GAP_MS) left = (HX_TRACE_GAP_MS - (now - t.t_start_ms)) / 1000 + 1;
+    if (left) snprintf(b, sizeof b, LV_SYMBOL_REFRESH "  Trace again in %lu s", (unsigned long)left);
+    tool_btn_set(!left, left ? b : LV_SYMBOL_REFRESH "  Trace again");
+}
 static void poll_cb(lv_timer_t *) {
     if (!r_ov || lv_obj_has_flag(r_ov, LV_OBJ_FLAG_HIDDEN)) { if (r_tm) lv_timer_pause(r_tm); return; }
     if (r_mode == M_TRACE) trace_tick(); else if (r_mode == M_DISC) disc_tick();
+    if (r_mode != M_INFO) tool_btn_tick();
 }
 
 // ================= packet / message views =================
