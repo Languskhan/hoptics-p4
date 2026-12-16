@@ -76,8 +76,6 @@ static uint32_t ref_now(const hx_status_t *hs, const rg_status_t *st) {
     uint32_t a = data_age(st);
     return m ? (uint32_t)m + (a == UINT32_MAX ? 0 : a) : 0;
 }
-// ui.cpp's ago() reads a time up to 5 min ahead of 'now' as a huge age: a server clock slightly ahead reads "0s"
-static void ago_c(char *o, size_t n, uint32_t now, uint32_t t) { ago(o, n, t > now && t <= now + 300 ? t : now, t); }
 static const hx_contact_t *contact_of(const uint8_t *pub) {
     for (int i = 0; i < s_oc_n; i++) if (!memcmp(s_oc[i].pub, pub, 6)) return &s_oc[i];
     return NULL;
@@ -116,7 +114,7 @@ static void list_fill(const hx_status_t *hs, const rg_status_t *st) {
         if (n->snr_ok) { snprintf(b, sizeof b, "%+.1f", (double)n->snr); bg_color_if(r->dot, snr_color(n->snr)); text_color_if(r->snr, snr_color(n->snr)); }
         else { snprintf(b, sizeof b, "-"); bg_color_if(r->dot, C_FAINT); text_color_if(r->snr, C_MUTE); }
         set_text_if(r->snr, b);
-        ago_c(b, sizeof b, now, (uint32_t)n->last_heard); set_text_if(r->ago, b);
+        ago(b, sizeof b, now, (uint32_t)n->last_heard); set_text_if(r->ago, b);
         show_if(r->row, true);
     }
 }
@@ -136,7 +134,7 @@ static void detail_fill(void) {
     fmt_count(v[0], sizeof v[0], n->today); strlcat(v[0], " pkts", sizeof v[0]);
     fmt_count(v[1], sizeof v[1], n->packets); strlcat(v[1], " pkts", sizeof v[1]);
     if (n->snr_ok) snprintf(v[2], sizeof v[2], "%+.1f dB", (double)n->snr); else snprintf(v[2], sizeof v[2], "no direct RX");
-    char a[16]; ago_c(a, sizeof a, ref_now(&hs, &st), (uint32_t)n->last_heard);
+    char a[16]; ago(a, sizeof a, ref_now(&hs, &st), (uint32_t)n->last_heard);
     if (n->last_heard) snprintf(v[3], sizeof v[3], "%s ago", a); else snprintf(v[3], sizeof v[3], "-");
     snprintf(v[4], sizeof v[4], "%u", n->observers);
     snprintf(v[5], sizeof v[5], "%u", n->relay_obs);
@@ -235,7 +233,8 @@ static void refresh_cb(lv_event_t *) {
     rg_status_t st; region_get_status(&st);
     if (st.state == RG_ST_LOADING) { toast("Already loading the region feed..."); return; }   // (the UPDATED tile has no disabled state)
     int w = region_refresh();
-    if (w) { char m[48]; snprintf(m, sizeof m, "Refreshed recently. Again in %d s", w); toast(m); }
+    if (w < 0) toast("The region feed is not running (out of memory)");
+    else if (w) { char m[48]; snprintf(m, sizeof m, "Refreshed recently. Again in %d s", w); toast(m); }
     else toast("Refreshing the region feed...");
 }
 static void sort_cb(lv_event_t *e) {

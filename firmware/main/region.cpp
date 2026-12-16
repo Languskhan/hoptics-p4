@@ -47,15 +47,26 @@ static void *js_malloc(size_t n) {
 static void js_free(void *p) { heap_caps_free(p); }
 
 // ---- settings (NVS "hxrgn") ----
+// One blob "cfg" holds the address and the region code together (rg_cfg_blob_t). Builds before 0.4.8 saved them as
+// two strings "url" and "code"; those are read once if no blob exists (both must be valid) and erased on the next
+// save. Anything that fails a check leaves both at the defaults.
 static void cfg_load(void) {
     nvs_handle_t h;
     if (nvs_open("hxrgn", NVS_READONLY, &h) != ESP_OK) return;
-    char u[RG_URL_MAX + 1], c[RG_CODE_MAX + 1], v[RG_URL_MAX + 1];
-    size_t n = sizeof u;
-    if (nvs_get_str(h, "url", u, &n) == ESP_OK && rg_url_ok(u, v, sizeof v)) strlcpy(s_url, v, sizeof s_url);
-    n = sizeof c;
-    if (nvs_get_str(h, "code", c, &n) == ESP_OK && rg_code_ok(c, v, sizeof v)) strlcpy(s_code, v, sizeof s_code);
+    char u[RG_URL_MAX + 1], c[RG_CODE_MAX + 1];
+    rg_cfg_blob_t b; size_t n = sizeof b;
+    esp_err_t e = nvs_get_blob(h, "cfg", &b, &n);
+    bool ok = false;
+    if (e == ESP_OK) ok = rg_cfg_unpack(&b, n, u, sizeof u, c, sizeof c);
+    else if (e == ESP_ERR_NVS_NOT_FOUND) {
+        char ou[RG_URL_MAX + 1], oc[RG_CODE_MAX + 1]; size_t un = sizeof ou, cn = sizeof oc;
+        ok = nvs_get_str(h, "url", ou, &un) == ESP_OK && nvs_get_str(h, "code", oc, &cn) == ESP_OK &&
+             rg_url_ok(ou, u, sizeof u) && rg_code_ok(oc, c, sizeof c);
+        e = ok ? ESP_OK : ESP_ERR_NVS_NOT_FOUND;
+    }
     nvs_close(h);
+    if (ok) { strlcpy(s_url, u, sizeof s_url); strlcpy(s_code, c, sizeof s_code); }
+    else if (e != ESP_ERR_NVS_NOT_FOUND) ESP_LOGW(TAG, "saved source not valid: using the default");
 }
 
 // ---- reply deadline ----
@@ -99,13 +110,16 @@ static bool dl_disarm(void) {                     // true if the deadline cut th
 static int http_get(esp_http_client_handle_t h, const char *url, char *buf, int cap, char *err, size_t en) {
     if (esp_http_client_set_url(h, url) != ESP_OK) { snprintf(err, en, "Bad address"); return -1; }
     esp_err_t e = esp_http_client_open(h, 0);
-    if (e != ESP_OK) { snprintf(err, en, "Can't reach the server (%s)", esp_err_to_name(e)); esp_http_client_close(h); return -1; }
+    if (e != ESP_OK) {                            // the error name goes to the log: it made the status line 4 lines
+        ESP_LOGW(TAG, "open: %s", esp_err_to_name(e));
+        snprintf(err, en, "Can't reach the server"); esp_http_client_close(h); return -1;
+    }
     dl_arm(esp_http_client_get_socket(h));
     int64_t cl = esp_http_client_fetch_headers(h);
     int st = esp_http_client_get_status_code(h), n = -1;
     if (cl < 0) snprintf(err, en, "No reply from the server");
     else if (st != 200) snprintf(err, en, st == 429 ? "Server is busy (HTTP 429)" : st == 404 ? "Not a CoreScope server (HTTP 404)" : "Server answered HTTP %d", st);
-    else if (cl > cap) snprintf(err, en, "Reply too large (%lld KB)", (long long)(cl / 1024));
+    else if (cl > cap) snprintf(err, en, "Reply too large (over %d KB)", cap / 1024);
     else {
         int got = 0;
         while (got < cap) {
@@ -237,22 +251,22 @@ extern "C" void region_start(void) {
     cJSON_Hooks hk = { js_malloc, js_free };
     cJSON_InitHooks(&hk);
     s_lock = xSemaphoreCreateMutex();
-    s_dl_mx = xSemaphoreCreateMutex();
-    esp_timer_create_args_t ta = {}; ta.callback = dl_fire; ta.name = "rg_dl";
-    if (!s_dl_mx || esp_timer_create(&ta, &s_dl_t) != ESP_OK) { ESP_LOGE(TAG, "no timer"); return; }
-    s_pub = (rg_snap_t *)heap_caps_calloc(1, sizeof(rg_snap_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    s_work = (rg_snap_t *)heap_caps_calloc(1, sizeof(rg_snap_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    if (!s_lock || !s_pub || !s_work) { ESP_LOGE(TAG, "no memory"); return; }
-    cfg_load();
+    if (!s_lock) { ESP_LOGE(TAG, "no memory"); return; }       // every API call then answers "not running"
+    // Any later failure leaves the page saying so (an error, not "first refresh in a moment" for ever).
     // The reply buffer is made here, not in the task: a task that ended for lack of memory would leave s_task
     // pointing at a deleted task, and region_refresh() / region_set_visible() would notify freed memory.
+    esp_timer_create_args_t ta = {}; ta.callback = dl_fire; ta.name = "rg_dl";
+    s_dl_mx = xSemaphoreCreateMutex();
+    s_pub = (rg_snap_t *)heap_caps_calloc(1, sizeof(rg_snap_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    s_work = (rg_snap_t *)heap_caps_calloc(1, sizeof(rg_snap_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     s_buf = (char *)heap_caps_malloc(RG_MAX_BODY, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    if (!s_buf) {
-        ESP_LOGE(TAG, "no memory for the reply buffer");
+    cfg_load();
+    if (!s_dl_mx || !s_pub || !s_work || !s_buf || esp_timer_create(&ta, &s_dl_t) != ESP_OK ||
+        xTaskCreatePinnedToCore(region_task, "region", RG_STACK, NULL, 2, &s_task, 0) != pdPASS) {
+        s_task = NULL;
+        ESP_LOGE(TAG, "not started: out of memory");
         LOCK(); s_st.state = RG_ST_ERROR; snprintf(s_st.err, sizeof s_st.err, "Not enough memory for the region feed"); UNLOCK();
-        return;
     }
-    if (xTaskCreatePinnedToCore(region_task, "region", RG_STACK, NULL, 2, &s_task, 0) != pdPASS) { s_task = NULL; ESP_LOGE(TAG, "task not started"); }
 }
 extern "C" void region_set_visible(bool on) {
     if (!s_lock) return;
@@ -260,7 +274,7 @@ extern "C" void region_set_visible(bool on) {
     if (ch && on && s_task) xTaskNotifyGive(s_task);
 }
 extern "C" int region_refresh(void) {
-    if (!s_lock || !s_task) return RG_MANUAL_S;
+    if (!s_lock || !s_task) return -1;
     int64_t now = esp_timer_get_time();
     LOCK();
     int64_t left = s_manual_us ? s_manual_us + (int64_t)RG_MANUAL_S * 1000000 - now : 0;
@@ -297,15 +311,17 @@ extern "C" bool region_set_cfg(const char *url, const char *code, char *err, siz
     if (!s_lock) { snprintf(err, errn, "Region feed not running"); return false; }
     nvs_handle_t h;
     if (nvs_open("hxrgn", NVS_READWRITE, &h) != ESP_OK) { snprintf(err, errn, "Could not save"); return false; }
-    bool w = nvs_set_str(h, "url", u) == ESP_OK && nvs_set_str(h, "code", c) == ESP_OK && nvs_commit(h) == ESP_OK;
+    rg_cfg_blob_t b; rg_cfg_pack(u, c, &b);
+    bool w = nvs_set_blob(h, "cfg", &b, sizeof b) == ESP_OK && nvs_commit(h) == ESP_OK;   // one record: atomic
+    if (w) { nvs_erase_key(h, "url"); nvs_erase_key(h, "code"); nvs_commit(h); }        // old format, best effort
     nvs_close(h);
     if (!w) { snprintf(err, errn, "Could not save"); return false; }
     LOCK();
     bool changed = strcmp(s_url, u) || strcmp(s_code, c);
     strlcpy(s_url, u, sizeof s_url); strlcpy(s_code, c, sizeof s_code);
     if (changed) {                                     // never show one server's numbers under another's name
-        s_have = false; s_st.version++; s_st.updated = 0; s_st.updated_up_s = 0; s_st.fails = 0; s_st.err[0] = 0;
-        s_cfg_new = true;
+        s_have = false; s_st.version++; s_st.updated = 0; s_st.updated_up_s = 0;
+        if (s_task) { s_st.fails = 0; s_st.err[0] = 0; s_cfg_new = true; }   // no task: keep its "not enough memory"
     }
     UNLOCK();
     if (changed && s_task) xTaskNotifyGive(s_task);
