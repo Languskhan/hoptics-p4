@@ -1,0 +1,12 @@
+CoreScope API samples for the Region page parser tests. Fetched 2026-12-16 from https://live.sacmesh.org
+(CoreScope v3.19.0+sacmesh.9; the same server answers at scope.sacmesh.org). Schema checked against
+github.com/Kpa-clawbot/CoreScope docs/api-spec.md and cmd/server (types.go, routes.go, store.go).
+
+bulk_health_smf.json        /api/nodes/bulk-health?region=SMF&limit=3              verbatim
+observers_metrics_smf.json  /api/observers/metrics/summary?region=SMF&window=1h    verbatim, first 4 of 17 observers
+stats_live.json             /api/stats                                             verbatim (not used by the firmware)
+nodes_smf_repeater.json     /api/nodes?region=SMF&role=repeater&lastHeard=24h&limit=1   field values verbatim, key
+                            order rebuilt. Not used: on this server "total" is the page length, not a count.
+rf_smf.json                 /api/analytics/rf?region=SMF   keys, "snr" object, timeSpanHours and the first 3 / last 3
+                            packetsPerHour buckets are real; the 30 middle buckets, histograms and scatter points are
+                            filler in the documented shape (the full response is about 23 KB).
