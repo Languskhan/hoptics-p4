@@ -160,3 +160,8 @@ int ui_prefix_users(const uint8_t *h, int hs);
 void ui_trace_contact(const uint8_t pub6[6]);  // opens the trace view and sends a there-and-back trace on its stored route
 void ui_discover_open(void);                   // opens "who hears me": asks nearby repeaters (max once a minute)
 // ==== [/B] ====
+// ==== [D] screen sleep and night dim (ui_power.cpp) ====
+void power_init(void);                              // after the UI is built: wraps the touch input, starts the idle timer
+void power_open_settings(lv_event_t *e);            // Settings > Screen and sound > Display button
+void power_user_brightness(uint8_t v, bool done);   // the Brightness slider moved (done = finger lifted)
+// ==== [/D] ====

@@ -92,13 +92,30 @@ static lv_obj_t *r_bar[SNR_N];
 static int snr_y(float s) { if (s > SNR_TOP) s = SNR_TOP; if (s < SNR_BOT) s = SNR_BOT; return SNR_Y + (int)((SNR_TOP - s) * SNR_H / (SNR_TOP - SNR_BOT) + 0.5f); }
 
 // ---- packet log ----
-#define LOG_N 7
-typedef struct { lv_obj_t *row, *t, *dir, *type, *route, *hops, *via, *rssi, *snr, *bar, *bytes; } lrow_t;
+// Every row is a full-width tap target (44 px) that opens the packet details. The row objects are built once and
+// refilled in place. The packet a row shows is copied when the finger goes down, and the rows don't shift while a
+// finger is on one, so a packet arriving mid-tap can't swap what opens.
+#define LOG_N 4
+#define LOG_Y 34                       // first row, below the title and column headings
+#define LOG_RH 44                      // row height = minimum touch target
+typedef struct { lv_obj_t *row, *t, *dir, *type, *route, *hops, *via, *rssi, *snr, *bar, *bytes, *go; } lrow_t;
 static lrow_t r_log[LOG_N]; static hx_pkt_t r_logpk[LOG_N]; static int r_logn;
+static hx_pkt_t r_press_pk; static int r_press_i = -1;
+static bool r_log_pending;             // rows need a refill that waited for the finger to lift
 static const int LX[] = {0, 84, 130, 222, 312, 360, 446, 524, 592, 792};   // time dir type route hops via rssi snr signal bytes
-static void log_click(lv_event_t *e) {
+static void log_ev(lv_event_t *e) {
     int i = (int)(intptr_t)lv_event_get_user_data(e);
-    if (i >= 0 && i < r_logn) ui_reach_open_pkt(&r_logpk[i]);
+    lv_event_code_t code = lv_event_get_code(e);
+    if (code == LV_EVENT_PRESSED) {
+        if (i >= 0 && i < r_logn) { r_press_pk = r_logpk[i]; r_press_i = i; } else r_press_i = -1;
+    } else if (code == LV_EVENT_CLICKED) {
+        if (i == r_press_i) ui_reach_open_pkt(&r_press_pk);
+        r_press_i = -1;
+    } else r_press_i = -1;                                          // finger slid off the row
+}
+static bool log_pressed(void) {
+    for (int i = 0; i < LOG_N; i++) if (lv_obj_has_state(r_log[i].row, LV_STATE_PRESSED)) return true;
+    return false;
 }
 
 static lv_obj_t *r_set[3];
@@ -151,38 +168,58 @@ void build_radio(lv_obj_t *pg) {
     lv_obj_set_width(ex, 318); lv_label_set_long_mode(ex, LV_LABEL_LONG_DOT);
 
     // row 3: packet log, fixed rows updated in place; tap a row for its details
-    lv_obj_t *lc = hud_card(pg, 10, 310, 908, 228, "PACKET LOG", true);
+    lv_obj_t *lc = hud_card(pg, 10, 308, 908, 232, "PACKET LOG", true);
+    lv_obj_t *hint = text(lc, &hx_mono12, C_MUTE, 0, 1, "tap a row for its path");
+    lv_obj_align(hint, LV_ALIGN_TOP_RIGHT, 0, 1);
     static const char *hd[10] = {"TIME", "DIR", "TYPE", "ROUTE", "HOPS", "VIA", "RSSI", "SNR", "SIGNAL", "BYTES"};
-    for (int k = 0; k < 10; k++) text(lc, &hx_mono12, C_MUTE, LX[k] + 4, 22, hd[k]);
+    for (int k = 0; k < 10; k++) text(lc, &hx_mono12, C_MUTE, LX[k] + 4, 18, hd[k]);
+    const int RW = 908 - 2 - 20;                                       // card interior width
     for (int i = 0; i < LOG_N; i++) {
         lrow_t *r = &r_log[i];
         lv_obj_t *o = lv_obj_create(lc);
-        lv_obj_set_pos(o, 0, 40 + i * 24); lv_obj_set_size(o, 888, 24);
-        lv_obj_set_style_bg_opa(o, LV_OPA_TRANSP, 0); lv_obj_set_style_border_width(o, 0, 0); lv_obj_set_style_pad_all(o, 0, 0);
-        lv_obj_set_style_radius(o, 3, 0); lv_obj_set_style_bg_color(o, C_LINE, LV_STATE_PRESSED); lv_obj_set_style_bg_opa(o, LV_OPA_COVER, LV_STATE_PRESSED);
+        lv_obj_set_pos(o, 0, LOG_Y + i * LOG_RH); lv_obj_set_size(o, RW, LOG_RH);
+        lv_obj_set_style_bg_opa(o, LV_OPA_TRANSP, 0); lv_obj_set_style_pad_all(o, 0, 0); lv_obj_set_style_radius(o, 4, 0);
+        lv_obj_set_style_border_width(o, 1, 0); lv_obj_set_style_border_side(o, LV_BORDER_SIDE_TOP, 0);
+        lv_obj_set_style_border_color(o, C_LINE, 0); lv_obj_set_style_border_opa(o, i ? LV_OPA_60 : LV_OPA_TRANSP, 0);
+        // pressed: accent tint inside an accent frame (an inset outline: a border would shift the row's text)
+        lv_obj_set_style_bg_color(o, lv_color_mix(C_ACC, C_CARD, 60), LV_STATE_PRESSED); lv_obj_set_style_bg_opa(o, LV_OPA_COVER, LV_STATE_PRESSED);
+        lv_obj_set_style_outline_width(o, 1, LV_STATE_PRESSED); lv_obj_set_style_outline_pad(o, -1, LV_STATE_PRESSED);
+        lv_obj_set_style_outline_color(o, C_ACC, LV_STATE_PRESSED);
         lv_obj_clear_flag(o, LV_OBJ_FLAG_SCROLLABLE);
-        lv_obj_add_event_cb(o, log_click, LV_EVENT_CLICKED, (void *)(intptr_t)i);
+        lv_obj_add_event_cb(o, log_ev, LV_EVENT_PRESSED, (void *)(intptr_t)i);
+        lv_obj_add_event_cb(o, log_ev, LV_EVENT_CLICKED, (void *)(intptr_t)i);
+        lv_obj_add_event_cb(o, log_ev, LV_EVENT_PRESS_LOST, (void *)(intptr_t)i);
         r->row = o;
         lv_obj_t **cols[8] = {&r->t, &r->dir, &r->type, &r->route, &r->hops, &r->rssi, &r->snr, &r->bytes};
         static const int ci[8] = {0, 1, 2, 3, 4, 6, 7, 9};
-        for (int k = 0; k < 8; k++) *cols[k] = text(o, &hx_mono14, k == 0 ? C_ACC : C_TEXT, LX[ci[k]] + 4, 3, "");
-        r->via = text(o, &hx_mono14, C_TEXT, LX[5] + 4, 1, "");
+        for (int k = 0; k < 8; k++) { *cols[k] = text(o, &hx_mono14, k == 0 ? C_ACC : C_TEXT, LX[ci[k]] + 4, 12, ""); no_click(*cols[k]); }
+        r->via = text(o, &hx_mono14, C_TEXT, LX[5] + 4, 10, "");
         lv_obj_set_style_border_width(r->via, 1, 0); lv_obj_set_style_border_color(r->via, C_LINE, 0);
         lv_obj_set_style_radius(r->via, 3, 0); lv_obj_set_style_pad_hor(r->via, 5, 0); lv_obj_set_style_pad_ver(r->via, 1, 0);
+        no_click(r->via);
         r->bar = lv_obj_create(o);
-        lv_obj_set_pos(r->bar, LX[8] + 4, 9); lv_obj_set_size(r->bar, 4, 6); lv_obj_set_style_radius(r->bar, 3, 0);
+        lv_obj_set_pos(r->bar, LX[8] + 4, 19); lv_obj_set_size(r->bar, 4, 6); lv_obj_set_style_radius(r->bar, 3, 0);
         lv_obj_set_style_border_width(r->bar, 0, 0); no_click(r->bar);
+        r->go = text(o, &hx_f16, C_DIM, 0, 0, LV_SYMBOL_RIGHT);       // "opens something" cue
+        lv_obj_align(r->go, LV_ALIGN_RIGHT_MID, -8, 0); no_click(r->go);
         lv_obj_add_flag(o, LV_OBJ_FLAG_HIDDEN);
     }
     hx_status_t st; hx_get_status(&st);
     lv_label_set_text(r_log[0].type, st.radio_ok ? "Listening on SMF..." : "No radio: nothing to hear");
+    lv_obj_add_flag(r_log[0].go, LV_OBJ_FLAG_HIDDEN); lv_obj_clear_flag(r_log[0].row, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_clear_flag(r_log[0].row, LV_OBJ_FLAG_HIDDEN);
 }
 
 static void radio_log(const ui_ctx_t *c) {
     static const char *rt[4] = {"T-FLOOD", "FLOOD", "DIRECT", "T-DIRECT"};
     char b[24];
+    if (log_pressed()) { r_log_pending = true; return; }           // never move rows under a finger
+    r_log_pending = false;
     r_logn = c->pn < LOG_N ? c->pn : LOG_N;
+    bool tappable = r_logn > 0;                                      // the "Listening..." line opens nothing
+    if (tappable != lv_obj_has_flag(r_log[0].row, LV_OBJ_FLAG_CLICKABLE)) {
+        if (tappable) lv_obj_add_flag(r_log[0].row, LV_OBJ_FLAG_CLICKABLE); else lv_obj_clear_flag(r_log[0].row, LV_OBJ_FLAG_CLICKABLE);
+    }
     // a new packet shifts every row (~70 labels): invalidate the opaque log card once, or LVGL (more than 32 dirty
     // areas) redraws the whole screen for every packet heard
     static uint32_t last_t; static int last_n = -1;
@@ -199,6 +236,7 @@ static void radio_log(const ui_ctx_t *c) {
         set_text_if(r->type, ptype_name(p->ptype)); set_text_if(r->route, rt[p->route & 3]);
         snprintf(b, sizeof b, "%u", p->hops); set_text_if(r->hops, b);
         set_text_if(r->via, p->via[0] ? p->via : "-");
+        show_if(r->go, true);
         snprintf(b, sizeof b, "%u", p->len); set_text_if(r->bytes, b);
         if (p->tx) {
             set_text_if(r->rssi, "-"); set_text_if(r->snr, "-"); text_color_if(r->snr, C_DIM);
@@ -263,7 +301,7 @@ void radio_tick(const ui_ctx_t *c) {
     was_cov = cov;
     if (cov) return;
     if (fresh) act_redraw_all(); else if (c->second) act_shift_in(&r_act[(r_act_head + ACT_COLS - 1) % ACT_COLS]);
-    if (c->changed || fresh || (c->second && !st.clock_set)) radio_log(c);
+    if (c->changed || fresh || r_log_pending || (c->second && !st.clock_set)) radio_log(c);
     if (c->changed || fresh) radio_snr(c);
     if (!c->second && !fresh) return;
 

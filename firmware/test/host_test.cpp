@@ -7,6 +7,7 @@
 #include "SHA256.h"
 #include "../main/node.h"   // [C] heard-history helpers (pure inline functions)
 #include "../main/reach_calc.h"   // [B]
+#include "../main/power_calc.h"   // [D] screen sleep / night dim rules
 static int fails = 0;
 #define CHECK(c, ...) do { if (!(c)) { printf("FAIL %s:%d ", __FILE__, __LINE__); printf(__VA_ARGS__); printf("\n"); fails++; } } while (0)
 
@@ -122,6 +123,26 @@ int main(int argc, char **argv) {
     CHECK(!strcmp(hx_snr_word(8.5, 9), "good") && !strcmp(hx_snr_word(-6, 9), "okay") && !strcmp(hx_snr_word(-9, 9), "weak") &&
           !strcmp(hx_snr_word(-11, 9), "at the edge"), "snr words");
     // ==== [/B] ====
+    // ==== [D] 8) screen sleep and night dim ====
+    CHECK(pw_state(0, 5, 0, true) == PW_AWAKE && pw_state(299, 5, 0, true) == PW_AWAKE && pw_state(300, 5, 0, true) == PW_DIM, "dim at 5 min");
+    CHECK(pw_state(100000, 0, 0, true) == PW_AWAKE, "never dims, never off");
+    CHECK(pw_state(600, 5, 10, true) == PW_OFF && pw_state(599, 5, 10, true) == PW_DIM, "off at 10 min");
+    CHECK(pw_state(600, 5, 10, false) == PW_DIM && pw_state(100000, 0, 60, false) == PW_AWAKE, "no touch panel: never off");
+    CHECK(pw_state(600, 30, 10, true) == PW_OFF, "off before dim");
+    CHECK(pw_state(UINT32_MAX, 30, 60, true) == PW_OFF, "huge idle");
+    CHECK(pw_night(23, 22, 6) && pw_night(0, 22, 6) && pw_night(5, 22, 6) && !pw_night(6, 22, 6) && !pw_night(21, 22, 6), "wrap past midnight");
+    CHECK(pw_night(10, 10, 13) && pw_night(12, 10, 13) && !pw_night(13, 10, 13) && !pw_night(9, 10, 13), "same day");
+    CHECK(!pw_night(-1, 22, 6) && !pw_night(24, 22, 6) && !pw_night(3, 5, 5) && !pw_night(3, -1, 6) && !pw_night(3, 22, 24), "unknown hour / bad range");
+    CHECK(pw_level(PW_AWAKE, 80, 10, false) == 80 && pw_level(PW_DIM, 80, 10, false) == 10 && pw_level(PW_OFF, 80, 10, true) == 0, "levels");
+    CHECK(pw_level(PW_AWAKE, 80, 10, true) == 10, "night caps awake level");
+    CHECK(pw_level(PW_DIM, 8, 30, false) == 8 && pw_level(PW_AWAKE, 0, 0, false) == 5 && pw_level(PW_DIM, 200, 0, false) == 5, "dim never brighter / clamps");
+    CHECK(pw_level(PW_AWAKE, 200, 10, false) == 100, "clamp 100");
+    { int dark = 0;
+      for (int st = PW_AWAKE; st <= PW_DIM; st++) for (int n = 0; n <= 255; n++) for (int d = 0; d <= 255; d++) for (int ng = 0; ng < 2; ng++)
+          if (pw_level(st, (uint8_t)n, (uint8_t)d, ng) == 0) dark++;
+      CHECK(dark == 0, "only OFF may be dark (%d cases)", dark); }
+    CHECK(pw_allowed(PW_DIM_MIN, PW_N(PW_DIM_MIN), 5) && !pw_allowed(PW_DIM_MIN, PW_N(PW_DIM_MIN), 3) && !pw_allowed(PW_OFF_MIN, PW_N(PW_OFF_MIN), 255), "allowed lists");
+    // ==== [/D] ====
     printf("%s (%d failures)\n", fails ? "FAILED" : "ALL PASS", fails);
     return fails != 0;
 }

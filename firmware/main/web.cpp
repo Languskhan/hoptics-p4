@@ -293,7 +293,9 @@ static esp_err_t h_status(httpd_req_t *r) {
       jp(&j, ",\"diag\":{\"boots\":%lu,\"wifi_drops\":%lu,\"rejoins\":%lu,\"resets\":[", (unsigned long)diag_boot_count(), (unsigned long)ns.drops, (unsigned long)ns.rejoins);
       for (int i = 0; i < rn; i++) { jp(&j, "%s", i ? "," : ""); js(&j, diag_reason_name(rs[i])); }
       jp(&j, "]}"); }
-    jp(&j, ",\"app\":{\"run\":"); js(&j, run ? run->label : "?"); jp(&j, ",\"next\":"); js(&j, nxt ? nxt->label : "?"); jp(&j, "}");
+    jp(&j, ",\"app\":{\"run\":"); js(&j, run ? run->label : "?"); jp(&j, ",\"next\":"); js(&j, nxt ? nxt->label : "?");
+    { esp_ota_img_states_t ps; bool pend = run && esp_ota_get_state_partition(run, &ps) == ESP_OK && ps == ESP_OTA_IMG_PENDING_VERIFY;
+      jp(&j, ",\"pend\":%s}", pend ? "true" : "false"); }   // new version still proving itself (rolls back if it fails)
     jp(&j, ",\"ota\":{\"state\":%d,\"pct\":%d,\"ver\":", ota.state, ota.pct); js(&j, ota.version); jp(&j, ",\"note\":"); js(&j, ota.note); jp(&j, "}");
     { mqtt_slot_state_t ms[MQTT_SLOTS]; uint32_t drop = 0; mqtt_obs_get_state(ms, &drop);
       jp(&j, ",\"mqtt\":{\"dropped\":%lu,\"slots\":[", (unsigned long)drop);

@@ -1,0 +1,282 @@
+// Fake data for the simulator: the node engine (node.h), Wi-Fi (net.h), MQTT observer, web/OTA and hardware.
+// Everything is deterministic (same pictures every run). Packets keep arriving as simulated time passes.
+// To add or change fake data, edit the tables below (see README "Fake data").
+#include <string.h>
+#include <stdio.h>
+#include <math.h>
+#include "node.h"
+#include "net.h"
+#include "mqtt_obs.h"
+#include "web.h"
+#include "hw.h"
+#include "sim.h"
+
+sim_knobs_t g_knobs = { true, true, true, true, true, OTA_IDLE, 1 };
+static uint32_t now_unix(void) { return SIM_UNIX_AT_BOOT + (uint32_t)(g_sim_ms / 1000); }
+static uint32_t now32(void) { return (uint32_t)g_sim_ms; }
+
+// ---------------- contacts ----------------
+// name, type (1 chat, 2 repeater, 3 room, 4 sensor), minutes since heard, lat/lon offset from Sacramento (x0.01 deg),
+// stored route hops (0xFF = flood), heard pattern (bit i = heard i hours ago)
+typedef struct { const char *name; uint8_t type; uint32_t mins; int dlat, dlon; uint8_t hops; uint32_t heard; } fake_contact_t;
+static const fake_contact_t FC[] = {
+    {"SMF Sutter Butte RPT",  2,    2,  60, -30, 0xFF, 0xFFFFFF}, {"Folsom Lake RPT",     2,    4,   8,  32,    0, 0xFFFFFF},
+    {"Auburn Ridge RPT",      2,    9,  35,  40,    1, 0xFFF7FF}, {"Placerville RPT",     2,   31,  14,  70,    1, 0xF7FFFE},
+    {"Davis Core RPT",        2,   52,   0, -22,    2, 0x0FFFFF}, {"Elk Grove South",     2,   75, -17,   3, 0xFF, 0x3F0FF0},
+    {"Roseville Hub",         2,  140,  20,  20,    1, 0x00FFFC}, {"Rancho Cordova RPT",  2,  410,   3,  18,    2, 0x000FC0},
+    {"Lincoln Hills RPT",     2, 2950,  32,  20, 0xFF, 0x000000}, {"Galt Water Tower",    2, 1500, -35,   9, 0xFF, 0x800000},
+    {"Citrus Heights RPT",    2,   22,  13,  20,    1, 0xFFFFFF}, {"Woodland North",      2,  610,  10, -30, 0xFF, 0x00F000},
+    {"Carmichael Bridge",     2,   17,   6,  15,    1, 0xFFFFFF}, {"West Sac Levee RPT",  2,   65,   0,  -4,    1, 0xFFFF0F},
+    {"SMF Room",              3,   40,   1,   1,    1, 0xFFFFFF}, {"Weather Stn Natomas", 4,   12,   7,  -3,    2, 0xFFFFFF},
+    {"Mike T-Deck",           1,    3,   5,   8,    1, 0x00000F}, {"Ava Heltec V4",       1,   11,   2,   1,    2, 0x0000FF},
+    {"Jordan M9",             1,   95,  -6,  12,    3, 0x000F00}, {"Sam Station G2",      1,  300,  15,  25, 0xFF, 0xF00000},
+    {"Riley Wio Tracker",     1,    7,  -2,  -2,    1, 0x000003}, {"Chris RAK4631",       1, 1100,  25,  -9, 0xFF, 0x000000},
+    {"Pat Cardputer",         1,   48,   4,   4,    2, 0x00000E}, {"Taylor Heltec T114",  1,   19,  -9,  15,    1, 0x00003F},
+    {"Lee SenseCAP",          1,  240,   0,   0, 0xFF, 0x0000F0}, {"Morgan T-Echo",       1,   33,   9,  -8,    2, 0x00001F},
+    {"Very Long Node Name For Testing", 1, 8, 3, 3, 1, 0x00000F}, {"Ño Ñame ✓ émoji 📡", 1, 14, -4, 6, 1, 0x00000F},
+};
+#define NFC ((int)(sizeof FC / sizeof FC[0]))
+static hx_contact_t s_c[NFC];
+
+static void make_contacts(void) {
+    for (int i = 0; i < NFC; i++) {
+        hx_contact_t *c = &s_c[i]; memset(c, 0, sizeof *c);
+        uint32_t h = 2166136261u; for (const char *p = FC[i].name; *p; p++) h = (h ^ (uint8_t)*p) * 16777619u;   // stable fake key
+        for (int k = 0; k < 6; k++) c->pub[k] = (uint8_t)(h >> (k * 5));
+        snprintf(c->name, sizeof c->name, "%s", FC[i].name);
+        c->type = FC[i].type; c->path_len = FC[i].hops;
+        c->last_heard = now_unix() - FC[i].mins * 60;
+        c->lat = (int32_t)((38.5816 + FC[i].dlat * 0.01) * 1e6); c->lon = (int32_t)((-121.4944 + FC[i].dlon * 0.01) * 1e6);
+        if (i % 7 == 6) c->lat = c->lon = 0;                    // some nodes don't share a position
+        c->heard_bits = FC[i].heard; c->heard_hour = now_unix() / 3600;
+    }
+    // two repeaters whose 2-byte path codes collide, like it happens on a real mesh
+    s_c[11].pub[0] = s_c[3].pub[0]; s_c[11].pub[1] = s_c[3].pub[1];
+}
+const hx_contact_t *sim_contact(int i) { return i >= 0 && i < NFC ? &s_c[i] : NULL; }
+int sim_contact_find(const char *part) { for (int i = 0; i < NFC; i++) if (strstr(s_c[i].name, part)) return i; return -1; }
+
+// ---------------- packets: one every ~6.5 s, deterministic ----------------
+#define PK_GAP_MS 6500
+static uint32_t rng(uint32_t x) { x ^= x >> 16; x *= 0x7feb352d; x ^= x >> 15; x *= 0x846ca68b; x ^= x >> 16; return x; }
+static const int RPT[] = {0, 1, 2, 3, 4, 6, 10, 12, 13};      // repeaters that relay in the fake packets
+static void make_packet(uint32_t k, hx_pkt_t *p) {
+    uint32_t r = rng(k * 2654435761u + 7);
+    memset(p, 0, sizeof *p);
+    p->t_ms = (uint32_t)(k * PK_GAP_MS + (r % 2000));
+    static const uint8_t TY[] = {4, 5, 5, 5, 2, 3, 8, 4, 5, 9, 1, 0, 5, 3};   // advert, group text (most), text, ack, path...
+    p->ptype = TY[r % sizeof TY];
+    p->tx = (r % 23) == 0;
+    p->route = p->ptype == 3 || p->ptype == 8 ? 2 : 1;                         // flood mostly, some direct
+    p->hash_size = 2;
+    p->hops = p->tx ? 0 : (uint8_t)((r >> 8) % 5);
+    p->len = (uint16_t)(20 + (r >> 12) % 140);
+    p->snr = p->tx ? 0 : (float)((int)((r >> 4) % 260) - 160) / 10.0f;        // -16 .. +10 dB
+    p->rssi = p->tx ? 0 : -120.0f + (p->snr + 16) * 2.2f;
+    p->path_len = 0;
+    for (int h = 0; h < p->hops && p->path_len + 2 <= (int)sizeof p->path; h++) {
+        const hx_contact_t *c = &s_c[RPT[(r >> (h * 3)) % (sizeof RPT / sizeof RPT[0])]];
+        p->path[p->path_len++] = c->pub[0]; p->path[p->path_len++] = c->pub[1];
+    }
+    if (p->hops) {
+        const hx_contact_t *last = &s_c[RPT[(r >> ((p->hops - 1) * 3)) % (sizeof RPT / sizeof RPT[0])]];
+        snprintf(p->via, sizeof p->via, "%02X%02X", last->pub[0], last->pub[1]);
+    }
+}
+static uint32_t pk_count(void) { return (uint32_t)(g_sim_ms / PK_GAP_MS); }   // packets that have arrived so far
+const hx_pkt_t *sim_packet(int i) {
+    static hx_pkt_t p; uint32_t n = pk_count();
+    if (i < 0 || (uint32_t)i >= n || i >= HX_PKT_HIST) return NULL;
+    uint32_t k = n - 1 - (uint32_t)i; make_packet(k, &p);
+    if (p.t_ms > now32()) p.t_ms = now32();
+    return &p;
+}
+
+// ---------------- messages ----------------
+static hx_msg_t s_m[HX_MSG_HIST]; static int s_mn; static uint32_t s_mid, s_msgs_v, s_heard_v;
+static const char *CHANS[] = {"Public", "#smf", "#test", "#emcomm"};
+static hx_msg_t *msg_add(uint8_t kind, int chan, int peer, bool out, const char *from, const char *text, uint32_t ago_s) {
+    if (s_mn >= HX_MSG_HIST) { memmove(s_m, s_m + 1, sizeof s_m[0] * (HX_MSG_HIST - 1)); s_mn--; }
+    hx_msg_t *m = &s_m[s_mn++]; memset(m, 0, sizeof *m);
+    m->id = ++s_mid; m->t = now_unix() - ago_s; m->kind = kind; m->chan = (int8_t)chan; m->outgoing = out;
+    if (peer >= 0) memcpy(m->peer, s_c[peer].pub, 6);
+    snprintf(m->from, sizeof m->from, "%s", from); snprintf(m->text, sizeof m->text, "%s", text);
+    m->hops = out ? 0 : (uint8_t)(1 + s_mid % 3); m->snr = out ? 0 : -3.5f + (float)(s_mid % 9);
+    m->state = out ? HX_ST_ACKED : HX_ST_RECV;
+    make_packet(s_mid * 3, &m->pk); m->pk.ptype = kind == HX_MSG_DM ? 2 : 5; m->pk.tx = out;
+    m->pk.t_ms = now32() - ago_s * 1000;
+    s_msgs_v++;
+    return m;
+}
+void sim_inject_msg(bool dm, const char *from, const char *text) {
+    int peer = dm ? sim_contact_find(from) : -1;
+    if (dm && peer < 0) peer = 16;
+    msg_add(dm ? HX_MSG_DM : HX_MSG_CHAN, dm ? 0 : 1, peer, false, dm ? s_c[peer].name : from, text, 0);
+    sim_note("incoming %s from %s: %s", dm ? "DM" : "channel message", from, text);
+}
+static void make_messages(void) {
+    msg_add(HX_MSG_CHAN, 0, -1, false, "Ava Heltec V4", "Morning all, anyone hearing the new Folsom repeater?", 7200);
+    msg_add(HX_MSG_CHAN, 0, -1, false, "Mike T-Deck", "Loud and clear from Fair Oaks, 2 hops", 7000);
+    hx_msg_t *o = msg_add(HX_MSG_CHAN, 0, -1, true, "", "Copy, hearing it direct here at -4 dB", 6900);
+    o->heard = 3; o->heard_n = 2; memcpy(o->heard_by[0], s_c[1].pub, 2); memcpy(o->heard_by[1], s_c[12].pub, 2);
+    msg_add(HX_MSG_CHAN, 1, -1, false, "Jordan M9", "SMF net check-in tonight 8 PM on #smf", 5400);
+    msg_add(HX_MSG_CHAN, 1, -1, false, "Taylor Heltec T114", "Checking in from Rancho, solar node is up 📡", 3600);
+    msg_add(HX_MSG_CHAN, 1, -1, false, "Very Long Node Name For Testing",
+            "This is a deliberately long message to check wrapping in the chat bubbles: the quick brown fox jumps over the lazy dog, twice over, to fill the line.", 3000);
+    msg_add(HX_MSG_CHAN, 2, -1, false, "Riley Wio Tracker", "test 1 2 3", 1200);
+    msg_add(HX_MSG_CHAN, 3, -1, false, "Lee SenseCAP", "Power out on Greenback Ln, running on battery", 900);
+    msg_add(HX_MSG_DM, 0, 16, false, "Mike T-Deck", "Hey, can you check if my repeater shows up for you?", 2400);
+    msg_add(HX_MSG_DM, 0, 16, true, "", "Yes, heard Auburn Ridge 9 min ago, SNR 6", 2300);
+    hx_msg_t *f = msg_add(HX_MSG_DM, 0, 17, true, "", "Are you at the meetup Saturday?", 1800); f->state = HX_ST_FAILED;
+    msg_add(HX_MSG_DM, 0, 17, false, "Ava Heltec V4", "Sorry missed that, yes I'll be there", 600);
+    msg_add(HX_MSG_DM, 0, 29, false, "Ño Ñame ✓ émoji 📡", "Ünïcödé test ✓ – “quotes” — and emoji 👍", 300);
+    s_heard_v = 1;
+}
+
+// ---------------- node.h ----------------
+static uint32_t s_contacts_v = 1;
+void sim_data_init(void) { make_contacts(); make_messages(); }
+
+extern "C" void hx_get_status(hx_status_t *o) {
+    memset(o, 0, sizeof *o);
+    snprintf(o->name, sizeof o->name, "%s", g_knobs.named ? "Hoptics P4 Console" : "");
+    snprintf(o->pub_hex, sizeof o->pub_hex, "A1B2C3D4E5F60718");
+    o->radio_ok = g_knobs.radio_ok; o->named = g_knobs.named;
+    o->freq = 909.875f; o->bw = 62.5f; o->sf = 9; o->cr = 5; o->tx_power = 22; o->path_hash = 2;
+    uint32_t n = pk_count();
+    o->rx = n * 9 / 10 + 3000; o->tx = n / 23 + 80; o->rx_err = n / 12 + 190; o->rx_err_weak = o->rx_err * 3 / 4; o->rx_err_strong = o->rx_err - o->rx_err_weak;
+    o->uptime_s = (uint32_t)(g_sim_ms / 1000); o->airtime_ms = o->tx * 400;
+    o->noise_floor = (int16_t)(-114 + (int)((g_sim_ms / 1000) % 5));
+    o->gps_data = true; o->gps_fix = g_knobs.gps_fix; o->lat = 38.5816; o->lon = -121.4944; o->sats = g_knobs.gps_fix ? 9 : 0; o->hdop = 0.9f; o->gps_view = 14;
+    o->clock_set = g_knobs.clock_set; o->clock = g_knobs.clock_set ? now_unix() : (uint32_t)(g_sim_ms / 1000);
+    o->airtime_1h_ms = 61000; o->window_s = 3600; o->chan_busy_ms = 13800; o->chan_window_ms = 60000;
+}
+extern "C" int hx_get_contacts(hx_contact_t *out, int max) {
+    int idx[NFC]; for (int i = 0; i < NFC; i++) idx[i] = i;
+    for (int i = 1; i < NFC; i++) for (int j = i; j > 0 && s_c[idx[j]].last_heard > s_c[idx[j - 1]].last_heard; j--) { int t = idx[j]; idx[j] = idx[j - 1]; idx[j - 1] = t; }
+    int n = 0; for (int i = 0; i < NFC && n < max; i++) out[n++] = s_c[idx[i]];
+    return n;
+}
+extern "C" int hx_get_channels(char names[][HX_NAME_MAX], int max) {
+    int n = 0; for (int i = 0; i < 4 && n < max; i++) snprintf(names[n++], HX_NAME_MAX, "%s", CHANS[i]); return n;
+}
+extern "C" int hx_get_messages(hx_msg_t *out, int max, uint32_t since) {
+    int n = 0; for (int i = 0; i < s_mn && n < max; i++) if (s_m[i].id > since) out[n++] = s_m[i]; return n;
+}
+extern "C" int hx_get_packets(hx_pkt_t *out, int max) {
+    int n = 0; const hx_pkt_t *p; while (n < max && (p = sim_packet(n))) out[n++] = *p; return n;
+}
+extern "C" uint32_t hx_change_counter(void) { return pk_count() * 7 + s_msgs_v * 3 + s_contacts_v; }
+extern "C" uint32_t hx_msgs_version(void) { return s_msgs_v; }
+extern "C" uint32_t hx_contacts_version(void) { return s_contacts_v; }
+extern "C" uint32_t hx_heard_version(void) { return s_heard_v; }
+extern "C" int hx_get_heard(hx_heard_t *out, int max) {
+    int n = 0;
+    for (int i = s_mn - 1; i >= 0 && n < max; i--) if (s_m[i].outgoing && s_m[i].heard) {
+        out[n].id = s_m[i].id; out[n].heard = s_m[i].heard; out[n].heard_n = s_m[i].heard_n; memcpy(out[n].heard_by, s_m[i].heard_by, sizeof out[n].heard_by); n++;
+    }
+    return n;
+}
+static uint8_t s_watch[HX_WATCH_MAX][6]; static int s_watch_n;
+extern "C" void hx_set_watch(const uint8_t pub6[][6], int n) { s_watch_n = n < 0 ? 0 : n > HX_WATCH_MAX ? HX_WATCH_MAX : n; memcpy(s_watch, pub6, (size_t)s_watch_n * 6); }
+extern "C" void hx_get_watch_seen(const uint8_t pub6[][6], int n, uint32_t *seen) { for (int i = 0; i < n; i++) seen[i] = (pub6[i][0] & 1) ? now_unix() - 600 : 0; }
+static bool s_share;
+extern "C" void hx_set_share_pos(bool on) { s_share = on; sim_note("hx_set_share_pos(%d)", on); }
+extern "C" bool hx_get_share_pos(void) { return s_share; }
+extern "C" void hx_cmd_advert(bool flood) { sim_note("hx_cmd_advert(flood=%d)", flood); }
+extern "C" void hx_cmd_set_name(const char *name) { sim_note("hx_cmd_set_name(\"%s\")", name); g_knobs.named = name && name[0]; }
+extern "C" void hx_cmd_send_chan(int chan, const char *text) { sim_note("hx_cmd_send_chan(%d, \"%s\")", chan, text); msg_add(HX_MSG_CHAN, chan, -1, true, "", text, 0)->state = HX_ST_SENT; }
+extern "C" void hx_cmd_send_dm(const uint8_t pub6[6], const char *text) {
+    sim_note("hx_cmd_send_dm(%02X%02X.., \"%s\")", pub6[0], pub6[1], text);
+    hx_msg_t *m = msg_add(HX_MSG_DM, 0, -1, true, "", text, 0); memcpy(m->peer, pub6, 6); m->state = HX_ST_SENDING;
+}
+extern "C" void hx_cmd_add_hashtag(const char *tag) { sim_note("hx_cmd_add_hashtag(\"%s\")", tag); }
+extern "C" void hx_cmd_save_now(void) { sim_note("hx_cmd_save_now()"); }
+extern "C" void hx_cmd_resend(uint32_t id, bool reset) { sim_note("hx_cmd_resend(%u, reset_path=%d)", id, reset); }
+
+// trace: answers 1.8 s after the request, there and back through one repeater
+static hx_trace_t s_tr; static uint32_t s_tr_seq;
+static void trace_begin(const uint8_t *path, int n, int hs) {
+    memset(&s_tr, 0, sizeof s_tr); s_tr.seq = ++s_tr_seq; s_tr.state = HX_TR_WAIT; s_tr.hs = (uint8_t)hs;
+    s_tr.n = (uint8_t)(n > HX_TRACE_MAX ? HX_TRACE_MAX : n); memcpy(s_tr.path, path, (size_t)s_tr.n * hs);
+    s_tr.t_start_ms = now32(); s_tr.timeout_ms = 8000;
+}
+extern "C" void hx_cmd_trace(const uint8_t *path, int n, int hs) { sim_note("hx_cmd_trace(%d codes, %d B)", n, hs); trace_begin(path, n, hs); }
+extern "C" void hx_cmd_trace_contact(const uint8_t pub6[6]) {
+    sim_note("hx_cmd_trace_contact(%02X%02X..)", pub6[0], pub6[1]);
+    uint8_t p[6] = { s_c[1].pub[0], s_c[1].pub[1], pub6[0], pub6[1], s_c[1].pub[0], s_c[1].pub[1] };
+    trace_begin(p, 3, 2);
+}
+extern "C" void hx_get_trace(hx_trace_t *o) {
+    if (s_tr.state == HX_TR_WAIT && now32() - s_tr.t_start_ms > 1800) {
+        s_tr.state = HX_TR_DONE; s_tr.rtt_ms = 1640; s_tr.snr_n = (uint8_t)(s_tr.n + 1);
+        for (int i = 0; i <= s_tr.n; i++) s_tr.snr4[i] = (int8_t)((i % 2 ? -5 : 7) * 4 + i);
+        s_tr.seq = ++s_tr_seq;
+    }
+    *o = s_tr;
+}
+static hx_disc_res_t s_disc;
+extern "C" void hx_cmd_discover(void) { sim_note("hx_cmd_discover()"); memset(&s_disc, 0, sizeof s_disc); s_disc.sent = true; s_disc.t_sent_ms = now32(); }
+extern "C" void hx_get_discover(hx_disc_res_t *o) {
+    static const int who[] = {1, 12, 2, 10, 13};
+    static const int8_t th[] = {28, 14, -10, 2, -30}, us[] = {24, 18, -6, -2, -26};
+    if (s_disc.sent) {
+        int n = (int)((now32() - s_disc.t_sent_ms) / 700); if (n > 5) n = 5;
+        for (int i = 0; i < n; i++) { memcpy(s_disc.r[i].pre, s_c[who[i]].pub, 6); s_disc.r[i].their4 = th[i]; s_disc.r[i].our4 = us[i]; s_disc.r[i].t_ms = s_disc.t_sent_ms + 700 * (i + 1); }
+        if (n != s_disc.n) { s_disc.n = (uint8_t)n; s_disc.seq++; }
+    }
+    *o = s_disc;
+}
+
+// ---------------- net.h ----------------
+static bool s_net_on = true;
+extern "C" void net_get_status(net_status_t *o) {
+    memset(o, 0, sizeof *o); o->enabled = s_net_on; o->have_creds = true;
+    o->connected = s_net_on && g_knobs.wifi;
+    snprintf(o->ssid, sizeof o->ssid, "HomeNet-5G");
+    if (o->connected) { snprintf(o->ip, sizeof o->ip, "192.168.1.50"); o->rssi = -58; }
+    else if (s_net_on) snprintf(o->note, sizeof o->note, "Network not found");
+}
+extern "C" void net_set_enabled(bool on) { s_net_on = on; sim_note("net_set_enabled(%d)", on); }
+static uint64_t s_scan_at;
+extern "C" void net_scan(void) { sim_note("net_scan()"); s_scan_at = g_sim_ms; }
+extern "C" int net_scan_results(net_ap_t *out, int max) {
+    if (s_scan_at && g_sim_ms - s_scan_at < 1500) return -1;
+    static const net_ap_t A[] = {{"HomeNet-5G", -52, 3, true}, {"HomeNet", -60, 3, true}, {"Neighbor WiFi", -78, 3, true},
+                                 {"xfinitywifi", -82, 0, false}, {"A network name that is 32 chars", -88, 4, true}};
+    int n = 0; for (int i = 0; i < 5 && n < max; i++) out[n++] = A[i]; return n;
+}
+extern "C" void net_connect(const char *ssid, const char *pass) { (void)pass; sim_note("net_connect(\"%s\", <password>)", ssid); }
+extern "C" void net_forget(void) { sim_note("net_forget()"); }
+
+// ---------------- mqtt_obs.h ----------------
+extern "C" void mqtt_obs_get_cfg(mqtt_cfg_t *o) {
+    memset(o, 0, sizeof *o); o->on = true; o->lm_on = true; o->c_on = true; snprintf(o->iata, sizeof o->iata, "SMF");
+    snprintf(o->c_url, sizeof o->c_url, "mqtts://mqtt.example.org:8883"); o->c_auth = MQTT_AUTH_USERPASS; snprintf(o->c_user, sizeof o->c_user, "observer"); o->c_pass_set = true;
+}
+extern "C" void mqtt_obs_get_state(mqtt_slot_state_t o[MQTT_SLOTS], uint32_t *dropped) {
+    memset(o, 0, sizeof(mqtt_slot_state_t) * MQTT_SLOTS);
+    bool up = g_knobs.wifi;
+    o[0].enabled = true; o[0].connected = up; o[0].sent = pk_count(); snprintf(o[0].note, sizeof o[0].note, up ? "Connected" : "Waiting for Wi-Fi");
+    o[1].enabled = true; o[1].connected = false; o[1].down_s = 420; o[1].drops = 3; snprintf(o[1].note, sizeof o[1].note, "TLS handshake failed (certificate)");
+    if (dropped) *dropped = 0;
+}
+
+// ---------------- web.h ----------------
+extern "C" void web_get_code(char *o, size_t n) { snprintf(o, n, "482913"); }
+extern "C" void web_new_code(void) { sim_note("web_new_code()"); }
+extern "C" void web_get_fingerprint(char *o, size_t n) { snprintf(o, n, "3F:A2:91:0C:7B:44:E8:19"); }
+extern "C" void web_get_ota(web_ota_t *o) {
+    memset(o, 0, sizeof *o); o->state = g_knobs.ota_state; o->pct = 100;
+    snprintf(o->version, sizeof o->version, "0.4.8-alpha");
+    if (o->state == OTA_FAILED) snprintf(o->note, sizeof o->note, "Image check failed");
+}
+extern "C" void web_ota_confirm(bool install) { sim_note("web_ota_confirm(%d)", install); g_knobs.ota_state = install ? OTA_INSTALLING : OTA_IDLE; }
+
+// ---------------- hw.h ----------------
+static uint8_t s_bl = 255;
+extern "C" void hw_backlight(uint8_t pct) { if (pct != s_bl) { s_bl = pct; sim_note("hw_backlight(%u)", pct); } }
+extern "C" uint8_t sim_backlight(void) { return s_bl; }
+extern "C" void hw_beep(uint16_t hz, uint16_t ms) { (void)hz; (void)ms; }
+extern "C" bool hw_sd_ok(void) { return true; }
+extern "C" bool hw_sd_mount(void) { return true; }
