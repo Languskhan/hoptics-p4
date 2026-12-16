@@ -39,6 +39,7 @@
 #include "repstat.h"   // [R]
 #include "fieldtest.h"   // [FT]
 #include <sys/time.h>
+#include "node_util.h"   // clean_text, chat send limiter (pure: host-tested)
 
 static const char *TAG = "NODE";
 
@@ -156,47 +157,6 @@ static inline void bump(void) { __atomic_add_fetch(&s_changes, 1, __ATOMIC_RELAX
 static uint32_t s_ver_msgs = 0, s_ver_contacts = 0;
 static inline void bump_msgs(void) { __atomic_add_fetch(&s_ver_msgs, 1, __ATOMIC_RELAXED); bump(); }
 static inline void bump_contacts(void) { __atomic_add_fetch(&s_ver_contacts, 1, __ATOMIC_RELAXED); bump(); }
-
-// "Fancy text" letters (math bold/script/double-struck..., small caps, a few look-alikes) have no glyph in
-// any font we carry, so show them as the plain letter they imitate. Returns 0 if cp is not one of them.
-static char fold_cp(uint32_t cp) {
-    if (cp >= 0x1D400 && cp <= 0x1D6A3) { uint32_t k = (cp - 0x1D400) % 52; return (char)(k < 26 ? 'A' + k : 'a' + k - 26); }
-    if (cp >= 0x1D7CE && cp <= 0x1D7FF) return (char)('0' + (cp - 0x1D7CE) % 10);
-    if (cp >= 0xFF01 && cp <= 0xFF5E) return (char)(cp - 0xFF01 + 0x21);          // full-width ASCII
-    static const struct { uint32_t cp; char c; } T[] = {
-        {0x1D00,'A'},{0x0299,'B'},{0x1D04,'C'},{0x1D05,'D'},{0x1D07,'E'},{0xA730,'F'},{0x0262,'G'},{0x029C,'H'},{0x026A,'I'},
-        {0x1D0A,'J'},{0x1D0B,'K'},{0x029F,'L'},{0x1D0D,'M'},{0x0274,'N'},{0x1D0F,'O'},{0x1D18,'P'},{0x0280,'R'},{0xA731,'S'},
-        {0x1D1B,'T'},{0x1D1C,'U'},{0x1D20,'V'},{0x1D21,'W'},{0x028F,'Y'},{0x1D22,'Z'},{0x019D,'N'},{0x0272,'n'}};
-    for (size_t i = 0; i < sizeof T / sizeof T[0]; i++) if (T[i].cp == cp) return T[i].c;
-    return 0;
-}
-static void clean_text(char *dst, size_t cap, const char *src) {
-    // Keep only valid UTF-8 (overlong, surrogate and out-of-range forms dropped), drop control chars,
-    // and drop invisible emoji joiners/modifiers the font can't draw (ZWJ, variation selectors, skin tones,
-    // keycap). A sequence that would not fit whole is cut, so the result is always valid UTF-8.
-    size_t o = 0;
-    const unsigned char *s = (const unsigned char *)src;
-    for (size_t i = 0; s && s[i] && o + 1 < cap;) {
-        unsigned char c = s[i];
-        if (c < 0x80) {
-            if (c >= 0x20 && c != 0x7F) dst[o++] = (char)c; else if (c == '\n' || c == '\t') dst[o++] = ' ';
-            i++; continue;
-        }
-        int n = (c & 0xE0) == 0xC0 ? 2 : (c & 0xF0) == 0xE0 ? 3 : (c & 0xF8) == 0xF0 ? 4 : 0;
-        uint32_t cp = n == 2 ? c & 0x1F : n == 3 ? c & 0x0F : c & 0x07;
-        bool ok = n != 0;
-        for (int k = 1; ok && k < n; k++) { if ((s[i + k] & 0xC0) != 0x80) ok = false; else cp = cp << 6 | (s[i + k] & 0x3F); }
-        if (ok && ((n == 2 && cp < 0x80) || (n == 3 && cp < 0x800) || (n == 4 && cp < 0x10000) || cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF))) ok = false;
-        if (!ok) { i++; continue; }                             // skip one bad byte and resync
-        bool hide = cp == 0x200D || (cp >= 0xFE00 && cp <= 0xFE0F) || (cp >= 0x1F3FB && cp <= 0x1F3FF) || cp == 0x20E3 ||
-                    (cp >= 0x200B && cp <= 0x200F) || (cp >= 0xE0020 && cp <= 0xE007F);
-        char f = hide ? 0 : fold_cp(cp);
-        if (f) dst[o++] = f;
-        else if (!hide) { if (o + n >= cap) break; memcpy(dst + o, s + i, n); o += n; }
-        i += n;
-    }
-    dst[o] = 0;
-}
 
 // ==== [C] heard history: which hours of the last 24 a contact was heard ====
 // One entry per contact (up to HX_CONTACTS_MAX, PSRAM), sorted by key prefix so lookups are a binary search.
@@ -324,6 +284,7 @@ public:
             nvs_close(h);
         }
         node_name[sizeof node_name - 1] = 0;
+        char tmp[HX_NAME_MAX]; clean_text(tmp, sizeof tmp, node_name); memcpy(node_name, tmp, sizeof tmp);   // valid UTF-8, no controls
     }
     void setName(const char *name) {
         char tmp[HX_NAME_MAX]; clean_text(tmp, sizeof tmp, name);
@@ -853,7 +814,9 @@ static void set_time_any(uint32_t t) {
 extern "C" int hx_mesh_login(const uint8_t pub6[6], const char *pw, uint8_t *type, uint8_t *pl) { return s_mesh ? s_mesh->rsLogin(pub6, pw, *type, *pl) : -1; }
 extern "C" int hx_mesh_status_req(const uint8_t pub6[6], uint32_t *tag, uint8_t *pl) { return s_mesh ? s_mesh->rsStatus(pub6, *tag, *pl) : -1; }
 extern "C" void hx_node_pubkey(uint8_t out[32]) { if (s_mesh) memcpy(out, s_mesh->self_id.pub_key, 32); else memset(out, 0, 32); }
-extern "C" void hx_node_sign(const uint8_t *msg, int len, uint8_t sig[64]) { s_mesh->self_id.sign(sig, msg, len); }
+extern "C" void hx_node_sign(const uint8_t *msg, int len, uint8_t sig[64]) {   // no node (radio init failed): an all-zero, invalid signature
+    if (s_mesh && msg && len >= 0) s_mesh->self_id.sign(sig, msg, len); else memset(sig, 0, 64);
+}
 
 // ==== [B] sending our messages (mesh task) ====
 #define C_RESEND 0x40                 // payload: msg id in text[0..3], reset-path flag in 'flag'
@@ -899,6 +862,33 @@ static uint32_t send_dm_msg(const uint8_t pub[6], const char *text, uint8_t trie
     if (got) s_mesh->track(id, s_mesh->cap_hash);
     return id;
 }
+// Chat send limiter (node_util.h), under s_lock so the UI can ask how long to wait. Mesh task decides.
+static hx_chat_rl_t s_chat_rl;
+static bool chat_take(void) {                                   // true = may send now (and counted)
+    uint32_t now = ms_now(); if (!now) now = 1;
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    bool ok = hx_chat_wait(&s_chat_rl, now) == 0;
+    if (ok) hx_chat_note(&s_chat_rl, now);
+    xSemaphoreGive(s_lock);
+    return ok;
+}
+extern "C" uint32_t hx_chat_wait_ms(void) {
+    uint32_t now = ms_now(); if (!now) now = 1;
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    uint32_t w = hx_chat_wait(&s_chat_rl, now);
+    xSemaphoreGive(s_lock);
+    return w;
+}
+// A send the limiter refused: keep the text in the history as failed, so the user sees it and can resend later.
+static void chat_refused(uint8_t kind, int chan, const uint8_t *pub, const char *text) {
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    hx_msg_t *m = msg_push_locked();
+    m->kind = kind; m->chan = (int8_t)chan; if (pub) memcpy(m->peer, pub, 6); m->outgoing = true;
+    m->t = s_rtc.getCurrentTime(); m->state = HX_ST_FAILED;
+    memcpy(m->from, s_mesh->node_name, HX_NAME_MAX); snprintf(m->text, sizeof m->text, "%s", text);
+    bump_msgs();
+    xSemaphoreGive(s_lock);
+}
 // User-initiated resend. Checked here, on the mesh task, whatever the UI did: own message, not resent in the
 // last 10 s, a DM not still waiting for its ACK. Sends once; never loops.
 static void do_resend(uint32_t id, bool reset_path) {
@@ -908,7 +898,7 @@ static void do_resend(uint32_t id, bool reset_path) {
     if (m && m->outgoing && m->text[0] && !(m->resend_ms && now - m->resend_ms < HX_RESEND_GAP_MS) &&
         !(m->kind == HX_MSG_DM && m->state == HX_ST_SENT)) { m->resend_ms = now; o = *m; ok = true; }
     xSemaphoreGive(s_lock);
-    if (!ok) return;
+    if (!ok || !chat_take()) return;                                // limiter: the original stays as it was
     uint8_t tries = o.tries < 250 ? o.tries + 1 : 250;
     if (o.kind == HX_MSG_CHAN) send_chan_msg(o.chan, o.text, tries, now);
     else { if (reset_path) s_mesh->resetPath(o.peer); send_dm_msg(o.peer, o.text, tries, now); }
@@ -1000,8 +990,8 @@ static void handle(const cmd_t &c) {
     case C_NAME: s_mesh->setName(text); break;
     case C_TAG: s_mesh->addHashtag(text); if (s_mesh->channels_dirty) s_mesh->saveChannels(); break;
     case C_SAVE: if (s_mesh->contacts_dirty) s_mesh->saveContacts(); if (s_mesh->channels_dirty) s_mesh->saveChannels(); break;
-    case C_CHAN: if (text[0]) send_chan_msg(c.chan, text, 0, 0); break;     // [B] (also tracks heard-by)
-    case C_DM: if (text[0]) send_dm_msg(c.pub, text, 0, 0); break;
+    case C_CHAN: if (text[0]) { if (chat_take()) send_chan_msg(c.chan, text, 0, 0); else chat_refused(HX_MSG_CHAN, c.chan, NULL, text); } break;   // [B]
+    case C_DM: if (text[0]) { if (chat_take()) send_dm_msg(c.pub, text, 0, 0); else chat_refused(HX_MSG_DM, 0, c.pub, text); } break;
     }
 }
 

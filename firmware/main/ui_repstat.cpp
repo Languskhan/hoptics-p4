@@ -13,6 +13,13 @@ static bool q_saved;                 // a password is remembered for this repeat
 static uint32_t q_seen_seq = (uint32_t)-1, q_drawn_ms = 1, q_last_sec;
 static bool q_clock;                 // our clock is set (a repeater ignores a login stamped older than its last one)
 static uint32_t now32(void) { return (uint32_t)(esp_timer_get_time() / 1000); }
+// A stored route of 0 hops means a direct neighbour: say so instead of "0 hops".
+static void route_txt(char *o, size_t n, uint8_t path_len) {
+    uint8_t h = path_len & 63;
+    if (path_len == 0xFF) snprintf(o, n, "flood");
+    else if (!h) snprintf(o, n, "direct neighbour");
+    else snprintf(o, n, "%u hop%s", h, h == 1 ? "" : "s");
+}
 // Empty the password field. LVGL keeps the typed text in its own heap buffer: overwrite it before it is freed.
 static void pw_clear(void) {
     char *t = (char *)lv_textarea_get_text(q_pw);
@@ -81,7 +88,7 @@ static void build(void) {
     lv_obj_remove_flag(q_ov, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_add_event_cb(q_ov, close_cb, LV_EVENT_CLICKED, NULL);    // tap outside the card closes
 
-    q_card = box(q_ov, 0, 0, 840, 540, C_CARD);
+    q_card = box(q_ov, 0, 0, 840, 560, C_CARD);
     lv_obj_center(q_card); lv_obj_set_style_radius(q_card, 10, 0); lv_obj_set_style_pad_all(q_card, 20, 0);
     lv_obj_set_style_bg_opa(q_card, LV_OPA_COVER, 0);               // its numbers change: no re-blending behind them
     lv_obj_set_style_border_color(q_card, C_ACC, 0); lv_obj_set_style_border_opa(q_card, LV_OPA_50, 0);
@@ -89,9 +96,10 @@ static void build(void) {
     hx_hud_corners(q_card);
     hud_label(q_card, 0, 0, "REPEATER STATS \xC2\xB7 GUEST LOGIN, READ-ONLY");
     q_name = text(q_card, &hx_ox24, C_TEXT, 0, 20, "");
-    lv_obj_set_size(q_name, 720, lv_font_get_line_height(&hx_ox24)); lv_label_set_long_mode(q_name, LV_LABEL_LONG_MODE_DOTS); lv_obj_remove_flag(q_name, LV_OBJ_FLAG_SCROLLABLE);
+    one_line(q_name, 720); lv_obj_remove_flag(q_name, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_style_pad_top(q_name, 2, 0); lv_obj_set_height(q_name, lv_font_get_line_height(&hx_ox24) + 2);   // accents on capitals
     q_sub = text(q_card, &hx_mono12, C_DIM, 0, 54, "");
-    lv_obj_set_width(q_sub, 720); lv_label_set_long_mode(q_sub, LV_LABEL_LONG_MODE_DOTS);
+    one_line(q_sub, 720);
     lv_obj_t *x = button(q_card, 0, 0, 48, 48, LV_SYMBOL_CLOSE, close_cb, NULL, false);
     lv_obj_align(x, LV_ALIGN_TOP_RIGHT, 8, -8);
 
@@ -116,24 +124,23 @@ static void build(void) {
     q_state = text(q_card, &hx_f16, C_TEXT, 0, 140, "");
     lv_obj_set_width(q_state, 800); lv_label_set_long_mode(q_state, LV_LABEL_LONG_MODE_WRAP);
 
-    q_empty = text(q_card, &hx_f16, C_DIM, 0, 198, "No reading yet. Tap Get stats: this console logs in as a guest (a blank password "
-                   "works on most repeaters) and asks for its counters. Read-only: nothing on the repeater changes.\n\n"
-                   "A typed password goes only to this repeater, encrypted. It is never shown, logged or put on the web dashboard, "
-                   "and it is kept on this console only if you tick Remember (and only if it gives guest or read-only access).");
+    q_empty = text(q_card, &hx_f16, C_DIM, 0, 198, "");
     lv_obj_set_width(q_empty, 800); lv_label_set_long_mode(q_empty, LV_LABEL_LONG_MODE_WRAP);
 
-    q_grid = plain(q_card, 0, 192, 800, 237);
+    // 3 rows of 4: caption, value, detail, change since the last reading; 88 px a row leaves a clear gap under
+    // the change line before the next row's caption
+    q_grid = plain(q_card, 0, 188, 800, 3 * 88);
     for (int i = 0; i < 12; i++) {
-        int cx = (i % 4) * 200, cy = (i / 4) * 79;
+        int cx = (i % 4) * 200, cy = (i / 4) * 88;
         lv_obj_t *cl = text(q_grid, &hx_ox14, C_DIM, cx, cy, G_CAP[i]);
         lv_obj_set_style_text_letter_space(cl, 2, 0);
-        q_val[i] = text(q_grid, &hx_ox24, C_TEXT, cx, cy + 15, "");
-        q_sub2[i] = text(q_grid, &hx_mono12, C_MUTE, cx, cy + 44, "");
-        q_dlt[i] = text(q_grid, &hx_mono12, C_ACC, cx, cy + 58, "");
+        q_val[i] = text(q_grid, &hx_ox24, C_TEXT, cx, cy + 16, "");
+        q_sub2[i] = text(q_grid, &hx_mono12, C_MUTE, cx, cy + 47, "");
+        q_dlt[i] = text(q_grid, &hx_mono12, C_ACC, cx, cy + 62, "");
         lv_obj_t *ls[3] = {q_val[i], q_sub2[i], q_dlt[i]};
-        for (int k = 0; k < 3; k++) { lv_obj_set_width(ls[k], 194); lv_label_set_long_mode(ls[k], LV_LABEL_LONG_MODE_DOTS); }
+        for (int k = 0; k < 3; k++) one_line(ls[k], 194);
     }
-    q_hint = text(q_card, &hx_f14, C_DIM, 0, 434, "");
+    q_hint = text(q_card, &hx_f14, C_DIM, 0, 188 + 3 * 88 + 2, "");
     lv_obj_set_width(q_hint, 800); lv_label_set_long_mode(q_hint, LV_LABEL_LONG_MODE_WRAP);
 
     q_tm = lv_timer_create(poll_cb, 250, NULL);
@@ -198,7 +205,7 @@ static void draw_result(const rs_entry_t *e, uint32_t now) {
         put(G_NOISE, v, s->noise > -100 ? "high: interference?" : "quiet", "", s->noise > -100 ? C_WARN : C_GOOD);
     } else put(G_NOISE, "-", "not measured yet", "", C_MUTE);
     if (s->rssi_ok) snprintf(v, sizeof v, "%d dBm", s->rssi); else snprintf(v, sizeof v, "-");
-    if (s->snr_ok && s->rssi_ok) snprintf(sb, sizeof sb, "SNR %.2f dB", s->snr4 / 4.0); else snprintf(sb, sizeof sb, "nothing heard yet");
+    if (s->snr_ok && s->rssi_ok) snprintf(sb, sizeof sb, "SNR %+.1f dB", s->snr4 / 4.0); else snprintf(sb, sizeof sb, "nothing heard yet");
     put(G_SIG, v, sb, "", s->snr_ok && s->rssi_ok ? snr_color(s->snr4 / 4.0f) : C_MUTE);
     snprintf(v, sizeof v, "%u packet%s", s->queue, s->queue == 1 ? "" : "s");
     put(G_QUEUE, v, "waiting to send", "", s->queue >= 8 ? C_WARN : C_TEXT);
@@ -226,8 +233,10 @@ static void draw_state(const rs_job_t *j, uint32_t now, uint32_t wait) {
     char m[220]; m[0] = 0;
     lv_color_t c = C_TEXT;
     uint32_t el = now - j->t_start_ms, left = j->timeout_ms > el ? (j->timeout_ms - el) / 1000 + 1 : 0;
-    char route[32];
-    if (j->flood) snprintf(route, sizeof route, "flood: no stored route"); else snprintf(route, sizeof route, "direct, %u hop%s", j->hops, j->hops == 1 ? "" : "s");
+    char route[40];
+    if (j->flood) snprintf(route, sizeof route, "flood: no stored route");
+    else if (!j->hops) snprintf(route, sizeof route, "direct to a neighbour");
+    else snprintf(route, sizeof route, "direct, %u hop%s", j->hops, j->hops == 1 ? "" : "s");
     if (!mine && busy) { snprintf(m, sizeof m, "Busy with another repeater's stats. Wait for it to finish."); c = C_DIM; }
     else if (mine) switch (j->state) {
     case RS_SENDING: snprintf(m, sizeof m, "Sending the login..."); break;
@@ -290,6 +299,15 @@ static void q_tick(void) {
     draw_state(&j, now, repstat_wait_ms(q_pub));
     bool have = repstat_get(q_pub, &e);
     show_if(q_empty, !have); show_if(q_grid, have); show_if(q_hint, have);
+    if (!have) {                                                     // what to do (or what is happening) right now
+        bool busy = j.state == RS_SENDING || j.state == RS_LOGIN || j.state == RS_STATUS, mine = !memcmp(j.pub, q_pub, 6);
+        set_text_if(q_empty, busy && mine ? "No reading yet: asking the repeater now. Its counters appear here when the answer comes back." :
+            busy ? "No reading yet. Another repeater's stats are being fetched: tap Get stats when that finishes." :
+            "No reading yet. Tap Get stats: this console logs in as a guest (a blank password works on most repeaters) and "
+            "asks for its counters. Read-only: nothing on the repeater changes.\n\n"
+            "A typed password goes only to this repeater, encrypted. It is never shown, logged or put on the web dashboard, "
+            "and it is kept on this console only if you tick Remember (and only if it gives guest or read-only access).");
+    }
     if (have && (news || e.t_ms != q_drawn_ms || sec)) { q_drawn_ms = e.t_ms; draw_result(&e, now); }
 }
 
@@ -299,9 +317,8 @@ void ui_repstat_open(const uint8_t pub6[6], const char *name) {
     memcpy(q_pub, pub6, 6);
     const hx_contact_t *c = NULL;
     for (int i = 0; i < s_oc_n; i++) if (!memcmp(s_oc[i].pub, pub6, 6)) { c = &s_oc[i]; break; }
-    char sub[96], route[16];
-    if (!c || c->path_len == 0xFF) snprintf(route, sizeof route, "flood");
-    else snprintf(route, sizeof route, "%u hop%s", c->path_len & 63, (c->path_len & 63) == 1 ? "" : "s");
+    char sub[96], route[20];
+    route_txt(route, sizeof route, c ? c->path_len : 0xFF);
     snprintf(sub, sizeof sub, "%02X%02X%02X%02X%02X%02X \xC2\xB7 %s", pub6[0], pub6[1], pub6[2], pub6[3], pub6[4], pub6[5], route);
     set_text_if(q_name, name && name[0] ? name : "Repeater");
     set_text_if(q_sub, sub);

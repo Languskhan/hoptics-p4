@@ -49,10 +49,14 @@ DispatcherAction Mesh::onRecvPacket(Packet* pkt) {
       uint8_t flags = pkt->payload[i++];
       uint8_t path_sz = flags & 0x03;  // NEW v1.11+: lower 2 bits is path hash size
 
+      // HOPTICS PATCH: a TRACE shorter than its 9-byte header made 'len' wrap (uint8_t) to ~250, so the hash read
+      // below could run past payload[]; and a hash at the very end of the payload could read past it by up to 7.
+      if (pkt->payload_len < i) return ACTION_RELEASE;
       uint8_t len = pkt->payload_len - i;
       // path_len*entry_size can exceed 255 (path_len up to 63, entry_size up to 8);
       // a uint8_t offset would wrap and steer the isHashMatch() read to the wrong place.
       uint16_t offset = (uint16_t)pkt->path_len << path_sz;
+      if (offset < len && offset + (1u << path_sz) > len) return ACTION_RELEASE;   // HOPTICS PATCH: partial hash
       if (offset >= len) {   // TRACE has reached end of given path
         onTraceRecv(pkt, trace_tag, auth_code, flags, pkt->path, &pkt->payload[i], len);
       } else if (self_id.isHashMatch(&pkt->payload[i + offset], 1 << path_sz) && allowPacketForward(pkt) && !_tables->wasSeen(pkt)) {
@@ -166,6 +170,13 @@ DispatcherAction Mesh::onRecvPacket(Packet* pkt) {
                 }
                 uint8_t hash_size = (path_len >> 6) + 1;
                 uint8_t hash_count = path_len & 63;
+                // HOPTICS PATCH: the path and the extra-type byte must lie inside the decrypted data. Without this
+                // a long path in a short (16-byte) return made 'extra_len = len - k' wrap to ~200, handing the
+                // callbacks a pointer past data[] and copying stale stack bytes in as the contact's route.
+                if (k + hash_size*hash_count + 1 > len) {
+                  MESH_DEBUG_PRINTLN("%s PAYLOAD_TYPE_PATH, path longer than data: %u", getLogDateTime(), (uint32_t)path_len);
+                  break;
+                }
                 uint8_t* path = &data[k]; k += hash_size*hash_count;
                 uint8_t extra_type = data[k++] & 0x0F;   // upper 4 bits reserved for future use
                 uint8_t* extra = &data[k];

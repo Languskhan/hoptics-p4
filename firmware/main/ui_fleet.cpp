@@ -54,6 +54,17 @@ static void dup_scan(void) {
         i = j;
     }
 }
+// A stored route of 0 hops means a direct neighbour: say so instead of "0 hops".
+static void route_txt(char *o, size_t n, uint8_t path_len) {
+    uint8_t h = path_len & 63;
+    if (path_len == 0xFF) snprintf(o, n, "flood");
+    else if (!h) snprintf(o, n, "direct");
+    else snprintf(o, n, "%u hop%s", h, h == 1 ? "" : "s");
+}
+// An advert's position is whatever the sender put there: only a real lat/lon is a position (0,0 = none shared).
+static bool pos_ok(int32_t lat, int32_t lon) {
+    return (lat || lon) && lat >= -90000000 && lat <= 90000000 && lon >= -180000000 && lon <= 180000000;
+}
 static bool dup_has(const uint8_t pub[6]) {
     uint16_t c = (uint16_t)(pub[0] << 8 | pub[1]);
     return bsearch(&c, k_dupc, k_dupn, sizeof c, u16cmp) != NULL;
@@ -176,11 +187,10 @@ static void row_fill(krow_t *r, int idx) {
     show_if(r->tag, r->mine);
     show_if(r->dup, dup);
     char b[64], route[16];
-    if (c->path_len == 0xFF) snprintf(route, sizeof route, "flood");
-    else snprintf(route, sizeof route, "%u hop%s", c->path_len & 63, (c->path_len & 63) == 1 ? "" : "s");
+    route_txt(route, sizeof route, c->path_len);
     snprintf(b, sizeof b, "%s \xC2\xB7 %02X%02X \xC2\xB7 %s", type_name(c->type), c->pub[0], c->pub[1], route);
     set_text_if(r->sub, b);
-    if (k_st.gps_fix && (c->lat || c->lon)) {
+    if (k_st.gps_fix && pos_ok(c->lat, c->lon)) {
         double mi = miles(k_st.lat, k_st.lon, c->lat / 1e6, c->lon / 1e6);
         if (mi < 100) snprintf(b, sizeof b, "%.1f mi", mi); else if (mi < 100000) snprintf(b, sizeof b, "%.0f mi", mi); else snprintf(b, sizeof b, "-");
     } else snprintf(b, sizeof b, "-");
@@ -208,8 +218,8 @@ static void row_fill(krow_t *r, int idx) {
 }
 
 // ---- node drawer: tap a row; details and actions for one contact, over the right of the list ----
-// Weak stand-in until the map can centre on a point (map.cpp): then Show on map only opens the Map page.
-extern "C" __attribute__((weak)) void map_focus(double lat, double lon) { (void)lat; (void)lon; }
+// Centre the Map page on a point (defined in map.cpp; declared in map.h on the field-test branch).
+extern "C" void map_focus(double lat, double lon);
 enum { A_MAIN, A_TRACE, A_MAP, A_MINE, A_COUNT };
 static lv_obj_t *d_box, *d_kind, *d_name, *d_key, *d_chip, *d_ago, *d_hist, *d_snr, *d_btn[A_COUNT], *d_bl[A_COUNT];
 static hbars_t d_hb = {0, {}, 11, 7};
@@ -249,7 +259,7 @@ static void drawer_fill(void) {
     d_have = c != NULL;
     char b[96];
     if (!c) {                                                        // removed since the tap
-        set_text_if(d_kind, "CONTACT"); set_text_if(d_name, d_name_s);
+        set_text_if(d_kind, "CONTACT"); set_text_if(d_name, d_name_s[0] ? d_name_s : "(unknown)");
         set_text_if(d_key, "Not in the contact list any more"); show_if(d_chip, false); set_text_if(d_ago, ""); set_text_if(d_snr, "");
         hbars_set(d_hist, &d_hb, 0, C_MUTE);
         for (int i = 0; i < A_COUNT; i++) act_set(i, false, i == A_MAIN ? "Contact removed" : i == A_TRACE ? "Trace route" : i == A_MAP ? "Show on map" : "Mark as mine");
@@ -260,10 +270,9 @@ static void drawer_fill(void) {
     snprintf(b, sizeof b, "%s", type_name(c->type)); for (char *q = b; *q; q++) if (*q >= 'a' && *q <= 'z') *q -= 32;
     set_text_if(d_kind, b);
     set_text_if(d_name, d_name_s);
-    d_pos = c->lat || c->lon; d_lat = c->lat / 1e6; d_lon = c->lon / 1e6;
+    d_pos = pos_ok(c->lat, c->lon); d_lat = c->lat / 1e6; d_lon = c->lon / 1e6;
     char route[16], dist[16] = "";
-    if (c->path_len == 0xFF) snprintf(route, sizeof route, "flood");
-    else snprintf(route, sizeof route, "%u hop%s", c->path_len & 63, (c->path_len & 63) == 1 ? "" : "s");
+    route_txt(route, sizeof route, c->path_len);
     if (k_st.gps_fix && d_pos) {
         double mi = miles(k_st.lat, k_st.lon, d_lat, d_lon);
         if (mi < 100) snprintf(dist, sizeof dist, " \xC2\xB7 %.1f mi", mi); else if (mi < 100000) snprintf(dist, sizeof dist, " \xC2\xB7 %.0f mi", mi);
@@ -339,18 +348,18 @@ static void drawer_build(lv_obj_t *pg) {
     lv_obj_set_style_pad_all(d_box, 14, 0);
     const int W = DR_W - 28 - 2;
     d_kind = hud_label(d_box, 0, 0, "REPEATER");
-    lv_obj_t *x = button(d_box, W - 44 + 6, -8, 44, 44, LV_SYMBOL_CLOSE, drawer_close_cb, NULL, false);
-    lv_obj_set_ext_click_area(x, 4);
-    d_name = text(d_box, &hx_ox24, C_TEXT, 0, 24, "");
-    lv_obj_set_size(d_name, W, lv_font_get_line_height(&hx_ox24)); lv_label_set_long_mode(d_name, LV_LABEL_LONG_MODE_DOTS);
-    lv_obj_remove_flag(d_name, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_t *x = button(d_box, W - 34, -10, 40, 40, LV_SYMBOL_CLOSE, drawer_close_cb, NULL, false);
+    lv_obj_set_ext_click_area(x, 6);                                 // 52 px touch area; ends above the name's letters
+    d_name = text(d_box, &hx_ox24, C_TEXT, 0, 28, "");
+    one_line(d_name, W); lv_obj_remove_flag(d_name, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_style_pad_top(d_name, 2, 0); lv_obj_set_height(d_name, lv_font_get_line_height(&hx_ox24) + 2);   // accents on capitals
     d_key = text(d_box, &hx_mono12, C_DIM, 0, 58, "");
-    lv_obj_set_width(d_key, W); lv_label_set_long_mode(d_key, LV_LABEL_LONG_MODE_DOTS);
+    one_line(d_key, W);
     d_chip = text(d_box, &hx_mono12, C_ACC, 0, 80, "");
     lv_obj_set_style_border_width(d_chip, 1, 0); lv_obj_set_style_border_color(d_chip, C_ACC, 0); lv_obj_set_style_radius(d_chip, 3, 0);
     lv_obj_set_style_pad_hor(d_chip, 6, 0); lv_obj_set_style_pad_ver(d_chip, 2, 0);
     d_ago = text(d_box, &hx_mono12, C_DIM, 90, 82, "");
-    lv_obj_set_width(d_ago, W - 90); lv_label_set_long_mode(d_ago, LV_LABEL_LONG_MODE_DOTS);
+    one_line(d_ago, W - 90);
     hud_label(d_box, 0, 112, "HEARD \xC2\xB7 LAST 24 H");
     d_hist = lv_obj_create(d_box);
     lv_obj_set_pos(d_hist, 0, 136); lv_obj_set_size(d_hist, 24 * 11, 24);
@@ -358,7 +367,7 @@ static void drawer_build(lv_obj_t *pg) {
     no_click(d_hist);
     lv_obj_add_event_cb(d_hist, hist_draw, LV_EVENT_DRAW_MAIN, &d_hb);
     d_snr = text(d_box, &hx_mono12, C_MUTE, 0, 168, "");
-    lv_obj_set_width(d_snr, W); lv_label_set_long_mode(d_snr, LV_LABEL_LONG_MODE_DOTS);
+    one_line(d_snr, W);
     for (int i = 0; i < A_COUNT; i++) {
         d_btn[i] = button(d_box, 0, 196 + i * 54, W, 46, "", act_cb, (void *)(intptr_t)i, i == A_MAIN);
         d_bl[i] = lv_obj_get_child(d_btn[i], 0);
@@ -514,7 +523,7 @@ void build_contacts(lv_obj_t *pg) {
         r->dup = text(nr, &hx_mono12, C_WARN, 0, 0, LV_SYMBOL_WARNING " CODE");   // shares its path code with another node
         lv_obj_add_flag(r->dup, LV_OBJ_FLAG_HIDDEN);
         r->sub = text(o, &hx_mono12, C_MUTE, 32, 31, "");
-        lv_obj_set_width(r->sub, 236); lv_label_set_long_mode(r->sub, LV_LABEL_LONG_MODE_DOTS);
+        one_line(r->sub, 236);
         r->hist = lv_obj_create(o);
         lv_obj_set_pos(r->hist, 280, 9); lv_obj_set_size(r->hist, K_HIST_W, 18);
         lv_obj_set_style_bg_opa(r->hist, LV_OPA_TRANSP, 0); lv_obj_set_style_border_width(r->hist, 0, 0); lv_obj_set_style_pad_all(r->hist, 0, 0);
@@ -524,7 +533,7 @@ void build_contacts(lv_obj_t *pg) {
         r->cap = text(o, &hx_mono12, C_FAINT, 280, 31, "");
         r->dist = text(o, &hx_mono14, C_TEXT, 482, 16, "");
         r->ago = text(o, &hx_mono12, C_DIM, 552, 18, "");
-        lv_obj_set_width(r->ago, 124); lv_label_set_long_mode(r->ago, LV_LABEL_LONG_MODE_DOTS);
+        one_line(r->ago, 124);
         r->st = text(o, &hx_ox14, C_MUTE, 680, 17, "");
         lv_obj_set_style_text_letter_space(r->st, 1, 0);
         lv_obj_t *tb = button(o, 0, 0, 64, 40, "TRACE", trace_cb, r, false);     // trace route to this node

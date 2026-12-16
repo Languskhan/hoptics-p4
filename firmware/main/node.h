@@ -131,6 +131,9 @@ void hx_get_watch_seen(const uint8_t pub6[][6], int n, uint32_t *seen);   // clo
 // Send one of our own messages again as a new message (new timestamp, so a new ACK). User-initiated only.
 // reset_path: DMs only, forget the stored route first so MeshCore floods. The mesh task re-checks everything.
 void hx_cmd_resend(uint32_t msg_id, bool reset_path);
+// Chat sends (channel, DM, resend) are limited on the mesh task: 1 s apart, at most 10 a minute. A send over the
+// limit is kept in the history as failed. The UI can ask first and say "Slow down: N s" (0 = may send now).
+uint32_t hx_chat_wait_ms(void);
 // Heard-by counts change in bursts, so they have their own version (hx_msgs_version does not bump for them) and a
 // small getter: the newest 'max' outgoing messages with heard > 0, newest first. max >= HX_HEARD_TRACK covers every
 // message still being counted. The UI patches its own copy in place instead of re-copying the whole history.
