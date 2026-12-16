@@ -2,6 +2,7 @@
 // Security: every byte from the air is parsed by MeshCore (signatures verified before a contact is trusted);
 // everything this file copies out is length-bounded, and text is sanitised before the UI sees it.
 #include <string.h>
+#include <stdlib.h>
 #include <stdio.h>
 #include <math.h>
 #include "freertos/FreeRTOS.h"
@@ -1128,6 +1129,12 @@ extern "C" int hx_get_channels(char names[][HX_NAME_MAX], int max) {
     xSemaphoreGive(s_lock);
     return n;
 }
+// newest first; equal times by key so the order is the same on every refresh (the UI lists don't shuffle)
+static int cmp_newest(const void *a, const void *b) {
+    const hx_contact_t *x = (const hx_contact_t *)a, *y = (const hx_contact_t *)b;
+    if (x->last_heard != y->last_heard) return x->last_heard < y->last_heard ? 1 : -1;
+    return memcmp(x->pub, y->pub, 6);
+}
 // called from mesh_task context only
 void hx_contacts_refresh(void) {
     EXT_RAM_BSS_ATTR static hx_contact_t tmp[HX_UI_CONTACTS]; int n = 0; ContactInfo c;
@@ -1140,8 +1147,7 @@ void hx_contacts_refresh(void) {
         e->relays = c.type == 2 || c.type == 3;
         o->heard_bits = e->bits; o->heard_hour = e->hour;
     }
-    // newest first
-    for (int a = 1; a < n; a++) { hx_contact_t k = tmp[a]; int b = a - 1; while (b >= 0 && tmp[b].last_heard < k.last_heard) { tmp[b + 1] = tmp[b]; b--; } tmp[b + 1] = k; }
+    qsort(tmp, (size_t)n, sizeof tmp[0], cmp_newest);   // was an insertion sort: ~30k 60-byte moves per refresh at 350 contacts
     char ch[HX_UI_CHANNELS][HX_NAME_MAX]; int cn = 0; ChannelDetails d;
     for (int i = 0; i < MAX_GROUP_CHANNELS && cn < HX_UI_CHANNELS; i++) if (s_mesh->getChannel(i, d) && d.name[0]) clean_text(ch[cn++], HX_NAME_MAX, d.name);
     xSemaphoreTake(s_lock, portMAX_DELAY);

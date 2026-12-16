@@ -23,6 +23,9 @@ lv_obj_t *s_pages[P_COUNT], *s_nav[P_COUNT], *s_kb, *s_toast, *s_setup, *s_badge
 int s_page = P_HOME;
 // Only touch a label when its text really changed: LVGL redraws the area on every set, even with the same text
 void set_text_if(lv_obj_t *l, const char *t) { if (l && strcmp(lv_label_get_text(l), t)) lv_label_set_text(l, t); }
+void show_if(lv_obj_t *o, bool show) {
+    if (o && show == lv_obj_has_flag(o, LV_OBJ_FLAG_HIDDEN)) { if (show) lv_obj_clear_flag(o, LV_OBJ_FLAG_HIDDEN); else lv_obj_add_flag(o, LV_OBJ_FLAG_HIDDEN); }
+}
 
 // ---- small helpers ----
 // Cards: 1 px line border, radius 6, card fill at the theme's card opacity (solid in Classic), HUD corner brackets.
@@ -372,12 +375,14 @@ void frows_fill(frow_t *r, int n, lv_obj_t *empty) {
             char up[sizeof s_fv[i].st]; size_t j = 0;                            // status word in HUD caps ("NOT HEARD")
             for (; s_fv[i].st[j] && j + 1 < sizeof up; j++) { char ch = s_fv[i].st[j]; up[j] = (ch >= 'a' && ch <= 'z') ? (char)(ch - 32) : ch; }
             up[j] = 0;
-            set_text_if(r[k].st, up); lv_obj_set_style_text_color(r[k].st, bad ? C_BAD : s_fv[i].c, 0);
-            lv_obj_set_style_text_font(r[k].st, bad ? &hx_ox18 : &hx_ox14, 0);
-            lv_obj_clear_flag(r[k].row, LV_OBJ_FLAG_HIDDEN); k++;
+            set_text_if(r[k].st, up);
+            lv_color_t sc = bad ? C_BAD : s_fv[i].c; const lv_font_t *sf = bad ? &hx_ox18 : &hx_ox14;   // restyle only on change
+            if (!lv_color_eq(lv_obj_get_style_text_color(r[k].st, 0), sc)) lv_obj_set_style_text_color(r[k].st, sc, 0);
+            if (lv_obj_get_style_text_font(r[k].st, 0) != sf) lv_obj_set_style_text_font(r[k].st, sf, 0);
+            show_if(r[k].row, true); k++;
         }
     for (; k < n; k++) lv_obj_add_flag(r[k].row, LV_OBJ_FLAG_HIDDEN);
-    if (s_fv_n) lv_obj_add_flag(empty, LV_OBJ_FLAG_HIDDEN); else lv_obj_clear_flag(empty, LV_OBJ_FLAG_HIDDEN);
+    show_if(empty, !s_fv_n);
 }
 void goto_cb(lv_event_t *e) { show_page((int)(intptr_t)lv_event_get_user_data(e)); }
 void attn_cb(lv_event_t *e) { int i = (int)(intptr_t)lv_event_get_user_data(e); if (i >= 0 && i < s_attn_n) show_page(s_attn[i].page); }

@@ -208,6 +208,11 @@ static void radio_log(const ui_ctx_t *c) {
     static const char *rt[4] = {"T-FLOOD", "FLOOD", "DIRECT", "T-DIRECT"};
     char b[24];
     r_logn = c->pn < LOG_N ? c->pn : LOG_N;
+    // a new packet shifts every row (~70 labels): invalidate the opaque log card once, or LVGL (more than 32 dirty
+    // areas) redraws the whole screen for every packet heard
+    static uint32_t last_t; static int last_n = -1;
+    uint32_t nt = c->pn ? c->pk[0].t_ms : 0;
+    if (nt != last_t || c->pn != last_n) { last_t = nt; last_n = c->pn; lv_obj_invalidate(lv_obj_get_parent(r_log[0].row)); }
     for (int i = 0; i < LOG_N; i++) {
         lrow_t *r = &r_log[i];
         if (i >= r_logn) { if (i || c->pn) lv_obj_add_flag(r->row, LV_OBJ_FLAG_HIDDEN); continue; }
@@ -232,15 +237,18 @@ static void radio_log(const ui_ctx_t *c) {
             float s = p->snr < SNR_BOT ? SNR_BOT : p->snr > SNR_TOP ? SNR_TOP : p->snr;
             int w = 4 + (int)((s - SNR_BOT) * 150 / (SNR_TOP - SNR_BOT));
             lv_obj_set_width(r->bar, w); bg_color_if(r->bar, col);
-            lv_obj_clear_flag(r->bar, LV_OBJ_FLAG_HIDDEN);
+            show_if(r->bar, true);
         }
-        lv_obj_clear_flag(r->row, LV_OBJ_FLAG_HIDDEN);
+        show_if(r->row, true);
     }
 }
 
 static void radio_snr(const ui_ctx_t *c) {
     float v[SNR_N]; int n = 0;
-    for (int i = 0; i < c->pn && n < SNR_N; i++) if (!c->pk[i].tx) v[n++] = c->pk[i].snr;   // newest first
+    uint32_t nt = 0; bool have = false;
+    for (int i = 0; i < c->pn && n < SNR_N; i++) if (!c->pk[i].tx) { if (!have) { nt = c->pk[i].t_ms; have = true; } v[n++] = c->pk[i].snr; }   // newest first
+    static uint32_t last_t; static int last_n = -1;                      // a new packet moves all 40 bars: one invalidation
+    if (nt != last_t || n != last_n) { last_t = nt; last_n = n; lv_obj_invalidate(lv_obj_get_parent(r_bar[0])); }
     for (int k = 0; k < SNR_N; k++) {
         int i = n - SNR_N + k;                                           // oldest on the left, newest on the right
         if (i < 0) { lv_obj_add_flag(r_bar[k], LV_OBJ_FLAG_HIDDEN); continue; }
@@ -250,7 +258,7 @@ static void radio_snr(const ui_ctx_t *c) {
         if (h < 2) h = 2;
         lv_obj_set_pos(r_bar[k], k * 7, top); lv_obj_set_height(r_bar[k], h);
         bg_color_if(r_bar[k], snr_col(s));
-        lv_obj_clear_flag(r_bar[k], LV_OBJ_FLAG_HIDDEN);
+        show_if(r_bar[k], true);
     }
 }
 
