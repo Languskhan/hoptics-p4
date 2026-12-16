@@ -165,7 +165,7 @@ void build_settings(lv_obj_t *pg) {
         s_th_chip[i] = b;
     }
     s_th_note = text(c5, &hx_f14, C_MUTE, 0, 134, "");
-    lv_obj_set_width(s_th_note, 412); lv_label_set_long_mode(s_th_note, LV_LABEL_LONG_MODE_DOTS);
+    one_line(s_th_note, 412);
     theme_marks();
 
     lv_obj_t *c4 = box(pg, 464, 318, 440, 218, C_CARD);
@@ -247,7 +247,7 @@ static void build_wifi_picker(lv_obj_t *scr) {
     lv_obj_set_pos(w_list, 20, 80); lv_obj_set_size(w_list, 480, 500);
     lv_obj_set_style_bg_color(w_list, C_CARD, 0); lv_obj_set_style_border_color(w_list, C_LINE, 0); lv_obj_set_style_radius(w_list, 6, 0);
     w_sel = text(s_wifi, &hx_f18, C_TEXT, 520, 84, "");
-    lv_obj_set_width(w_sel, 480); lv_label_set_long_mode(w_sel, LV_LABEL_LONG_MODE_DOTS);
+    one_line(w_sel, 480);
     w_pass = field(s_wifi, 520, 120, 330, "Wi-Fi password", 63);
     lv_textarea_set_password_mode(w_pass, true);
     lv_obj_add_event_cb(w_pass, wifi_join_cb, LV_EVENT_READY, NULL);

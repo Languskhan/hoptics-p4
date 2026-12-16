@@ -33,7 +33,7 @@ static gauge_t gauge(lv_obj_t *pg, int x, const char *title) {
     lv_obj_set_width(g.unit, S); lv_obj_set_style_text_align(g.unit, LV_TEXT_ALIGN_CENTER, 0);
     for (int i = 0; i < 2; i++) {
         lv_obj_t *l = text(c, &hx_mono12, C_MUTE, 0, 108 + i * 15, "");
-        lv_obj_set_width(l, 180); lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0); lv_label_set_long_mode(l, LV_LABEL_LONG_MODE_DOTS);
+        one_line(l, 180); lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
         if (i) g.foot2 = l; else g.foot = l;
     }
     return g;
@@ -150,7 +150,7 @@ void build_radio(lv_obj_t *pg) {
         memset(r_act, 0, sizeof r_act); act_redraw_all();
     } else text(ac, &hx_f14, C_DIM, 0, 40, "Not enough memory for the activity strip");
     lv_obj_t *lg = text(ac, &hx_mono12, C_MUTE, 0, 84, "1 column = 1 s \xC2\xB7 higher = stronger \xC2\xB7 brighter = busier \xC2\xB7 amber = sent");
-    lv_obj_set_width(lg, 540); lv_label_set_long_mode(lg, LV_LABEL_LONG_MODE_DOTS);
+    one_line(lg, 540);
 
     // row 2: SNR bars around a 0 dB line, with the -7 dB "often fails" line dashed
     lv_obj_t *sc = hud_card(pg, 580, 180, 338, 120, "SNR \xC2\xB7 LAST 40 PACKETS", true);
@@ -171,7 +171,7 @@ void build_radio(lv_obj_t *pg) {
     static const struct { int db; const char *t; } yl[3] = {{10, "+10"}, {0, "0"}, {-7, "-7"}};
     for (int i = 0; i < 3; i++) text(sc, &hx_mono12, i == 2 ? C_BAD : C_MUTE, SNR_N * 7 + 6, snr_y((float)yl[i].db) - 8, yl[i].t);
     lv_obj_t *ex = text(sc, &hx_f14, C_DIM, 0, 80, "Under the dashed line (-7 dB) = weak link");
-    lv_obj_set_width(ex, 318); lv_label_set_long_mode(ex, LV_LABEL_LONG_MODE_DOTS);
+    one_line(ex, 318);
 
     // row 3: packet log, fixed rows updated in place; tap a row for its details
     lv_obj_t *lc = hud_card(pg, 10, 308, 908, 232, "PACKET LOG", true);
