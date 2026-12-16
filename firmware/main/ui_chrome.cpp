@@ -64,9 +64,9 @@ void build_chrome(lv_obj_t *scr) {
     lv_obj_set_style_text_letter_space(logo, 3, 0);
 
     s_top_name = text(top, &hx_f18, C_TEXT, 200, 5, "");
-    lv_obj_set_width(s_top_name, 300); lv_label_set_long_mode(s_top_name, LV_LABEL_LONG_DOT);   // never runs into the chips
+    lv_obj_set_width(s_top_name, 300); lv_label_set_long_mode(s_top_name, LV_LABEL_LONG_MODE_DOTS);   // never runs into the chips
     s_top_sub = text(top, &hx_mono12, C_DIM, 200, 30, "");
-    lv_obj_set_width(s_top_sub, 300); lv_label_set_long_mode(s_top_sub, LV_LABEL_LONG_DOT);
+    lv_obj_set_width(s_top_sub, 300); lv_label_set_long_mode(s_top_sub, LV_LABEL_LONG_MODE_DOTS);
 
     lv_obj_t *row = lv_obj_create(top);                              // status chips + clock, growing to the left
     lv_obj_set_size(row, LV_SIZE_CONTENT, TOP_H - 1);
@@ -87,7 +87,7 @@ void build_chrome(lv_obj_t *scr) {
     lv_obj_set_pos(rail, 0, TOP_H); lv_obj_set_size(rail, RAIL_W, 600 - TOP_H);
     lv_obj_set_style_bg_color(rail, C_RAIL, 0); lv_obj_set_style_bg_opa(rail, LV_OPA_COVER, 0); lv_obj_set_style_radius(rail, 0, 0);
     lv_obj_set_style_border_width(rail, 1, 0); lv_obj_set_style_border_side(rail, LV_BORDER_SIDE_RIGHT, 0); lv_obj_set_style_border_color(rail, C_LINE, 0);
-    lv_obj_set_style_pad_all(rail, 0, 0); lv_obj_clear_flag(rail, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_style_pad_all(rail, 0, 0); lv_obj_remove_flag(rail, LV_OBJ_FLAG_SCROLLABLE);
     lv_color_t tint = lv_color_mix(C_ACC, C_RAIL, 40);
     for (int i = 0; i < P_COUNT; i++) {
         lv_obj_t *b = lv_button_create(rail);

@@ -125,8 +125,8 @@ static lv_obj_t *alert_card(const char *icon, lv_color_t c, const char *tag, con
     lv_obj_set_style_pad_all(ib, 0, 0); no_click(ib);
     lv_obj_t *il = text(ib, &hx_f24, c, 0, 0, icon); lv_obj_center(il);
     lv_obj_t *tg = text(k, &hx_mono12, c, 92, 14, tag); lv_obj_set_style_text_letter_space(tg, 1, 0);
-    lv_obj_t *ti = text(k, &hx_ox18, C_TEXT, 92, 32, title); lv_obj_set_width(ti, 500); lv_label_set_long_mode(ti, LV_LABEL_LONG_DOT);
-    lv_obj_t *su = text(k, &hx_f14, C_DIM, 92, 60, sub); lv_obj_set_width(su, 500); lv_label_set_long_mode(su, LV_LABEL_LONG_DOT);
+    lv_obj_t *ti = text(k, &hx_ox18, C_TEXT, 92, 32, title); lv_obj_set_width(ti, 500); lv_label_set_long_mode(ti, LV_LABEL_LONG_MODE_DOTS);
+    lv_obj_t *su = text(k, &hx_f14, C_DIM, 92, 60, sub); lv_obj_set_width(su, 500); lv_label_set_long_mode(su, LV_LABEL_LONG_MODE_DOTS);
     if (i >= 0 && i < ATTN_MAX) { al_ti[i] = ti; al_su[i] = su; }
     return k;
 }
@@ -155,7 +155,7 @@ static void alerts_render(void) {
     if (s_attn_n) snprintf(h, sizeof h, "%d OPEN \xC2\xB7 %d NEED%s YOU%s \xC2\xB7 NOTHING IS SENT WITHOUT YOUR OK", s_attn_n, need, need == 1 ? "S" : "", mt);
     else snprintf(h, sizeof h, "ALL CLEAR%s \xC2\xB7 NOTHING IS SENT WITHOUT YOUR OK", mt);
     set_text_if(al_sub, h);
-    if (nm) lv_obj_clear_flag(al_unmute, LV_OBJ_FLAG_HIDDEN); else lv_obj_add_flag(al_unmute, LV_OBJ_FLAG_HIDDEN);
+    if (nm) lv_obj_remove_flag(al_unmute, LV_OBJ_FLAG_HIDDEN); else lv_obj_add_flag(al_unmute, LV_OBJ_FLAG_HIDDEN);
     lv_obj_clean(al_list);
     memset(s_act, 0, sizeof s_act); memset(al_ti, 0, sizeof al_ti); memset(al_su, 0, sizeof al_su);
     if (!s_attn_n) {
@@ -189,7 +189,7 @@ static void alerts_render(void) {
 void build_alerts(lv_obj_t *pg) {
     text(pg, &hx_ox24, C_TEXT, 16, 10, "Alerts");
     al_sub = text(pg, &hx_mono12, C_DIM, 120, 21, "");
-    lv_obj_set_width(al_sub, 640); lv_label_set_long_mode(al_sub, LV_LABEL_LONG_DOT);
+    lv_obj_set_width(al_sub, 640); lv_label_set_long_mode(al_sub, LV_LABEL_LONG_MODE_DOTS);
     al_unmute = button(pg, CONTENT_W - 12 - 140, 6, 140, 44, "Unmute all", unmute_cb, NULL, false);
     lv_obj_set_style_text_font(lv_obj_get_child(al_unmute, 0), &hx_f16, 0);
     lv_obj_add_flag(al_unmute, LV_OBJ_FLAG_HIDDEN);

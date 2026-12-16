@@ -215,7 +215,7 @@ static lv_color_t type_color(uint8_t t) {
 }
 // Show/hide only on a change: clearing HIDDEN on a visible object still invalidates it
 static void vis(lv_obj_t *o, bool on) {
-    if (on == lv_obj_has_flag(o, LV_OBJ_FLAG_HIDDEN)) { if (on) lv_obj_clear_flag(o, LV_OBJ_FLAG_HIDDEN); else lv_obj_add_flag(o, LV_OBJ_FLAG_HIDDEN); }
+    if (on == lv_obj_has_flag(o, LV_OBJ_FLAG_HIDDEN)) { if (on) lv_obj_remove_flag(o, LV_OBJ_FLAG_HIDDEN); else lv_obj_add_flag(o, LV_OBJ_FLAG_HIDDEN); }
 }
 static void relayout(void) {
     if (!s_view) return;
@@ -356,13 +356,13 @@ extern "C" void map_build(lv_obj_t *page, int w, int h) {
     lv_obj_set_pos(s_view, 0, 0); lv_obj_set_size(s_view, w, h);
     lv_obj_set_style_bg_color(s_view, MC(0x0E151D, bg), 0); lv_obj_set_style_border_width(s_view, 0, 0);
     lv_obj_set_style_radius(s_view, 0, 0); lv_obj_set_style_pad_all(s_view, 0, 0);
-    lv_obj_clear_flag(s_view, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_remove_flag(s_view, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_add_event_cb(s_view, drag_cb, LV_EVENT_PRESSING, NULL);
     for (int i = 0; i < s_cols * s_rows; i++) { s_img[i] = lv_image_create(s_view); lv_obj_add_flag(s_img[i], LV_OBJ_FLAG_HIDDEN); }
     for (int i = 0; i < NMARK; i++) {
         lv_obj_t *d = lv_obj_create(s_view); lv_obj_set_size(d, 12, 12); lv_obj_set_style_radius(d, 6, 0);
         lv_obj_set_style_border_color(d, lv_color_hex(0x0B0F14), 0); lv_obj_set_style_border_width(d, 2, 0);
-        lv_obj_clear_flag(d, (lv_obj_flag_t)(LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE)); lv_obj_add_flag(d, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_remove_flag(d, (lv_obj_flag_t)(LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE)); lv_obj_add_flag(d, LV_OBJ_FLAG_HIDDEN);
         lv_obj_t *l = lv_label_create(s_view); lv_obj_set_style_text_font(l, &hx_f14, 0);
         lv_obj_set_style_text_color(l, MC(0xFFFFFF, text), 0); lv_obj_set_style_bg_color(l, lv_color_hex(0x0B0F14), 0);
         lv_obj_set_style_bg_opa(l, LV_OPA_60, 0); lv_obj_set_style_pad_hor(l, 3, 0);
@@ -371,7 +371,7 @@ extern "C" void map_build(lv_obj_t *page, int w, int h) {
     }
     s_me = lv_obj_create(s_view); lv_obj_set_size(s_me, 18, 18); lv_obj_set_style_radius(s_me, 9, 0);
     lv_obj_set_style_bg_color(s_me, MC(0x22D3EE, acc), 0); lv_obj_set_style_border_color(s_me, MC(0xFFFFFF, text), 0);
-    lv_obj_set_style_border_width(s_me, 3, 0); lv_obj_clear_flag(s_me, (lv_obj_flag_t)(LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE));
+    lv_obj_set_style_border_width(s_me, 3, 0); lv_obj_remove_flag(s_me, (lv_obj_flag_t)(LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE));
     lv_obj_add_flag(s_me, LV_OBJ_FLAG_HIDDEN);
 
     mapbtn(page, w - 68, 12, LV_SYMBOL_PLUS, zin_cb);

@@ -5,6 +5,7 @@
 #include "esp_log.h"
 #include "nvs.h"
 #include "theme.h"
+#include "src/themes/lv_theme_private.h"   // LVGL 9.2+: lv_theme_t is opaque; the child theme below copies one
 
 static const hx_theme_t THEMES[] = {
     // name           bg        rail      card      line      text      dim       mute      soft      faint
@@ -103,8 +104,8 @@ extern "C" void hx_theme_paint_bg(lv_obj_t *scr) {
     s_bg_dsc.data_size = sz; s_bg_dsc.data = (const uint8_t *)px;
     lv_obj_t *img = lv_image_create(scr);
     lv_image_set_src(img, &s_bg_dsc); lv_obj_set_pos(img, 0, 0);
-    lv_obj_clear_flag(img, (lv_obj_flag_t)(LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE));
-    lv_obj_move_background(img);
+    lv_obj_remove_flag(img, (lv_obj_flag_t)(LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE));
+    lv_obj_move_to_index(img, 0);
 }
 
 // HUD corner brackets: drawn by the card itself after its children (two rectangles per corner), so there are no

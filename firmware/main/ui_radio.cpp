@@ -30,7 +30,7 @@ static gauge_t gauge(lv_obj_t *pg, int x, const char *title) {
     lv_obj_set_width(g.unit, S + 40); lv_obj_set_style_text_align(g.unit, LV_TEXT_ALIGN_CENTER, 0);
     for (int i = 0; i < 2; i++) {
         lv_obj_t *l = text(c, &hx_mono12, C_MUTE, 0, 108 + i * 15, "");
-        lv_obj_set_width(l, 180); lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0); lv_label_set_long_mode(l, LV_LABEL_LONG_DOT);
+        lv_obj_set_width(l, 180); lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0); lv_label_set_long_mode(l, LV_LABEL_LONG_MODE_DOTS);
         if (i) g.foot2 = l; else g.foot = l;
     }
     return g;
@@ -110,7 +110,7 @@ void build_radio(lv_obj_t *pg) {
     r_g[1] = gauge(pg, 220, "AIRTIME \xC2\xB7 1 H");
     r_g[2] = gauge(pg, 430, "LINK QUALITY");
     lv_obj_t *rc = hud_card(pg, 640, 10, 278, 160, "RADIO", false);
-    for (int i = 0; i < 3; i++) { r_set[i] = text(rc, &hx_mono14, C_TEXT, 0, 22 + i * 19, ""); lv_obj_set_width(r_set[i], 258); lv_label_set_long_mode(r_set[i], LV_LABEL_LONG_CLIP); }
+    for (int i = 0; i < 3; i++) { r_set[i] = text(rc, &hx_mono14, C_TEXT, 0, 22 + i * 19, ""); lv_obj_set_width(r_set[i], 258); lv_label_set_long_mode(r_set[i], LV_LABEL_LONG_MODE_CLIP); }
     // Advert = flood advert across the mesh; Zero-hop = only nodes that hear us directly; Nearby = "who hears me"
     lv_obj_t *b[3] = { button(rc, 0, 86, 82, 44, "Advert", advert_cb, (void *)1, true),
                        button(rc, 88, 86, 82, 44, "Zero-hop", advert_cb, NULL, false),
@@ -127,7 +127,7 @@ void build_radio(lv_obj_t *pg) {
         memset(r_act, 0, sizeof r_act); act_redraw_all();
     } else text(ac, &hx_f14, C_DIM, 0, 40, "Not enough memory for the activity strip");
     lv_obj_t *lg = text(ac, &hx_mono12, C_MUTE, 0, 84, "1 column = 1 s \xC2\xB7 higher = stronger \xC2\xB7 brighter = busier \xC2\xB7 amber = sent");
-    lv_obj_set_width(lg, 540); lv_label_set_long_mode(lg, LV_LABEL_LONG_DOT);
+    lv_obj_set_width(lg, 540); lv_label_set_long_mode(lg, LV_LABEL_LONG_MODE_DOTS);
 
     // row 2: SNR bars around a 0 dB line, with the -7 dB "often fails" line dashed
     lv_obj_t *sc = hud_card(pg, 580, 180, 338, 120, "SNR \xC2\xB7 LAST 40 PACKETS", true);
@@ -148,7 +148,7 @@ void build_radio(lv_obj_t *pg) {
     static const struct { int db; const char *t; } yl[3] = {{10, "+10"}, {0, "0"}, {-7, "-7"}};
     for (int i = 0; i < 3; i++) text(sc, &hx_mono12, i == 2 ? C_BAD : C_MUTE, SNR_N * 7 + 6, snr_y((float)yl[i].db) - 8, yl[i].t);
     lv_obj_t *ex = text(sc, &hx_f14, C_DIM, 0, 80, "Under the dashed line (-7 dB) = weak link");
-    lv_obj_set_width(ex, 318); lv_label_set_long_mode(ex, LV_LABEL_LONG_DOT);
+    lv_obj_set_width(ex, 318); lv_label_set_long_mode(ex, LV_LABEL_LONG_MODE_DOTS);
 
     // row 3: packet log, fixed rows updated in place; tap a row for its details
     lv_obj_t *lc = hud_card(pg, 10, 310, 908, 228, "PACKET LOG", true);
@@ -160,7 +160,7 @@ void build_radio(lv_obj_t *pg) {
         lv_obj_set_pos(o, 0, 40 + i * 24); lv_obj_set_size(o, 888, 24);
         lv_obj_set_style_bg_opa(o, LV_OPA_TRANSP, 0); lv_obj_set_style_border_width(o, 0, 0); lv_obj_set_style_pad_all(o, 0, 0);
         lv_obj_set_style_radius(o, 3, 0); lv_obj_set_style_bg_color(o, C_LINE, LV_STATE_PRESSED); lv_obj_set_style_bg_opa(o, LV_OPA_COVER, LV_STATE_PRESSED);
-        lv_obj_clear_flag(o, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_remove_flag(o, LV_OBJ_FLAG_SCROLLABLE);
         lv_obj_add_event_cb(o, log_click, LV_EVENT_CLICKED, (void *)(intptr_t)i);
         r->row = o;
         lv_obj_t **cols[8] = {&r->t, &r->dir, &r->type, &r->route, &r->hops, &r->rssi, &r->snr, &r->bytes};
@@ -176,7 +176,7 @@ void build_radio(lv_obj_t *pg) {
     }
     hx_status_t st; hx_get_status(&st);
     lv_label_set_text(r_log[0].type, st.radio_ok ? "Listening on SMF..." : "No radio: nothing to hear");
-    lv_obj_clear_flag(r_log[0].row, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_remove_flag(r_log[0].row, LV_OBJ_FLAG_HIDDEN);
 }
 
 static void radio_log(const ui_ctx_t *c) {
