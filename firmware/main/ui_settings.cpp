@@ -292,10 +292,10 @@ static void wifi_refresh(uint64_t now_ms) {
         char b[256];
         if (o.state == OTA_CONFIRM) {
             snprintf(b, sizeof b, "Version %s was uploaded from the web dashboard and passed its checks.\n\nOnly install it if you started this update.", o.version);
-            lv_obj_clear_flag(o_btns, LV_OBJ_FLAG_HIDDEN);
+            show_if(o_btns, true);                                   // every 250 ms while shown: only on a change
         } else {
             snprintf(b, sizeof b, "Installing %s.\nRestarting now...", o.version);
-            lv_obj_add_flag(o_btns, LV_OBJ_FLAG_HIDDEN);
+            show_if(o_btns, false);
         }
         if (strcmp(lv_label_get_text(o_text), b)) lv_label_set_text(o_text, b);
         if (lv_obj_has_flag(s_ota, LV_OBJ_FLAG_HIDDEN)) { kb_hide(); lv_obj_clear_flag(s_ota, LV_OBJ_FLAG_HIDDEN); lv_obj_move_foreground(s_ota); hw_beep(880, 120); }

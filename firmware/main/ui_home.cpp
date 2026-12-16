@@ -63,7 +63,7 @@ static lv_obj_t *h_att, *h_att_btn[3], *h_att_bar[3], *h_att_tag[3], *h_att_titl
 #define RAD_R 180
 #define RAD_CX 200
 #define RAD_CY 226
-static lv_obj_t *h_dot[H_DOTS], *h_lbl[H_LBLS], *h_me, *h_rlbl, *h_ring_l[3], *h_sweep; static int h_rk;
+static lv_obj_t *h_radar, *h_dot[H_DOTS], *h_lbl[H_LBLS], *h_me, *h_rlbl, *h_ring_l[3], *h_sweep; static int h_rk;
 // ---- fleet + live traffic ----
 #define H_FROWS 4
 typedef struct { lv_obj_t *row, *arc, *ico, *name, *sub, *st; } hrow_t;
@@ -131,7 +131,7 @@ void build_home(lv_obj_t *pg) {
     h_up_foot = text(uc, &hx_mono12, C_MUTE, 0, 66, ""); lv_obj_set_width(h_up_foot, 152); lv_label_set_long_mode(h_up_foot, LV_LABEL_LONG_DOT);
 
     // ---- radar: contacts with a position, around you (tap for the map) ----
-    lv_obj_t *r = box(pg, 10, 124, 400, 414, C_CARD);
+    lv_obj_t *r = h_radar = box(pg, 10, 124, 400, 414, C_CARD);
     lv_obj_set_style_bg_opa(r, LV_OPA_COVER, 0);                     // opaque: the sweep redraws parts of it 10x a second
     lv_obj_set_style_radius(r, 4, 0); lv_obj_set_style_pad_all(r, 0, 0);
     hx_hud_corners(r);
@@ -336,7 +336,7 @@ static void attn_render(void) {
         set_text_if(h_att_tag[i], a->tag); text_color_if(h_att_tag[i], a->c);
         set_text_if(h_att_title[i], a->title); set_text_if(h_att_sub[i], a->sub);
         bg_color_if(h_att_bar[i], a->c); bg_color_if(h_att_btn[i], lv_color_mix(a->c, C_CARD, 28));
-        lv_obj_clear_flag(h_att_btn[i], LV_OBJ_FLAG_HIDDEN);
+        show_if(h_att_btn[i], true);
     }
     if (!s_attn_n) set_text_if(h_att_foot, "All normal. Nothing needs you right now.");
     else if (s_attn_n > 3) { snprintf(b, sizeof b, "+%d more \xC2\xB7 tap to see all", s_attn_n - 3); set_text_if(h_att_foot, b); }
@@ -367,10 +367,10 @@ static void fleet_render(void) {
             b[j] = 0; set_text_if(w->st, b); text_color_if(w->st, c);
             if (!lv_color_eq(lv_obj_get_style_arc_color(w->arc, LV_PART_INDICATOR), c)) lv_obj_set_style_arc_color(w->arc, c, LV_PART_INDICATOR);
             set_text_if(w->ico, bad ? LV_SYMBOL_CLOSE : quiet ? LV_SYMBOL_WARNING : ok ? LV_SYMBOL_OK : unk ? "?" : ""); text_color_if(w->ico, c);
-            lv_obj_clear_flag(w->row, LV_OBJ_FLAG_HIDDEN);
+            show_if(w->row, true);
         }
     for (int i = k; i < H_FROWS; i++) lv_obj_add_flag(h_fr[i].row, LV_OBJ_FLAG_HIDDEN);
-    if (s_fv_n) lv_obj_add_flag(h_fempty, LV_OBJ_FLAG_HIDDEN); else lv_obj_clear_flag(h_fempty, LV_OBJ_FLAG_HIDDEN);
+    show_if(h_fempty, !s_fv_n);
     if (!s_fv_n) snprintf(b, sizeof b, "MY FLEET");
     else if (s_fv_bad) snprintf(b, sizeof b, "MY FLEET \xC2\xB7 %d NEED%s YOU", s_fv_bad, s_fv_bad == 1 ? "S" : "");
     else if (s_fv_n > k) snprintf(b, sizeof b, "MY FLEET \xC2\xB7 %d NODES \xC2\xB7 +%d IN FLEET", s_fv_n, s_fv_n - k);
@@ -407,6 +407,9 @@ static void radar_render(const hx_status_t *st) {
     }
     double scale = RAD_R / (rk * 1.609344);                          // px per km
     int k = 0, nl = 0, shown = 0;
+    // When dots move (the contact order changes whenever a new advert arrives), each one invalidates its old and new
+    // spot; past 32 areas LVGL redraws the whole screen. Invalidate the (opaque) radar card once instead.
+    bool inv = false;
     for (int pass = 0; pass < 2; pass++)                             // fleet last so it draws on top
         for (int i = 0; i < s_oc_n && k < H_DOTS; i++) {
             const hx_contact_t *c = &s_oc[i];
@@ -423,22 +426,25 @@ static void radar_render(const hx_status_t *st) {
                            : (infra(c->type) && known && ag > MINE_QUIET_S) ? C_WARN : (infra(c->type) && !known) ? C_MUTE : C_GOOD;
             int sz = mine ? 10 : 7, x = RAD_CX + (int)dx, y = RAD_CY - (int)dy;
             lv_obj_t *d = h_dot[k++]; shown++;
+            if (!inv && (lv_obj_has_flag(d, LV_OBJ_FLAG_HIDDEN) || lv_obj_get_style_x(d, 0) != x - sz / 2 || lv_obj_get_style_y(d, 0) != y - sz / 2 ||
+                         lv_obj_get_style_width(d, 0) != sz || !lv_color_eq(lv_obj_get_style_bg_color(d, 0), col))) { lv_obj_invalidate(h_radar); inv = true; }
             lv_obj_set_size(d, sz, sz); lv_obj_set_pos(d, x - sz / 2, y - sz / 2);
             bg_color_if(d, col);
             if (lv_obj_get_style_outline_width(d, 0) != (mine ? 2 : 0)) lv_obj_set_style_outline_width(d, mine ? 2 : 0, 0);
             if (mine && !lv_color_eq(lv_obj_get_style_outline_color(d, 0), col)) lv_obj_set_style_outline_color(d, col, 0);
-            lv_obj_clear_flag(d, LV_OBJ_FLAG_HIDDEN);
+            show_if(d, true);
             if (mine && nl < H_LBLS) {                               // short name next to your own nodes
                 char nm[24]; short_name(nm, sizeof nm, c->name[0] ? c->name : "?", 6);
                 lv_obj_t *l = h_lbl[nl++];
                 set_text_if(l, nm);
                 lv_obj_set_pos(l, x + 9 > 400 - 56 ? x - 56 : x + 9, y - 8);
-                lv_obj_clear_flag(l, LV_OBJ_FLAG_HIDDEN);
+                show_if(l, true);
             }
         }
+    if (!inv && k < H_DOTS && !lv_obj_has_flag(h_dot[k], LV_OBJ_FLAG_HIDDEN)) lv_obj_invalidate(h_radar);   // fewer dots than before
     for (int i = k; i < H_DOTS; i++) lv_obj_add_flag(h_dot[i], LV_OBJ_FLAG_HIDDEN);
     for (int i = nl; i < H_LBLS; i++) lv_obj_add_flag(h_lbl[i], LV_OBJ_FLAG_HIDDEN);
-    if (st->gps_fix) lv_obj_clear_flag(h_me, LV_OBJ_FLAG_HIDDEN); else lv_obj_add_flag(h_me, LV_OBJ_FLAG_HIDDEN);
+    show_if(h_me, st->gps_fix);
     if (!shown && !st->gps_fix) snprintf(b, sizeof b, "NO POSITIONS YET");
     else snprintf(b, sizeof b, "%d NODES \xC2\xB7 %d MI \xC2\xB7 %s", shown, rk, st->gps_fix ? "GPS LOCK" : "NO GPS FIX");
     set_text_if(h_rlbl, b);

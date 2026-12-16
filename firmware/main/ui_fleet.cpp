@@ -157,8 +157,8 @@ static void row_fill(krow_t *r, int idx) {
     default:       col = C_MUTE; word = "-"; break;
     }
     set_text_if(r->name, r->name_s);
-    if (r->mine) lv_obj_clear_flag(r->tag, LV_OBJ_FLAG_HIDDEN); else lv_obj_add_flag(r->tag, LV_OBJ_FLAG_HIDDEN);
-    if (dup_has(c->pub)) lv_obj_clear_flag(r->dup, LV_OBJ_FLAG_HIDDEN); else lv_obj_add_flag(r->dup, LV_OBJ_FLAG_HIDDEN);
+    show_if(r->tag, r->mine);
+    show_if(r->dup, dup_has(c->pub));
     char b[64], route[16];
     if (c->path_len == 0xFF) snprintf(route, sizeof route, "flood");
     else snprintf(route, sizeof route, "%u hop%s", c->path_len & 63, (c->path_len & 63) == 1 ? "" : "s");
@@ -187,20 +187,22 @@ static void row_fill(krow_t *r, int idx) {
     lv_color_t bc = s == S_QUIET ? C_WARN : r->mine ? C_GOOD : C_ACC;
     if (bits != r->bits || !lv_color_eq(bc, r->bar_c)) { r->bits = bits; r->bar_c = bc; lv_obj_invalidate(r->hist); }
     set_text_if(r->mlbl, r->mine ? LV_SYMBOL_OK " MINE" : "+ ADD");
-    lv_obj_set_style_text_color(r->mlbl, r->mine ? C_ACC : C_DIM, 0);
-    lv_obj_set_style_border_color(r->mbtn, r->mine ? C_ACC : C_LINE, 0);
+    lv_color_t mc = r->mine ? C_ACC : C_DIM, bc2 = r->mine ? C_ACC : C_LINE;
+    if (!lv_color_eq(lv_obj_get_style_text_color(r->mlbl, 0), mc)) lv_obj_set_style_text_color(r->mlbl, mc, 0);
+    if (!lv_color_eq(lv_obj_get_style_border_color(r->mbtn, 0), bc2)) lv_obj_set_style_border_color(r->mbtn, bc2, 0);
 }
 // Move the pool onto the visible rows; refill only slots whose row changed (or all, when the data changed)
 static void vl_update(bool force) {
     int32_t sy = lv_obj_get_scroll_y(k_list);
     int first = (int)(sy / K_ROW_H) - 1; if (first < 0) first = 0;
+    if (force) lv_obj_invalidate(k_list);     // a refill touches ~100 widgets: one area instead of a full-screen redraw
     for (int idx = first; idx < first + K_POOL; idx++) {
         krow_t *r = &k_rows[idx % K_POOL];
         if (idx >= k_vn) { if (r->idx != -1) { r->idx = -1; lv_obj_add_flag(r->row, LV_OBJ_FLAG_HIDDEN); } continue; }
         if (force || r->idx != idx) {
             row_fill(r, idx);
             lv_obj_set_y(r->row, idx * K_ROW_H);
-            lv_obj_clear_flag(r->row, LV_OBJ_FLAG_HIDDEN);
+            show_if(r->row, true);
         }
     }
 }
@@ -241,7 +243,7 @@ static void fleet_refresh(void) {
     int32_t h = k_vn * K_ROW_H; if (h < 1) h = 1;
     bool hchg = lv_obj_get_height(k_spacer) != h;
     if (hchg) lv_obj_set_height(k_spacer, h);
-    if (k_vn) lv_obj_add_flag(k_empty, LV_OBJ_FLAG_HIDDEN); else lv_obj_clear_flag(k_empty, LV_OBJ_FLAG_HIDDEN);
+    show_if(k_empty, !k_vn);
     set_text_if(k_empty, k_n ? "Nothing here with this filter." : "No contacts yet. They appear as nodes advertise; tap Advert on the Radio page to say hello.");
     vl_update(true);                                                 // hides rows past the new end first...
     if (hchg) { lv_obj_update_layout(k_list); lv_obj_readjust_scroll(k_list, LV_ANIM_OFF); }   // ...so a shorter list scrolls back into range

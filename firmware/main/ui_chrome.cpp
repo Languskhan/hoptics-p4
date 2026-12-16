@@ -63,9 +63,6 @@ static chip_t chip_new(lv_obj_t *row, bool dot) {
 static void dot_color(const chip_t *c, lv_color_t col) {
     if (c->dot && !lv_color_eq(lv_obj_get_style_bg_color(c->dot, 0), col)) lv_obj_set_style_bg_color(c->dot, col, 0);
 }
-static void show_if(lv_obj_t *o, bool show) {
-    if (show == lv_obj_has_flag(o, LV_OBJ_FLAG_HIDDEN)) { if (show) lv_obj_clear_flag(o, LV_OBJ_FLAG_HIDDEN); else lv_obj_add_flag(o, LV_OBJ_FLAG_HIDDEN); }
-}
 static void thousands(char *out, size_t n, uint32_t v) {          // 1284 -> "1,284"
     char d[12]; int len = snprintf(d, sizeof d, "%lu", (unsigned long)v), o = 0;
     for (int i = 0; i < len && o + 2 < (int)n; i++) { out[o++] = d[i]; if ((len - 1 - i) % 3 == 0 && i != len - 1) out[o++] = ','; }

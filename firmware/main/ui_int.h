@@ -69,6 +69,9 @@ extern bool s_sound;       // ui_settings.cpp
 
 // ---- small helpers (ui.cpp) ----
 void set_text_if(lv_obj_t *l, const char *t);
+// Show/hide only on a real change: clearing HIDDEN on a visible object still invalidates its whole area, and more
+// than 32 invalidated areas in one frame make LVGL redraw the entire screen.
+void show_if(lv_obj_t *o, bool show);
 lv_obj_t *box(lv_obj_t *p, int x, int y, int w, int h, lv_color_t bg);
 lv_obj_t *text(lv_obj_t *p, const lv_font_t *f, lv_color_t c, int x, int y, const char *t);
 lv_obj_t *button(lv_obj_t *p, int x, int y, int w, int h, const char *t, lv_event_cb_t cb, void *ud, bool primary);
