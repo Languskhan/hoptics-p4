@@ -364,9 +364,12 @@ static esp_err_t h_mqtt_get(httpd_req_t *r) {
     return j.o + 1 < sizeof b ? send_json(r, NULL, b) : send_json(r, "503 Service Unavailable", "{}");
 }
 static bool jbool(const cJSON *o, const char *k, bool d) { const cJSON *v = cJSON_GetObjectItemCaseSensitive(o, k); return cJSON_IsBool(v) ? cJSON_IsTrue(v) : d; }
-static bool jstr(const cJSON *o, const char *k, char *out, size_t n) {
+// A text field: missing = keep 'out' as it is; anything but a string, or too long, is refused with its own message.
+static bool jstr(const cJSON *o, const char *k, const char *what, char *out, size_t n, char *err, size_t en) {
     const cJSON *v = cJSON_GetObjectItemCaseSensitive(o, k);
-    if (!cJSON_IsString(v) || !v->valuestring || strlen(v->valuestring) >= n) return false;
+    if (!v) return true;
+    if (!cJSON_IsString(v) || !v->valuestring) { snprintf(err, en, "%s must be text", what); return false; }
+    if (strlen(v->valuestring) >= n) { snprintf(err, en, "%s is too long (at most %u characters)", what, (unsigned)(n - 1)); return false; }
     strlcpy(out, v->valuestring, n); return true;
 }
 static esp_err_t h_mqtt_post(httpd_req_t *r) {
@@ -381,13 +384,19 @@ static esp_err_t h_mqtt_post(httpd_req_t *r) {
     if (!cJSON_IsObject(o)) { cJSON_Delete(o); return send_json(r, "400 Bad Request", "{\"ok\":false,\"msg\":\"Bad request\"}"); }
     mqtt_cfg_t c; mqtt_obs_get_cfg(&c);
     c.on = jbool(o, "on", c.on); c.lm_on = jbool(o, "lm_on", c.lm_on); c.c_on = jbool(o, "c_on", c.c_on);
-    char err[96] = "Value too long";
-    bool ok = jstr(o, "iata", c.iata, sizeof c.iata) && jstr(o, "c_url", c.c_url, sizeof c.c_url) && jstr(o, "c_user", c.c_user, sizeof c.c_user);
+    char err[96] = "Bad request";
+    bool ok = jstr(o, "iata", "Region code", c.iata, sizeof c.iata, err, sizeof err) &&
+              jstr(o, "c_url", "Server address", c.c_url, sizeof c.c_url, err, sizeof err) &&
+              jstr(o, "c_user", "Username", c.c_user, sizeof c.c_user, err, sizeof err);
     const cJSON *a = cJSON_GetObjectItemCaseSensitive(o, "c_auth");
-    if (ok && cJSON_IsNumber(a) && a->valueint >= 0 && a->valueint <= MQTT_AUTH_USERPASS) c.c_auth = (uint8_t)a->valueint; else ok = false;
-    char pw[96]; const char *newpw = NULL;
-    if (ok && jbool(o, "c_pass_clear", false)) { pw[0] = 0; newpw = pw; }
-    else if (ok && jstr(o, "c_pass", pw, sizeof pw) && pw[0]) newpw = pw;
+    if (ok && a) {
+        if (cJSON_IsNumber(a) && a->valuedouble >= 0 && a->valuedouble <= (double)MQTT_AUTH_USERPASS && a->valuedouble == (double)a->valueint) c.c_auth = (uint8_t)a->valueint;
+        else { ok = false; snprintf(err, sizeof err, "Bad sign-in type"); }
+    }
+    char pw[96] = ""; const char *newpw = NULL;
+    if (ok && jbool(o, "c_pass_clear", false)) newpw = pw;
+    else if (ok && jstr(o, "c_pass", "Password", pw, sizeof pw, err, sizeof err)) { if (pw[0]) newpw = pw; }
+    else ok = false;
     if (ok) ok = mqtt_obs_set_cfg(&c, newpw, err, sizeof err);
     memset(pw, 0, sizeof pw);
     { cJSON *pv = cJSON_GetObjectItemCaseSensitive(o, "c_pass"); if (cJSON_IsString(pv) && pv->valuestring) memset(pv->valuestring, 0, strlen(pv->valuestring)); }
@@ -494,7 +503,7 @@ static esp_err_t h_ota(httpd_req_t *r) {
     esp_ota_img_states_t ps; const esp_partition_t *run = esp_ota_get_running_partition();
     if (!part) fail = "No update slot";
     // esp_ota_begin refuses while this version is still proving itself after its own update (rollback window)
-    else if (run && esp_ota_get_state_partition(run, &ps) == ESP_OK && ps == ESP_OTA_IMG_PENDING_VERIFY) fail = "New version still starting up: try again in a minute";
+    else if (run && esp_ota_get_state_partition(run, &ps) == ESP_OK && ps == ESP_OTA_IMG_PENDING_VERIFY) fail = "New version still being checked: try again in 2 minutes";
     else if (total < HDR_NEED || total > part->size) fail = "File size is wrong for a Hoptics P4 app";
     const size_t CAP = 16384;
     uint8_t *buf = fail ? NULL : (uint8_t *)heap_caps_malloc(CAP, MALLOC_CAP_SPIRAM);
@@ -615,7 +624,9 @@ static esp_err_t no_body(httpd_req_t *r) {
     if (r->content_len) return reply_close(r, "400 Bad Request", "{}");
     return ((handler_t)r->user_ctx)(r);
 }
-extern "C" bool web_running(void) { return s_srv != NULL; }
+// "Serving" = started and every page and API registered (the OTA keep check in main.cpp reads this)
+static volatile bool s_serving;
+extern "C" bool web_running(void) { return s_serving; }
 extern "C" void web_start(void) {
     lock_init();
     if (s_srv) return;
@@ -644,10 +655,12 @@ extern "C" void web_start(void) {
         {"/api/ft", HTTP_GET, h_ft_list, false}, {"/api/ft/file", HTTP_GET, h_ft_file, false},   // [FT]
     };
     static_assert(sizeof U / sizeof U[0] <= 15, "raise max_uri_handlers");
+    bool all = true;
     for (size_t i = 0; i < sizeof U / sizeof U[0]; i++) {
         httpd_uri_t u = {}; u.uri = U[i].uri; u.method = U[i].m;
         if (U[i].body) u.handler = U[i].h; else { u.handler = no_body; u.user_ctx = (void *)U[i].h; }
-        if (httpd_register_uri_handler(s_srv, &u) != ESP_OK) ESP_LOGE(TAG, "handler %s not registered", U[i].uri);
+        if (httpd_register_uri_handler(s_srv, &u) != ESP_OK) { ESP_LOGE(TAG, "handler %s not registered", U[i].uri); all = false; }
     }
+    s_serving = all;
     ESP_LOGI(TAG, "dashboard on https port 443");
 }

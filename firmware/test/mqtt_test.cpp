@@ -3,6 +3,7 @@
 #include <string.h>
 #include <string>
 #include "../main/mqtt_fmt.h"
+#include "../main/ota_keep.h"     // the update keep rule is tested here too (same owner)
 static int s_fail;
 #define CHECK(c, ...) do { if (!(c)) { s_fail++; printf("FAIL %s:%d: ", __FILE__, __LINE__); printf(__VA_ARGS__); printf("\n"); } } while (0)
 static void fake_sign(const uint8_t *, size_t, uint8_t sig[64]) { for (int i = 0; i < 64; i++) sig[i] = (uint8_t)i; }
@@ -52,6 +53,25 @@ int main() {
     n = status_json(out, sizeof out, "online", "a\"b", pub, 0, "m", "fw", "909.875000,62.5,9,5", "c", 10, 1, 2, -110);
     CHECK(n && strstr(out, "\"origin\":\"a\\\"b\"") && strstr(out, "\"uptime_secs\":10"), "status %s", out);
     CHECK(status_json(out, 40, "online", "a", pub, 0, "m", "fw", "r", "c", 10, 1, 2, -110) == 0, "status overflow -> 0");
+    // update keep rule: (t, radio, screen, wifi set up, chip answers, joined, serving)
+    CHECK(ota_keep_verdict(19, true, true, false, false, false, false) == OTAK_WAIT, "wait until 20 s");
+    CHECK(ota_keep_verdict(20, true, true, false, false, false, false) == OTAK_KEEP, "no Wi-Fi set up: keep at 20 s");
+    CHECK(ota_keep_verdict(20, false, true, true, true, true, true) == OTAK_BAD_RADIO, "no radio");
+    CHECK(ota_keep_verdict(20, true, false, true, true, true, true) == OTAK_BAD_SCREEN, "no screen");
+    CHECK(ota_keep_verdict(20, true, true, true, true, true, true) == OTAK_KEEP, "all back at 20 s");
+    CHECK(ota_keep_verdict(60, true, true, true, true, true, false) == OTAK_WAIT, "joined, dashboard starting");
+    CHECK(ota_keep_verdict(119, true, true, true, false, false, false) == OTAK_WAIT, "chip silent: start retried until 120 s");
+    CHECK(ota_keep_verdict(120, true, true, true, false, false, false) == OTAK_BAD_CHIP, "chip silent at 120 s: roll back");
+    CHECK(ota_keep_verdict(95, true, true, true, true, false, false) == OTAK_KEEP_NET, "chip came up late, network slow: keep");
+    CHECK(ota_keep_verdict(90, true, true, true, true, false, false) == OTAK_KEEP_NET, "router down / slow DHCP: keep");
+    CHECK(ota_keep_verdict(100, true, true, true, true, true, false) == OTAK_WAIT, "address came late: dashboard gets until 120 s");
+    CHECK(ota_keep_verdict(120, true, true, true, true, true, false) == OTAK_BAD_WEB, "no dashboard by 120 s");
+    CHECK(ota_keep_verdict(110, true, true, true, true, true, true) == OTAK_KEEP, "late but healthy");
+    for (int t = 1; t < 200; t++) {                 // never waits forever, never rolls back a network-only problem
+        int v = ota_keep_verdict(t, true, true, true, true, false, false);
+        CHECK(t < 90 ? v == OTAK_WAIT : v == OTAK_KEEP_NET, "slow network at %d s -> %d", t, v);
+        CHECK(ota_keep_verdict(t, true, true, true, true, true, false) != OTAK_WAIT || t < OTAK_WEB_S, "ends by 120 s");
+    }
     printf(s_fail ? "mqtt_fmt: %d FAILED\n" : "mqtt_fmt: all passed\n", s_fail);
     return s_fail ? 1 : 0;
 }

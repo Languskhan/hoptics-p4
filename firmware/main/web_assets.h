@@ -123,10 +123,10 @@ function ota(s){const o=s.ota,m=$('omsg'),c=$('cancel');c.hidden=true;
  else if(o.state===2){ban('warn',`Version ${o.ver} uploaded and checked`,'Tap Install on the device screen to finish (within 5 minutes), or Cancel here.');c.hidden=false;}
  else if(o.state===3)ban('info',`Installing ${o.ver}`,'The device is restarting. This page reconnects by itself.');
  else if(o.state===4){inst=null;ban('bad','Update failed',o.note);}
- else if(inst&&inst.done==='ok')ban('ok',`Running ${s.ver} \u00b7 restarted ${ago_t}`,(s.app&&s.app.pend?'Started. It is kept once the radio, screen and Wi-Fi are back (20 to 90 s); if not, the device goes back by itself.':'The update installed and started cleanly.')+(inst.from&&inst.from!==s.ver?` Was ${inst.from}.`:'')+' Contacts and settings were kept.');
+ else if(inst&&inst.done==='ok')ban('ok',`Running ${s.ver} \u00b7 restarted ${ago_t}`,(s.app&&s.app.pend?'Started. It is kept once the radio, screen and Wi-Fi are back (checked from 20 s, up to 2 minutes); if not, the device goes back by itself.':'The update installed and started cleanly.')+(inst.from&&inst.from!==s.ver?` Was ${inst.from}.`:'')+' Contacts and settings were kept.');
  else if(inst&&inst.done)ban('bad',`The update to ${inst.ver} did not stay`,`The device restarted ${ago_t} and is running ${s.ver}: the new version failed to start, so the previous one came back.`);
- else{inst=null;ban(null);m.textContent=`Running ${s.ver}`+(s.app&&s.app.pend?' (new version: kept once the radio, screen and Wi-Fi are back)':'');}   // idle (also: an upload that was cancelled or timed out)
- $('up').disabled=(o.state===1||o.state===2||o.state===3);}
+ else{inst=null;ban(null);m.textContent=`Running ${s.ver}`+(s.app&&s.app.pend?' (new version still being checked: uploads open again once it is kept)':'');}   // idle (also: an upload that was cancelled or timed out)
+ $('up').disabled=(o.state===1||o.state===2||o.state===3)||!!(s.app&&s.app.pend);}   // the device refuses uploads until a new version is kept
 $('lf').addEventListener('submit',async e=>{e.preventDefault();$('lmsg').textContent='';
  const r=await fetch('/api/login',{method:'POST',headers:H,body:$('code').value.trim()});
  const j=await r.json().catch(()=>({}));
@@ -139,7 +139,7 @@ $('up').addEventListener('click',()=>{const f=$('fw').files[0];if(!f){$('omsg').
  const pr=$('prog');pr.hidden=false;pr.value=0;$('up').disabled=true;busy=true;
  x.upload.onprogress=e=>{if(e.lengthComputable)pr.value=Math.round(100*e.loaded/e.total);};
  x.onload=()=>{busy=false;pr.hidden=true;let j={};try{j=JSON.parse(x.responseText);}catch(e){}tick().then(()=>{if(x.status!==200&&x.status!==400)ban('bad','Upload failed',j.msg||('Error '+x.status));});};   // 400: the device's own failure note shows
- x.onerror=()=>{busy=false;pr.hidden=true;$('up').disabled=false;ban('bad','Upload interrupted','Check the Wi-Fi link and try again.');};
+ x.onerror=()=>{busy=false;pr.hidden=true;$('up').disabled=false;ban('bad','Upload interrupted','Check the Wi-Fi link and try again.');tick();};   // a refusal the device closed early shows its own reason
  x.send(f);});
 async function ftload(){const r=await fetch('/api/ft',{cache:'no-store'}).catch(()=>null);const tb=$('ft');tb.replaceChildren();
  const j=r&&r.ok?await r.json().catch(()=>null):null;

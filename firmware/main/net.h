@@ -11,6 +11,7 @@ typedef struct {
     bool connected;      // has an IP address
     bool have_creds;
     bool scanning;
+    bool chip_ok;        // the Wi-Fi driver started and the C6 has reported back (an event) since: the chip works
     char ssid[33];
     char ip[16];
     char note[48];       // last problem, plain words ("" if none)

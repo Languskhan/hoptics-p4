@@ -11,6 +11,7 @@
 #include "diag.h"
 #include "web.h"
 #include "esp_ota_ops.h"
+#include "ota_keep.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
@@ -35,22 +36,21 @@ extern "C" void app_main(void) {
     mqtt_obs_start();                                              // observer uploads (off until turned on)
     ESP_LOGI("MAIN", "Hoptics P4 Console %s started, radio %s", esp_app_get_description()->version, radio ? "OK" : "NOT FOUND");
 
-    // After a Wi-Fi update the bootloader waits for this app to confirm itself. Confirm after at least 20 s of
-    // normal running with the radio and screen up and, when a Wi-Fi network is set up, once Wi-Fi has joined and the
-    // dashboard is serving again (up to 90 s): the update came over Wi-Fi, and a version that can't get back on it
-    // could never be updated or replaced remotely. If it crashes or fails a check, the old version returns.
+    // After a Wi-Fi update the bootloader waits for this app to confirm itself, or the previous version comes back.
+    // The rule is in ota_keep.h: radio and screen up and, when a Wi-Fi network is set up, Wi-Fi joined and the
+    // dashboard serving again (the update came over Wi-Fi: a version that can't get back on it could never be
+    // replaced remotely). A network that is down or slow while the Wi-Fi chip answers is not held against it.
     esp_ota_img_states_t s;
     if (esp_ota_get_state_partition(esp_ota_get_running_partition(), &s) == ESP_OK && s == ESP_OTA_IMG_PENDING_VERIFY) {
-        bool wifi_ok = false;
-        for (int t = 0; t < 90; t++) {
+        int v = OTAK_WAIT;
+        for (int t = 1; v == OTAK_WAIT; t++) {
             vTaskDelay(pdMS_TO_TICKS(1000));
             net_status_t ns; net_get_status(&ns);
-            wifi_ok = !(ns.enabled && ns.have_creds) || (ns.connected && web_running());
-            if (t >= 19 && (wifi_ok || !radio || !display_ok)) break;
+            v = ota_keep_verdict(t, radio, display_ok, ns.enabled && ns.have_creds, ns.chip_ok, ns.connected, web_running());
         }
-        if (radio && display_ok && wifi_ok) { esp_ota_mark_app_valid_cancel_rollback(); ESP_LOGI("MAIN", "update confirmed"); }
+        if (v == OTAK_KEEP || v == OTAK_KEEP_NET) { esp_ota_mark_app_valid_cancel_rollback(); ESP_LOGI("MAIN", "update confirmed: %s", ota_keep_name(v)); }
         else {
-            ESP_LOGE("MAIN", "update not healthy (radio %d, screen %d, Wi-Fi %d), going back to the previous version", radio, display_ok, wifi_ok);
+            ESP_LOGE("MAIN", "update not healthy (%s), going back to the previous version", ota_keep_name(v));
             esp_ota_mark_app_invalid_rollback_and_reboot();
         }
     }
