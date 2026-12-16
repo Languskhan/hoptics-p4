@@ -1,51 +1,237 @@
 #include "ui_int.h"
 #include "hw.h"
+#include "esp_timer.h"
 
 // ================= CHAT =================
+// Left: channels and recent direct messages (icon, last line, unread count). Right: the conversation as bubbles,
+// a live byte counter and SEND. Long-press a bubble for Resend / Copy / Packet details. Everything is rebuilt only
+// when the message list version changes (or the page opens); the reader's scroll position is kept.
 // conversation key: chan >= 0, or chan == -1 with peer prefix
 static void chat_open_chan(int idx);
 static void mark_conv_read(void);
+static void counter_update(void);
 static int c_chan = 0; static uint8_t c_peer[6]; static char c_title[48] = "Public";
-static lv_obj_t *c_list, *c_view, *c_input, *c_head;
+static lv_obj_t *c_list, *c_view, *c_input, *c_head, *c_stats, *c_count;
+static size_t s_name_len;                     // our node name length (channel posts carry "Name: ")
+static bool s_pressing; static uint32_t s_press_ms;   // a finger is on a bubble: don't rebuild under it
+
+// one snapshot of the message history, refreshed when its version changes (shared by list, view and unread)
+EXT_RAM_BSS_ATTR static hx_msg_t s_buf[HX_MSG_HIST];
+static int s_n;
+static void snap(void) { s_n = hx_get_messages(s_buf, HX_MSG_HIST, 0); }
+static const hx_msg_t *msg_by_id(uint32_t id) { for (int i = s_n - 1; i >= 0; i--) if (s_buf[i].id == id) return &s_buf[i]; return NULL; }
 
 static bool msg_in_conv(const hx_msg_t *m) {
     if (c_chan >= 0) return m->kind == HX_MSG_CHAN && m->chan == c_chan;
     return m->kind == HX_MSG_DM && !memcmp(m->peer, c_peer, 6);
 }
+// MeshCore sends at most 160 bytes, and a channel post also carries "YourName: ". The command queue keeps
+// HX_TEXT_MAX - 1 bytes plus the terminator, so a DM stops at 159 rather than being cut by one byte.
+static size_t conv_limit(void) {
+    if (c_chan < 0) return HX_TEXT_MAX - 1;
+    size_t lim = 160;
+    if (c_chan >= 0) { size_t pre = s_name_len + 2; lim = pre < lim ? lim - pre : 0; }
+    return lim;
+}
+static void hm(char *o, size_t n, uint32_t t, bool clock_set) {
+    o[0] = 0;
+    if (clock_set && t > 1700000000u) { time_t tt = t; struct tm tm; localtime_r(&tt, &tm); strftime(o, n, "%H:%M", &tm); }
+}
+static void contact_for(const uint8_t pub6[6], const hx_contact_t **out) {
+    *out = NULL;
+    for (int i = 0; i < s_oc_n; i++) if (!memcmp(s_oc[i].pub, pub6, 6)) { *out = &s_oc[i]; return; }
+}
+
+// ---- long-press menu (built once, on the top layer) ----
+static lv_obj_t *mn_ov, *mn_card, *mn_resend, *mn_info;
+static uint32_t s_menu_id, s_pending_id;
+static void menu_hide(void) { if (mn_ov) lv_obj_add_flag(mn_ov, LV_OBJ_FLAG_HIDDEN); }
+static bool resend_ok(const hx_msg_t *m) {                 // UI side of the rate limit (the mesh task checks again)
+    uint32_t now = (uint32_t)(esp_timer_get_time() / 1000);
+    if (m->resend_ms && now - m->resend_ms < HX_RESEND_GAP_MS) { toast("Just sent. Wait a few seconds before sending it again."); return false; }
+    if (m->kind == HX_MSG_DM && m->state == HX_ST_SENT) { toast("Still waiting for it to be confirmed. Resend if it fails."); return false; }
+    return true;
+}
+static void chan_resend_yes(void) {
+    const hx_msg_t *m = msg_by_id(s_pending_id);
+    if (m && resend_ok(m)) { hx_cmd_resend(m->id, false); toast("Posted again"); }
+}
+static void do_resend_ui(const hx_msg_t *m, bool reset) {
+    if (!m || !m->outgoing || !resend_ok(m)) return;
+    if (m->kind == HX_MSG_CHAN) {
+        s_pending_id = m->id;
+        confirm("Post again?", "Everyone in this channel will see the message twice.", "Post again", chan_resend_yes);
+        return;
+    }
+    hx_cmd_resend(m->id, reset);
+    toast(reset ? "Finding a new route and sending again" : "Sending again");
+}
+static void menu_cb(lv_event_t *e) {
+    int act = (int)(intptr_t)lv_event_get_user_data(e);
+    menu_hide();
+    const hx_msg_t *m = msg_by_id(s_menu_id);
+    if (!m) { toast("That message is no longer in the history"); return; }
+    if (act == 0) do_resend_ui(m, false);
+    else if (act == 1) { lv_textarea_set_text(c_input, m->text); counter_update(); }
+    else ui_reach_open_msg(m);
+}
+static void menu_bg_cb(lv_event_t *e) { if (lv_event_get_target(e) == mn_ov) menu_hide(); }
+static void menu_build(void) {
+    mn_ov = lv_obj_create(lv_layer_top());
+    lv_obj_set_pos(mn_ov, 0, 0); lv_obj_set_size(mn_ov, 1024, 600);
+    lv_obj_set_style_bg_opa(mn_ov, LV_OPA_TRANSP, 0); lv_obj_set_style_border_width(mn_ov, 0, 0); lv_obj_set_style_pad_all(mn_ov, 0, 0);
+    lv_obj_clear_flag(mn_ov, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_event_cb(mn_ov, menu_bg_cb, LV_EVENT_CLICKED, NULL);   // tap anywhere else closes
+    mn_card = lv_obj_create(mn_ov);
+    lv_obj_set_size(mn_card, 260, LV_SIZE_CONTENT);
+    lv_obj_set_style_bg_color(mn_card, C_CARD, 0); lv_obj_set_style_border_color(mn_card, C_ACC, 0); lv_obj_set_style_border_width(mn_card, 1, 0);
+    lv_obj_set_style_radius(mn_card, 8, 0); lv_obj_set_style_pad_all(mn_card, 8, 0); lv_obj_set_style_pad_row(mn_card, 6, 0);
+    lv_obj_set_flex_flow(mn_card, LV_FLEX_FLOW_COLUMN); lv_obj_clear_flag(mn_card, LV_OBJ_FLAG_SCROLLABLE);
+    mn_info = text(mn_card, &hx_f14, C_DIM, 0, 0, "Channel names aren't checked: anyone with the channel key can type any name.");
+    lv_obj_set_width(mn_info, 244); lv_label_set_long_mode(mn_info, LV_LABEL_LONG_WRAP);
+    static const char *lab[3] = {LV_SYMBOL_REFRESH "  Resend", LV_SYMBOL_EDIT "  Copy to input box", LV_SYMBOL_LIST "  Packet details"};
+    for (int i = 0; i < 3; i++) {
+        lv_obj_t *b = button(mn_card, 0, 0, 244, 48, lab[i], menu_cb, (void *)(intptr_t)i, false);
+        lv_obj_t *l = lv_obj_get_child(b, 0); lv_obj_align(l, LV_ALIGN_LEFT_MID, 6, 0);
+        if (!i) mn_resend = b;
+    }
+    lv_obj_add_flag(mn_ov, LV_OBJ_FLAG_HIDDEN);
+}
+static void bubble_cb(lv_event_t *e) {
+    lv_event_code_t code = lv_event_get_code(e);
+    if (code == LV_EVENT_PRESSED) { s_pressing = true; s_press_ms = (uint32_t)(esp_timer_get_time() / 1000); return; }
+    if (code == LV_EVENT_RELEASED || code == LV_EVENT_PRESS_LOST) { s_pressing = false; return; }
+    if (code != LV_EVENT_LONG_PRESSED) return;
+    const hx_msg_t *m = msg_by_id((uint32_t)(uintptr_t)lv_event_get_user_data(e));
+    if (!m) return;
+    if (!mn_ov) menu_build();
+    s_menu_id = m->id;
+    if (m->outgoing) lv_obj_clear_flag(mn_resend, LV_OBJ_FLAG_HIDDEN); else lv_obj_add_flag(mn_resend, LV_OBJ_FLAG_HIDDEN);
+    bool unv = !m->outgoing && m->kind == HX_MSG_CHAN;                      // explain the "unverified" tag
+    if (unv) lv_obj_clear_flag(mn_info, LV_OBJ_FLAG_HIDDEN); else lv_obj_add_flag(mn_info, LV_OBJ_FLAG_HIDDEN);
+    lv_point_t pt = {512, 300};
+    lv_indev_t *in = lv_indev_active(); if (in) lv_indev_get_point(in, &pt);
+    int h = (m->outgoing ? 180 : 126) + (unv ? 60 : 0);
+    int x = pt.x - 130, y = pt.y - h / 2;
+    if (x < 8) x = 8;
+    if (x > 1024 - 268) x = 1024 - 268;
+    if (y < 8) y = 8;
+    if (y > 600 - h - 8) y = 600 - h - 8;
+    lv_obj_set_pos(mn_card, x, y);
+    lv_obj_clear_flag(mn_ov, LV_OBJ_FLAG_HIDDEN);
+}
+static void resend_btn_cb(lv_event_t *e) {
+    uintptr_t v = (uintptr_t)lv_event_get_user_data(e);
+    do_resend_ui(msg_by_id((uint32_t)(v >> 1)), v & 1);
+}
+
+// ---- bubbles ----
+static lv_obj_t *meta_row(lv_obj_t *b) {
+    lv_obj_t *r = lv_obj_create(b);
+    lv_obj_set_size(r, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+    lv_obj_set_style_bg_opa(r, LV_OPA_TRANSP, 0); lv_obj_set_style_border_width(r, 0, 0); lv_obj_set_style_pad_all(r, 0, 0);
+    lv_obj_set_style_pad_column(r, 10, 0); lv_obj_set_flex_flow(r, LV_FLEX_FLOW_ROW);
+    no_click(r);
+    return r;
+}
+static lv_obj_t *mono(lv_obj_t *p, lv_color_t c, const char *t) { return text(p, &hx_mono12, c, 0, 0, t); }
+#define BUBBLE_MAX 470
+static void bubble(const hx_msg_t *m, const hx_status_t *st, uint32_t now_ms) {
+    lv_obj_t *parent = c_view;
+    if (m->outgoing) {                                          // full-width row, bubble pushed to the right
+        parent = lv_obj_create(c_view);
+        lv_obj_set_size(parent, LV_PCT(100), LV_SIZE_CONTENT);
+        lv_obj_set_style_bg_opa(parent, LV_OPA_TRANSP, 0); lv_obj_set_style_border_width(parent, 0, 0); lv_obj_set_style_pad_all(parent, 0, 0);
+        lv_obj_set_flex_flow(parent, LV_FLEX_FLOW_ROW); lv_obj_set_flex_align(parent, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
+        no_click(parent);
+    }
+    lv_obj_t *b = lv_obj_create(parent);
+    lv_obj_set_size(b, LV_SIZE_CONTENT, LV_SIZE_CONTENT); lv_obj_set_style_max_width(b, BUBBLE_MAX, 0);
+    lv_obj_set_style_bg_color(b, m->outgoing ? C_MINE : C_BG, 0); lv_obj_set_style_radius(b, 8, 0);
+    lv_obj_set_style_border_width(b, 1, 0); lv_obj_set_style_border_color(b, m->outgoing ? C_ACC : C_LINE, 0);
+    lv_obj_set_style_border_opa(b, m->outgoing ? LV_OPA_60 : LV_OPA_COVER, 0);
+    lv_obj_set_style_pad_hor(b, 12, 0); lv_obj_set_style_pad_ver(b, 8, 0); lv_obj_set_style_pad_row(b, 3, 0);
+    lv_obj_set_flex_flow(b, LV_FLEX_FLOW_COLUMN);
+    if (m->outgoing) lv_obj_set_flex_align(b, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_END);
+    lv_obj_clear_flag(b, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_event_cb(b, bubble_cb, LV_EVENT_ALL, (void *)(uintptr_t)m->id);
+
+    if (!m->outgoing) {
+        lv_obj_t *nr = meta_row(b);
+        text(nr, &hx_ox14, C_ACC, 0, 0, m->from[0] ? m->from : "?");
+        // channel names aren't authenticated (anyone with the key can type any name): a quiet tag, explained
+        // in the long-press menu. DMs are tied to the sender's key.
+        if (m->kind == HX_MSG_CHAN) { lv_obj_t *u = mono(nr, C_FAINT, "unverified"); lv_obj_set_style_pad_top(u, 2, 0); }
+    }
+    lv_obj_t *l = lv_label_create(b);
+    lv_label_set_text(l, m->text); lv_label_set_long_mode(l, LV_LABEL_LONG_WRAP);
+    lv_obj_set_style_max_width(l, BUBBLE_MAX - 26, 0);
+    lv_obj_set_style_text_font(l, &hx_f18, 0); lv_obj_set_style_text_color(l, C_TEXT, 0);
+
+    char t[96], when[8]; hm(when, sizeof when, m->t, st->clock_set);
+    lv_obj_t *r = meta_row(b);
+    if (!m->outgoing) {
+        bool flood = m->pk.len ? m->pk.route <= 1 : true;         // older records: hops 0 = direct
+        if (flood) snprintf(t, sizeof t, "%u hop%s", m->hops, m->hops == 1 ? "" : "s"); else snprintf(t, sizeof t, "direct");
+        mono(r, m->hops <= 2 ? C_GOOD : m->hops <= 4 ? C_ACC : C_WARN, t);
+        snprintf(t, sizeof t, "SNR %.1f", m->snr); mono(r, C_MUTE, t);
+        if (when[0]) mono(r, C_MUTE, when);
+        return;
+    }
+    if (when[0]) mono(r, C_MUTE, when);
+    if (m->resent) mono(r, C_MUTE, "resent");
+    else if (m->state == HX_ST_ACKED) mono(r, C_GOOD, LV_SYMBOL_OK " delivered");
+    else if (m->state == HX_ST_FAILED) mono(r, C_BAD, m->kind == HX_MSG_DM ? "not confirmed" : "not sent");
+    else mono(r, C_DIM, m->kind == HX_MSG_DM ? "sent, waiting" : "sent");
+    if (m->heard) {                                             // repeaters we heard passing it on
+        int o = snprintf(t, sizeof t, LV_SYMBOL_OK " heard by %u", m->heard_n ? m->heard_n : 1);
+        int nb = m->heard_n < 3 ? m->heard_n : 3;
+        for (int i = 0; i < nb && o > 0 && o < (int)sizeof t; i++) {
+            const char *nm = reach_hash_name(m->heard_by[i], 2);
+            if (nm) o += snprintf(t + o, sizeof t - o, "%s%.10s", i ? ", " : " (", nm);
+            else o += snprintf(t + o, sizeof t - o, "%s%02X%02X", i ? ", " : " (", m->heard_by[i][0], m->heard_by[i][1]);
+        }
+        if (nb && o > 0 && o < (int)sizeof t) snprintf(t + o, sizeof t - o, "%s)", m->heard_n > nb ? ", \xE2\x80\xA6" : "");
+        mono(r, C_GOOD, t);
+    }
+    if (m->kind == HX_MSG_DM && m->state == HX_ST_FAILED && !m->resent) {   // offer to send it again
+        lv_obj_t *br = meta_row(b);
+        lv_obj_t *rb = button(br, 0, 0, 120, 44, LV_SYMBOL_REFRESH " Resend", resend_btn_cb, (void *)(uintptr_t)((uintptr_t)m->id << 1), true);
+        lv_obj_set_style_text_font(lv_obj_get_child(rb, 0), &hx_f16, 0);
+        const hx_contact_t *c; contact_for(m->peer, &c);
+        if (m->tries >= 1 && c && c->path_len != 0xFF) {        // failed again on the stored route: offer a fresh one
+            lv_obj_t *nb2 = button(br, 0, 0, 210, 44, "New route + resend", resend_btn_cb, (void *)(uintptr_t)(((uintptr_t)m->id << 1) | 1), false);
+            lv_obj_set_style_text_font(lv_obj_get_child(nb2, 0), &hx_f16, 0);
+        }
+    }
+    (void)now_ms;
+}
+
 static void chat_render(void) {
-    EXT_RAM_BSS_ATTR static hx_msg_t buf[HX_MSG_HIST];
-    int n = hx_get_messages(buf, HX_MSG_HIST, 0);
     // keep the reader's place: only jump to the newest message if they were already at the bottom
     bool at_bottom = lv_obj_get_scroll_bottom(c_view) < 24;
     int32_t keep_y = lv_obj_get_scroll_y(c_view);
     hx_status_t cst; hx_get_status(&cst);
+    uint32_t now_ms = (uint32_t)(esp_timer_get_time() / 1000);
     lv_obj_clean(c_view);
-    int shown = 0;
-    for (int i = n - 1; i >= 0 && shown < 60; i--) if (msg_in_conv(&buf[i])) shown++;   // count the last 60
-    int skip = 0; for (int i = 0; i < n; i++) if (msg_in_conv(&buf[i])) skip++;
-    skip -= shown;
-    for (int i = 0; i < n; i++) {
-        const hx_msg_t *m = &buf[i];
+    int total = 0; for (int i = 0; i < s_n; i++) if (msg_in_conv(&s_buf[i])) total++;
+    int skip = total > 50 ? total - 50 : 0;                      // show the newest 50
+    // header stats, from the real history: how many heard (today once the clock is set) and their average hops
+    int heard = 0, hops = 0; time_t now = cst.clock; struct tm tn; localtime_r(&now, &tn);
+    for (int i = 0; i < s_n; i++) {
+        const hx_msg_t *m = &s_buf[i];
         if (!msg_in_conv(m)) continue;
-        if (skip-- > 0) continue;
-        lv_obj_t *b = lv_obj_create(c_view);
-        lv_obj_set_width(b, LV_PCT(78)); lv_obj_set_height(b, LV_SIZE_CONTENT);
-        lv_obj_set_style_bg_color(b, m->outgoing ? C_MINE : C_CARD, 0); lv_obj_set_style_radius(b, 12, 0);
-        lv_obj_set_style_border_width(b, 0, 0); lv_obj_set_style_pad_all(b, 10, 0);
-        lv_obj_clear_flag(b, LV_OBJ_FLAG_SCROLLABLE);
-        if (m->outgoing) lv_obj_set_align(b, LV_ALIGN_TOP_RIGHT);
-        char meta[96];
-        const char *st = m->outgoing ? (m->state == HX_ST_ACKED ? "  " LV_SYMBOL_OK " delivered" : m->state == HX_ST_FAILED ? "  failed" : "  sent") : "";
-        char hm[8] = "";                                                  // time sent/received, once the clock is set
-        if (cst.clock_set && m->t > 1700000000u) { time_t tt = m->t; struct tm tm; localtime_r(&tt, &tm); strftime(hm, sizeof hm, "%H:%M", &tm); }
-        if (m->outgoing) snprintf(meta, sizeof meta, "%s%sYou%s", hm, hm[0] ? "  " : "", st);
-        else snprintf(meta, sizeof meta, "%s%s%s  -  %u hop%s  SNR %.1f", hm, hm[0] ? "  " : "", m->from[0] ? m->from : "?", m->hops, m->hops == 1 ? "" : "s", m->snr);
-        lv_obj_t *l1 = text(b, &hx_f14, m->outgoing ? C_ACC : C_DIM, 0, 0, meta);
-        lv_obj_t *l2 = lv_label_create(b);
-        lv_label_set_text(l2, m->text); lv_obj_set_width(l2, LV_PCT(100)); lv_label_set_long_mode(l2, LV_LABEL_LONG_WRAP);
-        lv_obj_set_style_text_font(l2, &hx_f18, 0); lv_obj_set_style_text_color(l2, C_TEXT, 0);
-        lv_obj_align_to(l2, l1, LV_ALIGN_OUT_BOTTOM_LEFT, 0, 4);
+        if (!m->outgoing) {
+            bool today = true;
+            if (cst.clock_set) { time_t tt = m->t; struct tm tm; localtime_r(&tt, &tm); today = m->t > 1700000000u && tm.tm_yday == tn.tm_yday && tm.tm_year == tn.tm_year; }
+            if (today) { heard++; hops += m->hops; }
+        }
+        if (skip) { skip--; continue; }
+        bubble(m, &cst, now_ms);
     }
+    char st[64] = "";
+    if (heard) snprintf(st, sizeof st, "%d heard %s \xC2\xB7 avg %.1f hops", heard, cst.clock_set ? "today" : "since start", (double)hops / heard);
+    set_text_if(c_stats, st);
     lv_obj_update_layout(c_view);
     lv_obj_scroll_to_y(c_view, at_bottom ? LV_COORD_MAX : keep_y, LV_ANIM_OFF);
     if (s_page == P_CHAT) { mark_conv_read(); badges_update(); }    // what's on screen counts as read
@@ -62,10 +248,8 @@ int chat_unread_total(void) {
     return n;
 }
 static void unread_scan(void) {
-    EXT_RAM_BSS_ATTR static hx_msg_t all[HX_MSG_HIST];
-    int n = hx_get_messages(all, HX_MSG_HIST, 0);
-    for (int i = 0; i < n; i++) {
-        const hx_msg_t *m = &all[i];
+    for (int i = 0; i < s_n; i++) {
+        const hx_msg_t *m = &s_buf[i];
         if (m->kind == HX_MSG_CHAN) {
             if (!m->outgoing && m->chan >= 0 && m->chan < HX_UI_CHANNELS && m->id > s_chan_last[m->chan]) s_chan_last[m->chan] = m->id;
             continue;
@@ -92,91 +276,179 @@ static void conv_cb(lv_event_t *e) {
     intptr_t v = (intptr_t)lv_event_get_user_data(e);
     if (v >= 0) chat_open_chan((int)v);
 }
+// ---- conversation list ----
+static void section(const char *t) {
+    lv_obj_t *h = lv_obj_create(c_list);
+    lv_obj_set_size(h, LV_PCT(100), 28);
+    lv_obj_set_style_bg_opa(h, LV_OPA_TRANSP, 0); lv_obj_set_style_border_width(h, 0, 0); lv_obj_set_style_pad_all(h, 0, 0);
+    no_click(h);
+    lv_obj_t *d = box(h, 4, 10, 7, 7, C_ACC); lv_obj_set_style_border_width(d, 0, 0); lv_obj_set_style_radius(d, 1, 0); lv_obj_set_style_pad_all(d, 0, 0);
+    no_click(d);
+    lv_obj_t *l = text(h, &hx_ox14, C_DIM, 20, 6, t); lv_obj_set_style_text_letter_space(l, 2, 0);
+}
+static void row(const char *icon, const char *name, const char *preview, int unread, bool cur, lv_event_cb_t cb, intptr_t ud) {
+    lv_obj_t *b = lv_obj_create(c_list);
+    lv_obj_set_size(b, LV_PCT(100), 58);
+    lv_obj_set_style_bg_color(b, C_LINE, 0); lv_obj_set_style_bg_opa(b, cur ? LV_OPA_60 : LV_OPA_TRANSP, 0);
+    lv_obj_set_style_bg_opa(b, LV_OPA_COVER, LV_STATE_PRESSED);
+    lv_obj_set_style_border_width(b, 0, 0); lv_obj_set_style_radius(b, 6, 0); lv_obj_set_style_pad_all(b, 0, 0);
+    lv_obj_clear_flag(b, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, (void *)ud);
+    if (cur) { lv_obj_t *bar = box(b, 0, 9, 3, 40, C_ACC); lv_obj_set_style_border_width(bar, 0, 0); lv_obj_set_style_radius(bar, 0, 0); no_click(bar); }
+    lv_obj_t *ic = box(b, 10, 13, 32, 32, C_BG); lv_obj_set_style_radius(ic, 4, 0); lv_obj_set_style_pad_all(ic, 0, 0); no_click(ic);
+    lv_obj_t *il = text(ic, &hx_ox18, C_ACC, 0, 0, icon); lv_obj_center(il);
+    lv_obj_t *n = text(b, &hx_f16, C_TEXT, 52, 8, name); lv_obj_set_width(n, unread ? 120 : 160); lv_label_set_long_mode(n, LV_LABEL_LONG_DOT);
+    lv_obj_t *p = text(b, &hx_mono12, C_MUTE, 52, 32, preview); lv_obj_set_width(p, unread ? 120 : 160); lv_label_set_long_mode(p, LV_LABEL_LONG_DOT);
+    if (unread) {
+        char u[12]; snprintf(u, sizeof u, "%d", unread > 99 ? 99 : unread);
+        lv_obj_t *c = box(b, 0, 0, 26, 22, C_ACC); lv_obj_set_style_radius(c, 11, 0); lv_obj_set_style_border_width(c, 0, 0); lv_obj_set_style_pad_all(c, 0, 0);
+        no_click(c); lv_obj_align(c, LV_ALIGN_RIGHT_MID, -8, 0);
+        lv_obj_t *cl = text(c, &hx_ox14, C_ON_ACC, 0, 0, u); lv_obj_center(cl);
+    }
+}
+static void preview_of(char *o, size_t n, const hx_msg_t *m) {
+    if (!m) { snprintf(o, n, "no messages yet"); return; }
+    snprintf(o, n, "%.20s: %s", m->outgoing ? "you" : (m->from[0] ? m->from : "?"), m->text);
+}
+static void initial(char *o, const char *name) {              // first letter (whole UTF-8 sequence), upper-cased
+    const unsigned char *s = (const unsigned char *)name;
+    int n = !s[0] ? 0 : s[0] < 0x80 ? 1 : (s[0] & 0xE0) == 0xC0 ? 2 : (s[0] & 0xF0) == 0xE0 ? 3 : 4;
+    int k = 0; while (k < n && s[k]) k++;
+    if (k != n || !n) { o[0] = '?'; o[1] = 0; return; }
+    memcpy(o, s, n); o[n] = 0;
+    if (n == 1 && o[0] >= 'a' && o[0] <= 'z') o[0] -= 32;
+}
 static void chat_list_render(void) {
     char names[HX_UI_CHANNELS][HX_NAME_MAX];
     int n = hx_get_channels(names, HX_UI_CHANNELS);
+    // last message and unread count per conversation, one pass over the snapshot
+    const hx_msg_t *last_c[HX_UI_CHANNELS] = {0}, *last_d[DM_PEERS] = {0}; int un_c[HX_UI_CHANNELS] = {0}, un_d[DM_PEERS] = {0};
+    for (int i = 0; i < s_n; i++) {
+        const hx_msg_t *m = &s_buf[i];
+        if (m->kind == HX_MSG_CHAN) {
+            if (m->chan < 0 || m->chan >= HX_UI_CHANNELS) continue;
+            last_c[m->chan] = m; if (!m->outgoing && m->id > s_chan_read[m->chan]) un_c[m->chan]++;
+        } else for (int k = 0; k < s_dm_n; k++) if (!memcmp(s_dm[k].pub, m->peer, 6)) {
+            last_d[k] = m; if (!m->outgoing && m->id > s_dm[k].read) un_d[k]++;
+            break;
+        }
+    }
     lv_obj_clean(c_list);
+    char pv[HX_TEXT_MAX + 32];
+    section("CHANNELS");
     for (int i = 0; i < n; i++) {
-        lv_obj_t *b = lv_button_create(c_list);
-        lv_obj_set_size(b, LV_PCT(100), 52);
-        lv_obj_set_style_bg_color(b, (c_chan == i) ? C_LINE : C_CARD, 0); lv_obj_set_style_shadow_width(b, 0, 0);
-        bool un = i < HX_UI_CHANNELS && s_chan_last[i] > s_chan_read[i];
-        char t[HX_NAME_MAX + 8]; snprintf(t, sizeof t, "%.*s%s", HX_NAME_MAX - 1, names[i], un ? "  \xE2\x80\xA2" : "");   // dot = unread
-        lv_obj_t *l = lv_label_create(b); lv_label_set_text(l, t); lv_label_set_long_mode(l, LV_LABEL_LONG_DOT); lv_obj_set_width(l, 180);
-        lv_obj_set_style_text_font(l, &hx_f18, 0); lv_obj_set_style_text_color(l, un ? C_ACC : C_TEXT, 0);
-        lv_obj_align(l, LV_ALIGN_LEFT_MID, 4, 0);
-        lv_obj_add_event_cb(b, conv_cb, LV_EVENT_CLICKED, (void *)(intptr_t)i);
+        preview_of(pv, sizeof pv, last_c[i]);
+        row("#", names[i], pv, un_c[i], c_chan == i, conv_cb, i);
     }
     if (s_dm_n) {                                                     // recent direct-message conversations, newest first
-        lv_obj_t *h = lv_label_create(c_list); lv_label_set_text(h, "DIRECT");
-        lv_obj_set_style_text_font(h, &hx_f14, 0); lv_obj_set_style_text_color(h, C_DIM, 0);
+        section("DIRECT");
         int ord[DM_PEERS]; for (int i = 0; i < s_dm_n; i++) ord[i] = i;
         for (int i = 1; i < s_dm_n; i++) { int v = ord[i], j = i; while (j > 0 && s_dm[ord[j - 1]].recent < s_dm[v].recent) { ord[j] = ord[j - 1]; j--; } ord[j] = v; }
         for (int q = 0; q < s_dm_n; q++) {
             int k = ord[q]; const dmpeer_t *d = &s_dm[k];
-            bool cur = c_chan < 0 && !memcmp(d->pub, c_peer, 6), un = d->last_in > d->read;
-            lv_obj_t *b = lv_button_create(c_list);
-            lv_obj_set_size(b, LV_PCT(100), 52);
-            lv_obj_set_style_bg_color(b, cur ? C_LINE : C_CARD, 0); lv_obj_set_style_shadow_width(b, 0, 0);
-            char t[HX_NAME_MAX + 16];
-            if (d->name[0]) snprintf(t, sizeof t, LV_SYMBOL_ENVELOPE " %s%s", d->name, un ? "  \xE2\x80\xA2" : "");
-            else snprintf(t, sizeof t, LV_SYMBOL_ENVELOPE " %02X%02X%s", d->pub[0], d->pub[1], un ? "  \xE2\x80\xA2" : "");
-            lv_obj_t *l = lv_label_create(b); lv_label_set_text(l, t); lv_label_set_long_mode(l, LV_LABEL_LONG_DOT); lv_obj_set_width(l, 180);
-            lv_obj_set_style_text_font(l, &hx_f16, 0); lv_obj_set_style_text_color(l, un ? C_ACC : C_TEXT, 0);
-            lv_obj_align(l, LV_ALIGN_LEFT_MID, 4, 0);
-            lv_obj_add_event_cb(b, dm_cb, LV_EVENT_CLICKED, (void *)(intptr_t)k);
+            char nm[HX_NAME_MAX], ic[8];
+            if (d->name[0]) snprintf(nm, sizeof nm, "%s", d->name); else snprintf(nm, sizeof nm, "%02X%02X", d->pub[0], d->pub[1]);
+            initial(ic, nm);
+            preview_of(pv, sizeof pv, last_d[k]);
+            row(ic, nm, pv, un_d[k], c_chan < 0 && !memcmp(d->pub, c_peer, 6), dm_cb, k);
         }
     }
+}
+static void set_placeholder(void) {
+    char ph[64]; snprintf(ph, sizeof ph, "Message %.40s...", c_title);
+    lv_textarea_set_placeholder_text(c_input, ph);
+    counter_update();
 }
 static void chat_open_chan(int idx) {
     char names[HX_UI_CHANNELS][HX_NAME_MAX];
     int n = hx_get_channels(names, HX_UI_CHANNELS);
     if (idx < 0 || idx >= n) return;
     c_chan = idx; snprintf(c_title, sizeof c_title, "%s", names[idx]);
-    lv_label_set_text(c_head, c_title);
-    chat_list_render(); chat_render();
+    lv_label_set_text(c_head, c_title); set_placeholder();
+    chat_render(); chat_list_render();                               // render first: it marks the conversation read
 }
 void ui_open_dm(const uint8_t pub6[6], const char *name) {
     c_chan = -1; memcpy(c_peer, pub6, 6);
-    snprintf(c_title, sizeof c_title, LV_SYMBOL_ENVELOPE " %s", name);
-    lv_label_set_text(c_head, c_title);
-    chat_list_render(); chat_render(); show_page(P_CHAT);
+    snprintf(c_title, sizeof c_title, "%s", name);
+    lv_label_set_text(c_head, c_title); set_placeholder();
+    show_page(P_CHAT); chat_render(); chat_list_render();
 }
+// ---- input ----
+static void counter_update(void) {
+    const char *t = lv_textarea_get_text(c_input);
+    size_t len = t ? strlen(t) : 0, lim = conv_limit();               // UTF-8 bytes: most emoji are 4
+    char s[24]; snprintf(s, sizeof s, "%u / %u", (unsigned)len, (unsigned)lim);
+    set_text_if(c_count, s);
+    lv_obj_set_style_text_color(c_count, len > lim ? C_BAD : len + 10 > lim ? C_WARN : C_MUTE, 0);
+}
+static void input_cb(lv_event_t *) { counter_update(); }
 static void send_cb(lv_event_t *e) {
     const char *t = lv_textarea_get_text(c_input);
     if (!t || !t[0]) return;
     hx_status_t st; hx_get_status(&st);
     if (!st.named) { toast("Name this node first (Settings)"); return; }
-    // MeshCore sends at most 160 bytes, and a channel post also carries "YourName: ". Refuse instead of letting
-    // the radio cut the message (possibly mid-letter) while the screen shows it whole.
-    size_t lim = 160, len = strlen(t);
-    if (c_chan >= 0) { size_t pre = strnlen(st.name, HX_NAME_MAX) + 2; lim = pre < lim ? lim - pre : 0; }
+    s_name_len = strnlen(st.name, HX_NAME_MAX);
+    // Refuse instead of letting the radio cut the message (possibly mid-letter) while the screen shows it whole.
+    size_t lim = conv_limit(), len = strlen(t);
     if (len > lim) {
         char m[72]; snprintf(m, sizeof m, "Too long for one mesh message (%u of %u; emoji count as 4)", (unsigned)len, (unsigned)lim);
         toast(m); return;
     }
     if (c_chan >= 0) hx_cmd_send_chan(c_chan, t); else hx_cmd_send_dm(c_peer, t);
     lv_textarea_set_text(c_input, "");
+    counter_update();
 }
 void build_chat(lv_obj_t *pg) {
-    c_list = lv_obj_create(pg);
-    lv_obj_set_pos(c_list, 12, 12); lv_obj_set_size(c_list, 220, CONTENT_H - 24);
-    lv_obj_set_style_bg_color(c_list, C_CARD, 0); lv_obj_set_style_border_color(c_list, C_LINE, 0); lv_obj_set_style_radius(c_list, 12, 0);
-    lv_obj_set_flex_flow(c_list, LV_FLEX_FLOW_COLUMN); lv_obj_set_style_pad_row(c_list, 6, 0); lv_obj_set_style_pad_all(c_list, 8, 0);
+    lv_obj_t *left = box(pg, 10, 10, 250, CONTENT_H - 20, C_CARD);
+    lv_obj_set_style_radius(left, 8, 0); lv_obj_set_style_pad_all(left, 0, 0);
+    c_list = lv_obj_create(left);
+    lv_obj_set_pos(c_list, 0, 0); lv_obj_set_size(c_list, LV_PCT(100), LV_PCT(100));
+    lv_obj_set_style_bg_opa(c_list, LV_OPA_TRANSP, 0); lv_obj_set_style_border_width(c_list, 0, 0);
+    lv_obj_set_flex_flow(c_list, LV_FLEX_FLOW_COLUMN); lv_obj_set_style_pad_row(c_list, 4, 0); lv_obj_set_style_pad_all(c_list, 8, 0);
+    lv_obj_set_scroll_dir(c_list, LV_DIR_VER);
+    hx_hud_corners(left);
 
-    lv_obj_t *right = box(pg, 244, 12, CONTENT_W - 256, CONTENT_H - 24, C_CARD);
-    c_head = text(right, &hx_f20, C_ACC, 0, 0, c_title);
+    const int RX = 270, RW = CONTENT_W - RX - 10, RH = CONTENT_H - 20, IW = RW - 28;   // IW: inner width
+    lv_obj_t *right = box(pg, RX, 10, RW, RH, C_CARD);
+    lv_obj_set_style_radius(right, 8, 0); lv_obj_set_style_pad_all(right, 14, 0);
+    hx_hud_corners(right);
+    c_head = text(right, &hx_ox24, C_TEXT, 0, 0, c_title);
+    lv_obj_set_width(c_head, IW - 300); lv_label_set_long_mode(c_head, LV_LABEL_LONG_DOT);
+    c_stats = text(right, &hx_mono12, C_MUTE, 0, 10, "");
+    lv_obj_align(c_stats, LV_ALIGN_TOP_RIGHT, 0, 10);
+    lv_obj_t *sep = box(right, 0, 40, IW, 1, C_LINE); lv_obj_set_style_border_width(sep, 0, 0); lv_obj_set_style_radius(sep, 0, 0); no_click(sep);
+
+    const int IY = RH - 28 - 56;                                      // input bar row
     c_view = lv_obj_create(right);
-    lv_obj_set_pos(c_view, 0, 34); lv_obj_set_size(c_view, LV_PCT(100), CONTENT_H - 24 - 24 - 34 - 64);
+    lv_obj_set_pos(c_view, 0, 50); lv_obj_set_size(c_view, IW, IY - 50 - 10);
     lv_obj_set_style_bg_opa(c_view, LV_OPA_TRANSP, 0); lv_obj_set_style_border_width(c_view, 0, 0); lv_obj_set_style_pad_all(c_view, 0, 0);
-    lv_obj_set_flex_flow(c_view, LV_FLEX_FLOW_COLUMN); lv_obj_set_style_pad_row(c_view, 8, 0);
+    lv_obj_set_flex_flow(c_view, LV_FLEX_FLOW_COLUMN); lv_obj_set_style_pad_row(c_view, 10, 0);
     lv_obj_set_scroll_dir(c_view, LV_DIR_VER);
-    c_input = field(right, 0, CONTENT_H - 24 - 24 - 52, CONTENT_W - 256 - 24 - 132, "Message", 150);
+
+    c_input = field(right, 0, IY, IW - 152, "Message", HX_TEXT_MAX);
+    lv_obj_set_height(c_input, 56); lv_obj_set_style_pad_right(c_input, 96, 0);
     lv_obj_add_event_cb(c_input, send_cb, LV_EVENT_READY, NULL);
-    button(right, CONTENT_W - 256 - 24 - 120, CONTENT_H - 24 - 24 - 52, 120, 48, LV_SYMBOL_RIGHT " Send", send_cb, NULL, true);
+    lv_obj_add_event_cb(c_input, input_cb, LV_EVENT_VALUE_CHANGED, NULL);
+    c_count = text(right, &hx_mono12, C_MUTE, 0, 0, "0 / 0");
+    lv_obj_align(c_count, LV_ALIGN_TOP_LEFT, IW - 152 - 88, IY + 20);
+    no_click(c_count);
+    lv_obj_t *sb = button(right, IW - 140, IY, 140, 56, "SEND " LV_SYMBOL_RIGHT, send_cb, NULL, true);
+    lv_obj_set_style_text_font(lv_obj_get_child(sb, 0), &hx_ox18, 0);
+    lv_obj_set_style_text_color(lv_obj_get_child(sb, 0), C_ON_ACC, 0);
+    set_placeholder();
 }
 void chat_tick(const ui_ctx_t *c) {
     static uint32_t v_scan = (uint32_t)-1, v_msgs = (uint32_t)-1;
-    if (c->msgs_v != v_scan) { v_scan = c->msgs_v; unread_scan(); badges_update(); }
-    if (s_page == P_CHAT && (c->msgs_v != v_msgs || c->page_new)) { v_msgs = c->msgs_v; chat_render(); chat_list_render(); }
+    if (c->msgs_v != v_scan) { v_scan = c->msgs_v; snap(); unread_scan(); badges_update(); }
+    if (s_page != P_CHAT) return;
+    if (c->second || c->page_new) {                                  // name length feeds the channel byte limit
+        size_t nl = strnlen(c->st.name, HX_NAME_MAX);
+        if (nl != s_name_len) { s_name_len = nl; counter_update(); }
+    }
+    if (s_pressing && (uint32_t)c->now_ms - s_press_ms > 5000) s_pressing = false;   // never stay stuck
+    // rebuild at most once a second (heard-by updates can arrive in bursts), at once when the page opens
+    static uint64_t t_last;
+    if ((c->page_new || (c->msgs_v != v_msgs && c->now_ms - t_last >= 1000)) && !s_pressing) {
+        v_msgs = c->msgs_v; t_last = c->now_ms; chat_render(); chat_list_render();
+    }
 }

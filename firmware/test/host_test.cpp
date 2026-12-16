@@ -3,8 +3,10 @@
 #include <string.h>
 #include <stdint.h>
 #include <stdlib.h>
+#include <math.h>
 #include "SHA256.h"
 #include "../main/node.h"   // [C] heard-history helpers (pure inline functions)
+#include "../main/reach_calc.h"   // [B]
 static int fails = 0;
 #define CHECK(c, ...) do { if (!(c)) { printf("FAIL %s:%d ", __FILE__, __LINE__); printf(__VA_ARGS__); printf("\n"); fails++; } } while (0)
 
@@ -111,6 +113,15 @@ int main(int argc, char **argv) {
     { hx_contact_t c = {}; c.heard_bits = 1; c.heard_hour = 500;
       CHECK(hx_heard_now(&c, false, 500 * 3600) == 0, "no clock, no history");
       CHECK(hx_heard_now(&c, true, 502 * 3600 + 59) == 4, "now"); }
+    // ==== [B] 6) LoRa time on air (reference values from the Semtech formula) + SNR words ====
+    CHECK(fabs(hx_lora_toa_ms(10, 9, 125, 5, 8) - 144.384) < 0.01, "toa sf9/125 %f", hx_lora_toa_ms(10, 9, 125, 5, 8));
+    CHECK(fabs(hx_lora_toa_ms(10, 9, 62.5, 5, 16) - 354.304) < 0.01, "toa sf9/62.5 %f", hx_lora_toa_ms(10, 9, 62.5, 5, 16));
+    CHECK(fabs(hx_lora_toa_ms(10, 12, 125, 5, 8) - 991.232) < 0.01, "toa sf12 ldro %f", hx_lora_toa_ms(10, 12, 125, 5, 8));
+    CHECK(fabs(hx_lora_toa_ms(51, 7, 125, 5, 8) - 102.656) < 0.01, "toa sf7 51B %f", hx_lora_toa_ms(51, 7, 125, 5, 8));
+    CHECK(hx_lora_toa_ms(-1, 9, 62.5, 5, 16) == 0 && hx_lora_toa_ms(10, 13, 62.5, 5, 16) == 0, "toa bad args");
+    CHECK(!strcmp(hx_snr_word(8.5, 9), "good") && !strcmp(hx_snr_word(-6, 9), "okay") && !strcmp(hx_snr_word(-9, 9), "weak") &&
+          !strcmp(hx_snr_word(-11, 9), "at the edge"), "snr words");
+    // ==== [/B] ====
     printf("%s (%d failures)\n", fails ? "FAILED" : "ALL PASS", fails);
     return fails != 0;
 }

@@ -17,6 +17,19 @@ enum hx_msg_kind { HX_MSG_DM = 0, HX_MSG_CHAN = 1 };
 enum hx_msg_state { HX_ST_RECV = 0, HX_ST_SENDING, HX_ST_SENT, HX_ST_ACKED, HX_ST_FAILED };
 
 typedef struct {
+    uint32_t t_ms;
+    uint16_t len;
+    uint8_t route, ptype, hops, hash_size;
+    bool tx;
+    float rssi, snr;
+    char via[9];
+    // ==== [B] packet paths ====
+    uint8_t path_len;            // bytes stored in path[] (<= sizeof path; hops * hash_size may be more: cut)
+    uint8_t path[24];            // path hashes as received (flood: repeaters in order; direct: route still ahead)
+    // ==== [/B] ====
+} hx_pkt_t;
+
+typedef struct {
     uint32_t id;                 // increasing, for the UI to see what is new
     uint32_t t;                  // our clock (unix time)
     uint8_t kind, state, hops;
@@ -27,6 +40,15 @@ typedef struct {
     uint32_t ack;                // expected ACK for our DMs
     char from[HX_NAME_MAX];
     char text[HX_TEXT_MAX];
+    // ==== [B] reach, heard-by, resend ====
+    hx_pkt_t pk;                 // the radio packet: received (path, RSSI, SNR, size) or our own send (size, route; tx=true)
+    uint8_t heard;               // our flood send: times we heard repeaters pass it on (first 30 s)
+    uint8_t heard_n;             // ...distinct repeaters among them (up to HX_HEARD_TRACK)
+    uint8_t heard_by[4][2];      // first 4 of those repeaters' 2-byte path hashes
+    uint8_t tries;               // 0 = first send, n = n-th resend by the user
+    bool resent;                 // the user sent this text again (the new message carries on)
+    uint32_t resend_ms;          // ms clock of the last resend from/into this message (rate limit), 0 = never
+    // ==== [/B] ====
 } hx_msg_t;
 
 typedef struct {
@@ -38,14 +60,6 @@ typedef struct {
     uint32_t heard_bits, heard_hour;   // [C] last 24 h: bit i = heard (advert, or relaying a flood) i hours before heard_hour (unix hours)
 } hx_contact_t;
 
-typedef struct {
-    uint32_t t_ms;
-    uint16_t len;
-    uint8_t route, ptype, hops, hash_size;
-    bool tx;
-    float rssi, snr;
-    char via[9];
-} hx_pkt_t;
 
 typedef struct {
     char name[HX_NAME_MAX];
@@ -106,6 +120,42 @@ uint32_t hx_contacts_version(void);                           // bumps only when
 #define HX_WATCH_MAX 16
 void hx_set_watch(const uint8_t pub6[][6], int n);
 void hx_get_watch_seen(const uint8_t pub6[][6], int n, uint32_t *seen);   // clock time last seen relaying, 0 = not since boot
+// ==== [B] resend + heard-by ====
+#define HX_HEARD_WINDOW_MS 30000     // count repeats of our flood sends for this long
+#define HX_HEARD_TRACK 8             // at most this many sends tracked at once / distinct repeaters per send
+#define HX_RESEND_GAP_MS 10000       // at most one user resend per message per 10 s
+// Send one of our own messages again as a new message (new timestamp, so a new ACK). User-initiated only.
+// reset_path: DMs only, forget the stored route first so MeshCore floods. The mesh task re-checks everything.
+void hx_cmd_resend(uint32_t msg_id, bool reset_path);
+
+// TRACE: a direct-routed probe; each repeater on the path adds the SNR it heard the probe at (x4). The path is
+// listed from us outwards and must end at a repeater that can hear us (send path + reverse for a round trip).
+// One trace at a time, at most one per 15 s, user-initiated only. 1- or 2-byte path codes (TRACE can't carry 3).
+#define HX_TRACE_MAX 24              // path entries
+#define HX_TRACE_GAP_MS 15000
+enum hx_trace_state { HX_TR_IDLE = 0, HX_TR_WAIT, HX_TR_DONE, HX_TR_TIMEOUT, HX_TR_NOROUTE, HX_TR_FAILED };
+typedef struct {
+    uint32_t seq;                    // changes whenever anything below changes
+    uint8_t state, hs, n;            // hs = bytes per code, n = codes in path
+    uint8_t path[HX_TRACE_MAX * 2];
+    uint8_t snr_n;                   // SNRs received: snr4[i] = what hop i heard (i < n), snr4[n] = what we heard
+    int8_t snr4[HX_TRACE_MAX + 1];
+    uint32_t t_start_ms, timeout_ms, rtt_ms;   // ms clock of the last real send, how long we wait, reply time
+} hx_trace_t;
+void hx_cmd_trace(const uint8_t *path, int n, int hs);
+void hx_cmd_trace_contact(const uint8_t pub6[6]);   // its stored route (+ itself if a repeater), there and back
+void hx_get_trace(hx_trace_t *out);
+
+// DISCOVER: one zero-hop "who hears me?" request; repeaters in range answer with the SNR they heard us at.
+// At most one per 60 s; answers accepted for 20 s. Answers are not authenticated (claims, like adverts).
+#define HX_DISC_MAX 16
+#define HX_DISC_GAP_MS 60000
+#define HX_DISC_WINDOW_MS 20000
+typedef struct { uint8_t pre[8]; int8_t their4, our4; uint32_t t_ms; } hx_disc_t;   // their4: their SNR of us x4
+typedef struct { uint32_t seq, t_sent_ms; uint8_t n; bool sent; hx_disc_t r[HX_DISC_MAX]; } hx_disc_res_t;
+void hx_cmd_discover(void);
+void hx_get_discover(hx_disc_res_t *out);
+// ==== [/B] ====
 #ifdef __cplusplus
 }
 #endif

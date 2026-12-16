@@ -130,15 +130,19 @@ void build_alerts(lv_obj_t *pg);   void alerts_tick(const ui_ctx_t *c);         
 void build_settings(lv_obj_t *pg); void settings_tick(const ui_ctx_t *c);                           // ui_settings.cpp
 void build_overlays(lv_obj_t *scr);                                                                 // ui_settings.cpp: Wi-Fi picker, OTA prompt, setup
 void ui_open_dm(const uint8_t pub6[6], const char *name);                                          // ui_chat.cpp (also in ui.h)
-// ==== [A] packet details ====
-void ui_reach_open_pkt(const hx_pkt_t *p);   // ui_chat.cpp: who heard / relayed this packet (weak placeholder in ui_radio.cpp)
-// ==== [/A] ====
-
 // ==== [C] HUD helpers and alert mutes ====
 // Section label: Oxanium 14 caps with letter spacing, accent diamond in HUD themes. Pass the text in capitals.
 lv_obj_t *hud_label(lv_obj_t *p, int x, int y, const char *caps);
 // Alerts the owner muted on the Alerts page (24 h, kept in RAM): ops_update skips them (ui_alerts.cpp).
 bool alerts_muted(const char *tag, const char *title);
-// Trace route to a contact (Builder B implements it; ui_fleet.cpp has a weak stand-in until the merge).
-void ui_trace_contact(const uint8_t pub6[6]);
 // ==== [/C] ====
+// ==== [B] packet reach view (ui_reach.cpp) ====
+void ui_reach_open_pkt(const hx_pkt_t *p);     // full-screen packet details: route, signal, airtime, path chain
+void ui_reach_open_msg(const hx_msg_t *m);     // same for a chat message (adds sender / heard-by)
+// Name of the one contact whose public key starts with these hash bytes; NULL if none or more than one match.
+const char *reach_hash_name(const uint8_t *h, int hs);
+// How many known contacts' keys start with these bytes (2-byte codes cached per contacts change). >= 2: ambiguous.
+int ui_prefix_users(const uint8_t *h, int hs);
+void ui_trace_contact(const uint8_t pub6[6]);  // opens the trace view and sends a there-and-back trace on its stored route
+void ui_discover_open(void);                   // opens "who hears me": asks nearby repeaters (max once a minute)
+// ==== [/B] ====

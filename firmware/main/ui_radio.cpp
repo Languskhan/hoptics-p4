@@ -4,7 +4,6 @@
 // ================= RADIO (Tools) page: gauges, live radio settings, RF activity strip, SNR bars, packet log =================
 
 // Packet details live in ui_chat.cpp; until that exists in this tree, a tap says so instead of failing to link.
-__attribute__((weak)) void ui_reach_open_pkt(const hx_pkt_t *p) { (void)p; toast("Packet details coming soon"); }
 
 // ---- small local helpers (same look as Home) ----
 static void text_color_if(lv_obj_t *o, lv_color_t c) { if (!lv_color_eq(lv_obj_get_style_text_color(o, 0), c)) lv_obj_set_style_text_color(o, c, 0); }
@@ -139,9 +138,11 @@ void build_radio(lv_obj_t *pg) {
     r_g[2] = gauge(pg, 430, "LINK QUALITY");
     lv_obj_t *rc = card(pg, 640, 10, 278, 160, "RADIO", false);
     for (int i = 0; i < 3; i++) { r_set[i] = text(rc, &hx_mono14, C_TEXT, 0, 22 + i * 19, ""); lv_obj_set_width(r_set[i], 258); lv_label_set_long_mode(r_set[i], LV_LABEL_LONG_CLIP); }
-    lv_obj_t *b1 = button(rc, 0, 86, 126, 44, "Flood advert", advert_cb, (void *)1, true);
-    lv_obj_t *b2 = button(rc, 132, 86, 126, 44, "Zero-hop", advert_cb, NULL, false);
-    lv_obj_set_style_text_font(lv_obj_get_child(b1, 0), &hx_f16, 0); lv_obj_set_style_text_font(lv_obj_get_child(b2, 0), &hx_f16, 0);
+    // Advert = flood advert across the mesh; Zero-hop = only nodes that hear us directly; Nearby = "who hears me"
+    lv_obj_t *b[3] = { button(rc, 0, 86, 82, 44, "Advert", advert_cb, (void *)1, true),
+                       button(rc, 88, 86, 82, 44, "Zero-hop", advert_cb, NULL, false),
+                       button(rc, 176, 86, 82, 44, "Nearby", [](lv_event_t *) { ui_discover_open(); }, NULL, false) };
+    for (int i = 0; i < 3; i++) lv_obj_set_style_text_font(lv_obj_get_child(b[i], 0), &hx_f14, 0);
 
     // row 2: RF activity strip
     lv_obj_t *ac = card(pg, 10, 180, 560, 120, "RF ACTIVITY \xC2\xB7 LAST 90 S", true);

@@ -55,7 +55,6 @@ static bool dup_has(const uint8_t pub[6]) {
     return bsearch(&c, k_dupc, k_dupn, sizeof c, u16cmp) != NULL;
 }
 // Trace route (Builder B provides the real one; this stands in until the merge)
-__attribute__((weak)) void ui_trace_contact(const uint8_t *p) { (void)p; toast("Trace coming soon"); }
 
 // ---- status of one contact ----
 typedef struct { uint32_t age; bool relayed_h; int rel_h; } kage_t;
