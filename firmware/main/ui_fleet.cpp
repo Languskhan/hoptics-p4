@@ -8,6 +8,7 @@
 // so scrolling never re-blends the background image behind it.
 #include <stdlib.h>
 #include "ui_int.h"
+#include "map.h"
 
 #define K_ROW_H 52
 #define K_POOL 11                                  // 440 px list shows 8.5 rows: 11 covers it plus one either side
@@ -218,14 +219,12 @@ static void row_fill(krow_t *r, int idx) {
 }
 
 // ---- node drawer: tap a row; details and actions for one contact, over the right of the list ----
-// Centre the Map page on a point (defined in map.cpp; declared in map.h on the field-test branch).
-extern "C" void map_focus(double lat, double lon);
 enum { A_MAIN, A_TRACE, A_MAP, A_MINE, A_COUNT };
 static lv_obj_t *d_box, *d_kind, *d_name, *d_key, *d_chip, *d_ago, *d_hist, *d_snr, *d_btn[A_COUNT], *d_bl[A_COUNT];
 static hbars_t d_hb = {0, {}, 11, 7};
 static bool d_open; static uint8_t d_pub[6]; static char d_name_s[HX_NAME_MAX];
 static uint8_t d_type; static bool d_have, d_pos; static double d_lat, d_lon;
-static const hx_pkt_t *d_pk; static int d_pn;       // packet history from the last tick (newest first)
+static const hx_pkt_t *d_pk; static int d_pn;       // ui.cpp's packet snapshot (newest first): set every refresh, as one pair
 
 static void row_sel(krow_t *r) {
     bool sel = d_open && r->idx >= 0 && !memcmp(r->pub, d_pub, 6);
@@ -553,9 +552,9 @@ void build_contacts(lv_obj_t *pg) {
 
 void contacts_tick(const ui_ctx_t *c) {
     static uint32_t v = (uint32_t)-1; static uint64_t t = 0;
+    d_pk = c->pk; d_pn = c->pn;              // before any return: ui.cpp refills that buffer, the count must match it
     if (s_page != P_CONTACTS) return;
     if (!c->page_new && !c->second) return;
-    d_pk = c->pk; d_pn = c->pn;                                      // for the drawer's last SNR (ui.cpp's buffer)
     if (d_open) { k_st = c->st; drawer_fill(); }                     // ages, status, last SNR: once a second
     // new contact data: at most every 5 s; ages and the heard strips: every 30 s
     bool due = k_dirty || c->page_new || (c->contacts_v != v && c->now_ms - t >= 5000) || c->now_ms - t >= 30000;

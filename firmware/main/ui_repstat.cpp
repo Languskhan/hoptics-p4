@@ -246,8 +246,9 @@ static void draw_state(const rs_job_t *j, uint32_t now, uint32_t wait) {
     case RS_DONE:
         snprintf(m, sizeof m, "Got it.%s", j->saved ? " Password saved for this repeater." :
                  j->not_saved_admin ? " Password NOT saved: it gives more than read-only access. Use a guest password here." :
-                 j->not_saved_full ? " Password not saved: 32 repeaters already have one saved." : "");
-        c = j->not_saved_admin ? C_WARN : C_GOOD; break;
+                 j->not_saved_full ? " Password not saved: 32 repeaters already have one saved." :
+                 j->not_saved_unsure ? " Password not saved: the earlier login may have answered late. Ask again with Remember ticked to save it." : "");
+        c = j->not_saved_admin || j->not_saved_unsure ? C_WARN : C_GOOD; break;
     case RS_F_NOANSWER:
         snprintf(m, sizeof m, j->clock_unset ? "No answer to the login. This console's clock isn't set: a repeater that has seen it before ignores "
                  "an older timestamp. Get a GPS fix, then retry." : "No answer to the login: wrong password (repeaters stay silent then), or it's out of range or busy.");

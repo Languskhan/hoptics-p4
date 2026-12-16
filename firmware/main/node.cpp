@@ -17,15 +17,18 @@
 //   Discover ("who hears me")     Radio "Nearby", field test       1 per 60 s (zero hop)                    do_discover()
 //   Repeater stats login+status   Fleet drawer "Repeater stats"    1 per 30 s, same repeater 1 per 60 s,    repstat.cpp start()
 //                                                                  20 per hour; status only after a login
-//   Field test                    Field test page                  only trace/discover above: their limits  do_trace()/do_discover()
+//   Field test session            Field test "Start test"          the trace/discover limits above, plus    fieldtest.cpp ping(),
+//                                                                  1 % airtime per 10 min; repeats at its   then do_trace() /
+//                                                                  interval only until Stop or its time     do_discover()
+//                                                                  limit (5 min - 4 h)
 // Automatic protocol replies (MeshCore, in answer to a packet addressed to us; no user action, none repeat):
 //   ACK / path return for a DM we received (one per new packet: MeshCore's seen table drops repeats)
 //   reciprocal path return for a flood PATH from a contact; return-path retry (direct, 3 s) when a contact we have a
 //   direct route to still answers by flood. Each needs a packet MAC'd with a contact's key, so it costs the sender
 //   at least the airtime it causes.
 // Never sent: forwarding (allowPacketForward = false), CLI replies (reply left empty), request replies (0 bytes),
-// keep-alives (startConnection is never called), automatic DM retries (BaseChatMesh has none: onSendTimeout only
-// marks the DM failed; any retry is a user resend through the chat limiter).
+// keep-alives (startConnection is never called), automatic DM retries (BaseChatMesh has none; dm_timeouts() only
+// marks a DM failed; any retry is a user resend through the chat limiter).
 // Backstop for everything: MeshCore's Dispatcher airtime budget (getAirtimeBudgetFactor 1.0 = at most 50 % duty).
 #include <string.h>
 #include <stdlib.h>

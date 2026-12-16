@@ -86,6 +86,13 @@ static inline int rs_parse_login(const uint8_t *d, int len, uint8_t *perms, uint
     if (fw && len >= 13) *fw = d[12];
     return RS_L_OK;
 }
+// A login answer carries no tag, so a late answer to an earlier, timed-out login to the same repeater would be taken
+// for the current one (and its rights credited to the new password). The per-repeater limit puts a retry at least
+// 60 s after the unanswered login; an answer later than RS_LATE_MS after it is not credible. Inside that window a
+// login answer still counts for the stats, but the password is not remembered. t_noans = ms clock when the unanswered
+// login went out (0 = none).
+#define RS_LATE_MS 180000u
+static inline bool rs_login_unsure(uint32_t now, uint32_t t_noans) { return t_noans && now - t_noans < RS_LATE_MS; }
 #define RS_ROLE(perms) ((perms) & 3)                               // 0 guest, 1 read-only, 2 read-write, 3 admin
 // A password is only ever remembered if it gave guest or read-only rights (never read-write or admin).
 static inline bool rs_pw_storable(uint8_t perms) { return RS_ROLE(perms) <= 1; }
