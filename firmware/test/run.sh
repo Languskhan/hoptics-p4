@@ -10,7 +10,7 @@ print(base64.b64encode(k).decode(), base64.b64encode(k[:1]).decode(), base64.b64
 g++ -std=c++17 -g -fsanitize=address,undefined -fno-sanitize-recover=all -Wall -I$R -I$R/utility host_test.cpp $R/SHA256.cpp $R/Hash.cpp $R/Crypto.cpp -o /tmp/hx_host_test
 /tmp/hx_host_test "$B32" "$B1" "$B2" "$TAG" "$HM"
 # Region page parsers (CoreScope JSON) against saved samples and hostile input; cJSON from ESP-IDF
-J=${IDF_PATH:-/home/claude/esp/esp-idf}/components/json/cJSON
+J=${IDF_PATH:?set IDF_PATH to your ESP-IDF folder}/components/json/cJSON
 gcc -std=c99 -g -fsanitize=address,undefined -fno-sanitize-recover=all -c $J/cJSON.c -o /tmp/hx_cjson.o
 g++ -std=c++17 -g -fsanitize=address,undefined -fno-sanitize-recover=all -Wall -Wextra -I$J -DFIXDIR=\"$PWD/fixtures\" region_test.cpp /tmp/hx_cjson.o -o /tmp/hx_region_test
 /tmp/hx_region_test
