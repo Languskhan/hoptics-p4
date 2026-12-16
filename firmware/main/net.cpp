@@ -96,17 +96,32 @@ static void on_event(void *, esp_event_base_t base, int32_t id, void *data) {
 }
 
 // ---- driver ----
+// Each step runs once. If the C6 doesn't answer (esp_wifi_init fails), the next Scan / Join / switch-on retries
+// only the steps still missing: creating the default station netif twice would assert (duplicate key) and crash.
 static bool ensure_init(void) {
     if (s_inited) return true;
-    esp_err_t e = esp_netif_init();
-    if (e == ESP_OK) { e = esp_event_loop_create_default(); if (e == ESP_ERR_INVALID_STATE) e = ESP_OK; }
-    if (e == ESP_OK) esp_netif_create_default_wifi_sta();
-    wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
-    if (e == ESP_OK) e = esp_wifi_init(&cfg);
-    if (e == ESP_OK) e = esp_wifi_set_storage(WIFI_STORAGE_RAM);
-    if (e == ESP_OK) e = esp_wifi_set_mode(WIFI_MODE_STA);
-    if (e == ESP_OK) e = esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID, on_event, NULL);
-    if (e == ESP_OK) e = esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP, on_event, NULL);
+    static bool netif_ok, wifi_ok, handlers_ok;
+    esp_err_t e = ESP_OK;
+    if (!netif_ok) {
+        e = esp_netif_init();
+        if (e == ESP_OK) { e = esp_event_loop_create_default(); if (e == ESP_ERR_INVALID_STATE) e = ESP_OK; }
+        if (e == ESP_OK && !esp_netif_create_default_wifi_sta()) e = ESP_FAIL;
+        netif_ok = e == ESP_OK;
+    }
+    if (e == ESP_OK && !wifi_ok) {
+        wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
+        e = esp_wifi_init(&cfg);
+        if (e == ESP_OK) e = esp_wifi_set_storage(WIFI_STORAGE_RAM);
+        if (e == ESP_OK) e = esp_wifi_set_mode(WIFI_MODE_STA);
+        if (e != ESP_OK) esp_wifi_deinit();                    // half-started driver: start clean next time
+        wifi_ok = e == ESP_OK;
+    }
+    if (e == ESP_OK && !handlers_ok) {
+        e = esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID, on_event, NULL);
+        if (e == ESP_OK) e = esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP, on_event, NULL);
+        if (e != ESP_OK) esp_event_handler_unregister(WIFI_EVENT, ESP_EVENT_ANY_ID, on_event);
+        handlers_ok = e == ESP_OK;
+    }
     if (e != ESP_OK) { ESP_LOGE(TAG, "Wi-Fi init: %s", esp_err_to_name(e)); set_note("Wi-Fi chip (C6) did not start"); return false; }
     s_inited = true;
     return true;
