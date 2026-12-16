@@ -22,6 +22,7 @@
 #include "net.h"
 #include "hw.h"
 #include "map.h"
+bool map_banner_busy(int x1, int y1, int x2, int y2);   // ui_home.cpp: the attention banner covers this box
 #include "fonts.h"
 #include "theme.h"
 #include "ui_fieldtest.h"   // [FT]
@@ -300,6 +301,7 @@ static void relayout(void) {
             lv_area_t a = {(int32_t)px + 9, (int32_t)py - 10, (int32_t)px + 9 + ts.x + 6, (int32_t)py + 10};
             if (a.x2 > s_w - 76 && a.y1 < 210) show = false;                       // zoom / GPS buttons
             if (show && !mine && ft_map_busy(a.x1, a.y1, a.x2, a.y2)) show = false;   // [FT]
+            if (show && map_banner_busy(a.x1, a.y1, a.x2, a.y2)) show = false;      // under the attention banner (ui_home.cpp)
             for (int j = 0; show && j < nr; j++)
                 if (a.x1 <= used[j].x2 && a.x2 >= used[j].x1 && a.y1 <= used[j].y2 && a.y2 >= used[j].y1) show = false;
             if (show && nr < NMARK) used[nr++] = a;
