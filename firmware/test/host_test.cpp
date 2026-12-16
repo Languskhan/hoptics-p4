@@ -28,32 +28,49 @@ static char *ltoa_(long v, char *buf, int base) {
     while (i) buf[o++] = tmp[--i];
     buf[o] = 0; return buf;
 }
-// ==== [A] rolling airtime: copied from main/node.cpp (s_st reduced to the two fields it writes) ====
-static struct { uint32_t airtime_1h_ms, window_s; } s_st;
-static uint32_t s_at_slot[60], s_at_sum, s_at_last; static uint32_t s_at_min;
-static void airtime_roll(uint32_t total_ms, uint32_t up_s) {
-    uint32_t m = up_s / 60, d = total_ms - s_at_last;
-    s_at_last = total_ms;
-    if (m != s_at_min) {                                     // clear the slots of the minutes that passed
-        uint32_t gap = m - s_at_min; if (gap > 60) gap = 60;
-        for (uint32_t k = 1; k <= gap; k++) { uint32_t i = (s_at_min + k) % 60; s_at_sum -= s_at_slot[i]; s_at_slot[i] = 0; }
-        s_at_min = m;
+// ==== [A] rolling airtime: copied from main/node.cpp (s_st reduced to the fields it writes) ====
+static struct { uint32_t airtime_1h_ms, window_s, chan_busy_ms, chan_window_ms; } s_st;
+// 60-slot rolling sums of a growing counter (MeshCore's airtime totals are unsigned long, so deltas use unsigned
+// arithmetic and a 32-bit wrap still gives the right difference). Mesh task only; results go into s_st under the lock.
+typedef struct { uint32_t slot[60], sum, last, cur; } roll60_t;
+static uint32_t roll60(roll60_t *r, uint32_t total, uint32_t idx) {
+    uint32_t d = total - r->last;
+    r->last = total;
+    if (idx != r->cur) {                                     // clear the slots of the periods that passed
+        uint32_t gap = idx - r->cur; if (gap > 60) gap = 60;
+        for (uint32_t k = 1; k <= gap; k++) { uint32_t i = (r->cur + k) % 60; r->sum -= r->slot[i]; r->slot[i] = 0; }
+        r->cur = idx;
     }
-    s_at_slot[m % 60] += d; s_at_sum += d;
-    s_st.airtime_1h_ms = s_at_sum;
-    // 59 full minutes plus the current one; in the first hour, everything since boot
-    s_st.window_s = up_s < 3600 ? up_s : 3540 + up_s % 60;
+    r->slot[idx % 60] += d; r->sum += d;
+    return r->sum;
 }
+static roll60_t s_at_roll, s_busy_roll;
+// Our TX airtime over the last hour (one-minute slots), and channel busy over the last minute (one-second slots:
+// our TX plus the time-on-air of every packet we decoded, the same figure Meshtastic calls channel utilization).
+static void airtime_roll(uint32_t tx_ms, uint32_t rx_ms, uint64_t now_ms) {
+    uint32_t up_s = (uint32_t)(now_ms / 1000);
+    s_st.airtime_1h_ms = roll60(&s_at_roll, tx_ms, up_s / 60);
+    s_st.window_s = up_s < 3600 ? up_s : 3540 + up_s % 60;   // 59 full minutes plus the current one
+    s_st.chan_busy_ms = roll60(&s_busy_roll, tx_ms + rx_ms, up_s);
+    s_st.chan_window_ms = now_ms < 60000 ? (uint32_t)now_ms : 59000 + (uint32_t)(now_ms % 1000);
+}
+static void at(uint32_t tx, uint32_t up_s) { airtime_roll(tx, 0, (uint64_t)up_s * 1000); }
 static void airtime_tests(void) {
-    airtime_roll(0, 0); CHECK(s_st.airtime_1h_ms == 0 && s_st.window_s == 0, "start");
-    airtime_roll(500, 30); CHECK(s_st.airtime_1h_ms == 500 && s_st.window_s == 30, "first minute %u", s_st.airtime_1h_ms);
-    airtime_roll(800, 61 * 60); CHECK(s_st.airtime_1h_ms == 300 && s_st.window_s == 3540, "after an hour %u/%u", s_st.airtime_1h_ms, s_st.window_s);
-    for (uint32_t t = 61 * 60; t < 120 * 60; t += 7) airtime_roll(800, t);
+    at(0, 0); CHECK(s_st.airtime_1h_ms == 0 && s_st.window_s == 0, "start");
+    at(500, 30); CHECK(s_st.airtime_1h_ms == 500 && s_st.window_s == 30, "first minute %u", s_st.airtime_1h_ms);
+    at(800, 61 * 60); CHECK(s_st.airtime_1h_ms == 300 && s_st.window_s == 3540, "after an hour %u/%u", s_st.airtime_1h_ms, s_st.window_s);
+    for (uint32_t t = 61 * 60; t < 120 * 60; t += 7) at(800, t);
     CHECK(s_st.airtime_1h_ms == 300, "kept within the hour %u", s_st.airtime_1h_ms);
-    airtime_roll(800, 122 * 60); CHECK(s_st.airtime_1h_ms == 0, "aged out %u", s_st.airtime_1h_ms);
-    airtime_roll(0xFFFFFF00u, 122 * 60 + 1); airtime_roll(0x100u, 122 * 60 + 2);           // counter wraps
+    at(800, 122 * 60); CHECK(s_st.airtime_1h_ms == 0, "aged out %u", s_st.airtime_1h_ms);
+    at(0xFFFFFF00u, 122 * 60 + 1); at(0x100u, 122 * 60 + 2);           // counter wraps
     CHECK(s_st.airtime_1h_ms == 0xFFFFFF00u - 800u + 0x200u, "wrap %u", s_st.airtime_1h_ms);
-    airtime_roll(0x100u, 200 * 60 + 59); CHECK(s_st.airtime_1h_ms == 0 && s_st.window_s == 3599, "long gap %u/%u", s_st.airtime_1h_ms, s_st.window_s);
+    at(0x100u, 200 * 60 + 59); CHECK(s_st.airtime_1h_ms == 0 && s_st.window_s == 3599, "long gap %u/%u", s_st.airtime_1h_ms, s_st.window_s);
+    // channel busy: 60 one-second slots of TX + RX
+    memset(&s_busy_roll, 0, sizeof s_busy_roll);
+    airtime_roll(0, 0, 500000); airtime_roll(0, 300, 500200); airtime_roll(0, 900, 530000);
+    CHECK(s_st.chan_busy_ms == 900 && s_st.chan_window_ms == 59000, "busy %u/%u", s_st.chan_busy_ms, s_st.chan_window_ms);
+    airtime_roll(0, 900, 560100); CHECK(s_st.chan_busy_ms == 600, "busy aged %u", s_st.chan_busy_ms);
+    airtime_roll(0, 900, 2500); CHECK(s_st.chan_window_ms == 2500, "first minute window %u", s_st.chan_window_ms);
 }
 // ==== [/A] ====
 int main(int argc, char **argv) {

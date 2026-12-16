@@ -63,6 +63,8 @@ typedef struct {
     // ==== [A] rolling airtime ====
     uint32_t airtime_1h_ms;      // our transmit airtime in the last hour (60 one-minute slots)
     uint32_t window_s;           // seconds that covers (<= 3600; less in the first hour): % = airtime_1h_ms / (window_s * 10)
+    uint32_t chan_busy_ms;       // channel busy in the last minute: our TX + packets we decoded (MeshCore's time-on-air estimate)
+    uint32_t chan_window_ms;     // ms that covers (<= 60000): % = chan_busy_ms * 100 / chan_window_ms
     // ==== [/A] ====
 } hx_status_t;
 

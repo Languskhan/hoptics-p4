@@ -31,7 +31,7 @@ static lv_obj_t *card(lv_obj_t *p, int x, int y, int w, int h, const char *title
 }
 
 // ---- gauges ----
-typedef struct { lv_obj_t *arc, *glow, *val, *unit, *foot; } gauge_t;
+typedef struct { lv_obj_t *arc, *glow, *val, *unit, *foot, *foot2; } gauge_t;
 static gauge_t r_g[3];
 static gauge_t gauge(lv_obj_t *pg, int x, const char *title) {
     gauge_t g;
@@ -55,17 +55,21 @@ static gauge_t gauge(lv_obj_t *pg, int x, const char *title) {
     lv_obj_set_width(g.val, S); lv_obj_set_style_text_align(g.val, LV_TEXT_ALIGN_CENTER, 0);
     g.unit = text(c, &hx_f14, C_DIM, ax - 20, ay + 60, "");
     lv_obj_set_width(g.unit, S + 40); lv_obj_set_style_text_align(g.unit, LV_TEXT_ALIGN_CENTER, 0);
-    g.foot = text(c, &hx_mono12, C_MUTE, 0, 108, "");
-    lv_obj_set_width(g.foot, 180); lv_obj_set_style_text_align(g.foot, LV_TEXT_ALIGN_CENTER, 0); lv_label_set_long_mode(g.foot, LV_LABEL_LONG_CLIP);
+    for (int i = 0; i < 2; i++) {
+        lv_obj_t *l = text(c, &hx_mono12, C_MUTE, 0, 108 + i * 15, "");
+        lv_obj_set_width(l, 180); lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0); lv_label_set_long_mode(l, LV_LABEL_LONG_CLIP);
+        if (i) g.foot2 = l; else g.foot = l;
+    }
     return g;
 }
-static void gauge_set(gauge_t *g, int v, lv_color_t col, const char *val, const char *unit, const char *foot) {
+static void gauge_set(gauge_t *g, int v, lv_color_t col, const char *val, const char *unit, const char *foot, const char *foot2, lv_color_t c2) {
     v = v < 0 ? 0 : v > 1000 ? 1000 : v;
     if (lv_arc_get_value(g->arc) != v) { lv_arc_set_value(g->arc, v); lv_arc_set_value(g->glow, v); }
     if (!lv_color_eq(lv_obj_get_style_arc_color(g->arc, LV_PART_INDICATOR), col)) {
         lv_obj_set_style_arc_color(g->arc, col, LV_PART_INDICATOR); lv_obj_set_style_arc_color(g->glow, col, LV_PART_INDICATOR);
     }
-    set_text_if(g->val, val); text_color_if(g->val, col); set_text_if(g->unit, unit); set_text_if(g->foot, foot);
+    set_text_if(g->val, val); text_color_if(g->val, col); set_text_if(g->unit, unit);
+    set_text_if(g->foot, foot); set_text_if(g->foot2, foot2); text_color_if(g->foot2, c2);
 }
 
 // ---- RF activity strip: one column per second, newest on the right ----
@@ -277,23 +281,30 @@ void radio_tick(const ui_ctx_t *c) {
     if (c->changed || c->page_new) radio_snr(c);
     if (!c->second && !c->page_new) return;
 
-    char v[24], u[32], f[64];
+    char v[24], u[32], f[64], f2[40];
     // noise floor, -130..-90 dBm
     bool noisy = s_ops.mins >= 10 && st.noise_floor && s_ops.nf_avg && st.noise_floor >= s_ops.nf_avg + 6;
     if (st.noise_floor) snprintf(v, sizeof v, "%d", st.noise_floor); else snprintf(v, sizeof v, "-");
-    if (s_ops.nf_avg) snprintf(f, sizeof f, "range -130 \xE2\x80\xA6 -90\nusually %d dBm", s_ops.nf_avg); else snprintf(f, sizeof f, "range -130 \xE2\x80\xA6 -90\nlearning what is normal");
-    gauge_set(&r_g[0], st.noise_floor ? (st.noise_floor + 130) * 25 : 0, !st.noise_floor ? C_MUTE : noisy ? C_WARN : C_ACC, v, "dBm", f);
+    if (s_ops.nf_avg) snprintf(f2, sizeof f2, "usually %d dBm", s_ops.nf_avg); else snprintf(f2, sizeof f2, "learning what is normal");
+    gauge_set(&r_g[0], st.noise_floor ? (st.noise_floor + 130) * 25 : 0, !st.noise_floor ? C_MUTE : noisy ? C_WARN : C_ACC, v, "dBm",
+              "range -130 \xE2\x80\xA6 -90", f2, C_MUTE);
     // my airtime in the last hour, on a 0..10 % scale
     float pct = st.window_s ? st.airtime_1h_ms / (st.window_s * 10.0f) : 0;
     snprintf(v, sizeof v, pct < 1 ? "%.2f" : "%.1f", pct);
     if (st.window_s >= 3540) snprintf(u, sizeof u, "%% of the hour"); else snprintf(u, sizeof u, "%% of %lu min", (unsigned long)(st.window_s / 60 + 1));
-    gauge_set(&r_g[1], (int)(pct * 100), pct > 10 ? C_BAD : pct > 5 ? C_WARN : C_GOOD, v, u, "scale 0-10 %\nbusy above 5 %");
+    // channel busy over the last minute (our TX + packets heard), Meshtastic's "channel utilization": busy 25 %, very busy 40 %
+    uint32_t busy = st.chan_window_ms ? (uint32_t)((uint64_t)st.chan_busy_ms * 100 / st.chan_window_ms) : 0;
+    if (busy > 100) busy = 100;
+    snprintf(f2, sizeof f2, "channel busy %lu %% (1 min)", (unsigned long)busy);
+    gauge_set(&r_g[1], (int)(pct * 100), pct > 10 ? C_BAD : pct > 5 ? C_WARN : C_GOOD, v, u, "my TX \xC2\xB7 scale 0-10 %", f2,
+              busy >= 40 ? C_BAD : busy >= 25 ? C_WARN : C_MUTE);
     // link quality: share of received frames that decoded
     uint32_t tot = st.rx + st.rx_err;
     int q = tot ? (int)((uint64_t)st.rx * 1000 / tot) : 0;
     if (tot) snprintf(v, sizeof v, "%d", (q + 5) / 10); else snprintf(v, sizeof v, "-");
-    snprintf(f, sizeof f, "%lu rx\n%lu weak \xC2\xB7 %lu strong err", (unsigned long)st.rx, (unsigned long)st.rx_err_weak, (unsigned long)st.rx_err_strong);
-    gauge_set(&r_g[2], q, !tot ? C_MUTE : q >= 900 ? C_GOOD : q >= 700 ? C_WARN : C_BAD, v, "% decoded", f);
+    snprintf(f, sizeof f, "%lu rx", (unsigned long)st.rx);
+    snprintf(f2, sizeof f2, "%lu weak \xC2\xB7 %lu strong err", (unsigned long)st.rx_err_weak, (unsigned long)st.rx_err_strong);
+    gauge_set(&r_g[2], q, !tot ? C_MUTE : q >= 900 ? C_GOOD : q >= 700 ? C_WARN : C_BAD, v, "% decoded", f, f2, C_MUTE);
     // live settings
     snprintf(f, sizeof f, "FREQ %.3f MHz", st.freq); set_text_if(r_set[0], f);
     snprintf(f, sizeof f, "BW %.1f kHz  SF %u  CR 4/%u", st.bw, st.sf, st.cr); set_text_if(r_set[1], f);
