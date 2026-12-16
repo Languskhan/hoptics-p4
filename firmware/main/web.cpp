@@ -491,7 +491,10 @@ static esp_err_t h_ota(httpd_req_t *r) {
     const esp_partition_t *part = esp_ota_get_next_update_partition(NULL);
     size_t total = r->content_len;
     const char *fail = NULL;
+    esp_ota_img_states_t ps; const esp_partition_t *run = esp_ota_get_running_partition();
     if (!part) fail = "No update slot";
+    // esp_ota_begin refuses while this version is still proving itself after its own update (rollback window)
+    else if (run && esp_ota_get_state_partition(run, &ps) == ESP_OK && ps == ESP_OTA_IMG_PENDING_VERIFY) fail = "New version still starting up: try again in a minute";
     else if (total < HDR_NEED || total > part->size) fail = "File size is wrong for a Hoptics P4 app";
     const size_t CAP = 16384;
     uint8_t *buf = fail ? NULL : (uint8_t *)heap_caps_malloc(CAP, MALLOC_CAP_SPIRAM);
