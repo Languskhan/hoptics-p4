@@ -427,17 +427,29 @@ void frows_fill(frow_t *r, int n, lv_obj_t *empty) {
 }
 void goto_cb(lv_event_t *e) { show_page((int)(intptr_t)lv_event_get_user_data(e)); }
 void attn_cb(lv_event_t *e) { int i = (int)(intptr_t)lv_event_get_user_data(e); if (i >= 0 && i < s_attn_n) show_page(s_attn[i].page); }
+// The mesh task allows a flood advert once per 30 s and a zero-hop one once per 10 s. A button that sent one is
+// remembered and shows the wait ("Wait 24 s", greyed) until it can be used again (advert_btns_tick, every tick).
+static struct { lv_obj_t *b; bool flood; char lab[24]; } s_adv[2];
+static void advert_btns_tick(void) {
+    for (int i = 0; i < 2; i++) {
+        if (!s_adv[i].b) continue;
+        uint32_t w = hx_advert_wait_ms(s_adv[i].flood); char t[24];
+        if (w) snprintf(t, sizeof t, "Wait %lu s", (unsigned long)((w + 999) / 1000));
+        set_text_if(lv_obj_get_child(s_adv[i].b, 0), w ? t : s_adv[i].lab);
+        if ((w != 0) != lv_obj_has_state(s_adv[i].b, LV_STATE_DISABLED)) { if (w) lv_obj_add_state(s_adv[i].b, LV_STATE_DISABLED); else lv_obj_remove_state(s_adv[i].b, LV_STATE_DISABLED); }
+    }
+}
 void advert_cb(lv_event_t *e) {
     hx_status_t st; hx_get_status(&st);
     if (!st.named) { toast("Name this node first (Settings)"); return; }
     bool flood = lv_event_get_user_data(e) != NULL;
-    static int64_t last_flood_ms;                      // the mesh task drops flood adverts < 30 s apart: say so here
-    int64_t now = esp_timer_get_time() / 1000;
-    if (flood && last_flood_ms && now - last_flood_ms < 31000) {
-        char m[64]; snprintf(m, sizeof m, "Advert already sent. Next one in %d s", (int)((31000 - (now - last_flood_ms) + 999) / 1000));
-        toast(m); return;
+    lv_obj_t *b = (lv_obj_t *)lv_event_get_current_target(e);
+    int k = flood ? 0 : 1;
+    if (!s_adv[k].b && b && lv_obj_get_child(b, 0)) {
+        s_adv[k].b = b; s_adv[k].flood = flood; snprintf(s_adv[k].lab, sizeof s_adv[k].lab, "%s", lv_label_get_text(lv_obj_get_child(b, 0)));
     }
-    if (flood) last_flood_ms = now;
+    uint32_t w = hx_advert_wait_ms(flood);
+    if (w) { char m[64]; snprintf(m, sizeof m, "Advert already sent. Next one in %lu s", (unsigned long)((w + 999) / 1000)); toast(m); return; }
     hx_cmd_advert(flood);
     toast(flood ? "Advert sent across the mesh" : "Advert sent to nearby nodes (zero hop)");
 }
@@ -516,6 +528,7 @@ static void refresh(lv_timer_t *) {
     if (c.second) { map_tick(); ops_update(&c.st, c.now_ms); }
     if (c.changed) mine_relay_pull(&c.st);
 
+    advert_btns_tick();
     chrome_tick(&c);
     home_tick(&c); map_extras_tick(&c); radio_tick(&c); chat_tick(&c);
     contacts_tick(&c); alerts_tick(&c); settings_tick(&c);

@@ -1,0 +1,38 @@
+# Region round 3: the source card is a modal like the other pop-ups (dimmed, below the top bar, above the keyboard),
+# tap outside cancels, Enter moves from the address to the code and then saves, errors replace the code hint,
+# and leaving the page closes it.
+page region
+tap 865 555
+expect_text REGION FEED SOURCE
+shot rg3_source
+tap 500 480
+expect_no_text REGION FEED SOURCE
+# a bad address (a space after it), Enter to the code field, OK on the keyboard saves: the error shows
+tap 865 555
+tap 700 172
+expect_tap click
+tap 510 564
+tap 933 445
+tap 945 564
+expect_text Address must be https
+expect_no_text Region code, like SMF
+shot rg3_error
+# Defaults clears the error; Save with the same source says so
+tap 416 294
+expect_no_text Address must be https
+expect_text Region code, like SMF
+tap 750 294
+expect_toast No change
+expect_no_text REGION FEED SOURCE
+# leaving the page closes the card (and its keyboard)
+tap 865 555
+tap 700 172
+page fleet
+wait 400
+page region
+wait 400
+expect_no_text REGION FEED SOURCE
+shot rg3_back
+# the detail card title (Oxanium, accents on capitals) and the observers card
+tap 300 283
+shot rg3_detail

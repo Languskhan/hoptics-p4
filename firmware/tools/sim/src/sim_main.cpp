@@ -152,7 +152,7 @@ static void close_popups(void) {
         lv_obj_t *scr = lv_screen_active(); int n = (int)lv_obj_get_child_count(scr);
         if (!open && n && full_screen_shown(lv_obj_get_child(scr, n - 1))) open = lv_obj_get_child(scr, n - 1);
         if (!open) break;
-        lv_obj_t *cl = full_screen_shown(open) && lv_obj_has_flag(open, LV_OBJ_FLAG_CLICKABLE) ? find_label(open, "Close") : NULL;
+        lv_obj_t *cl = open && !lv_obj_has_flag(open, LV_OBJ_FLAG_HIDDEN) && lv_obj_has_flag(open, LV_OBJ_FLAG_CLICKABLE) ? find_label(open, "Close") : NULL;
         if (cl) { lv_area_t a; lv_obj_get_coords(lv_obj_get_parent(cl), &a); tap((a.x1 + a.x2) / 2, (a.y1 + a.y2) / 2, 60); }
         else tap(3, 3, 60);
     }

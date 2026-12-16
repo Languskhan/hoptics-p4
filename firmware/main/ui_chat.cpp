@@ -79,7 +79,7 @@ static bool resend_ok(const hx_msg_t *m) {                 // UI side of the rat
 }
 static void chan_resend_yes(void) {
     const hx_msg_t *m = msg_by_id(s_pending_id);
-    if (m && resend_ok(m) && !chat_slow()) { hx_cmd_resend(m->id, false); toast("Posted again"); }
+    if (m && resend_ok(m) && !chat_slow()) toast(hx_cmd_resend(m->id, false) ? "Posted again" : "Busy, try again");
 }
 static void do_resend_ui(const hx_msg_t *m, bool reset) {
     if (!m || !m->outgoing || !resend_ok(m) || chat_slow()) return;
@@ -88,7 +88,7 @@ static void do_resend_ui(const hx_msg_t *m, bool reset) {
         confirm("Post again?", "Everyone in this channel will see the message twice.", "Post again", chan_resend_yes);
         return;
     }
-    hx_cmd_resend(m->id, reset);
+    if (!hx_cmd_resend(m->id, reset)) { toast("Busy, try again"); return; }
     toast(reset ? "Finding a new route and sending again" : m->kind == HX_MSG_CHAN ? "Posting it now" : "Sending again");
 }
 static void menu_cb(lv_event_t *e) {
@@ -439,7 +439,7 @@ static void send_cb(lv_event_t *e) {
     static uint32_t last_ms; uint32_t now = (uint32_t)(esp_timer_get_time() / 1000);
     if (last_ms && now - last_ms < 1500) { toast("Sent a moment ago. Wait a second before the next one."); return; }
     last_ms = now ? now : 1;
-    if (c_chan >= 0) hx_cmd_send_chan(c_chan, t); else hx_cmd_send_dm(c_peer, t);
+    if (!(c_chan >= 0 ? hx_cmd_send_chan(c_chan, t) : hx_cmd_send_dm(c_peer, t))) { last_ms = 0; toast("Busy, try again"); return; }   // the text stays
     lv_textarea_set_text(c_input, "");
     counter_update();
 }

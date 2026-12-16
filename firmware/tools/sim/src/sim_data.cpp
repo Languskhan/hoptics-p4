@@ -185,7 +185,15 @@ extern "C" void hx_get_watch_seen(const uint8_t pub6[][6], int n, uint32_t *seen
 static bool s_share;
 extern "C" void hx_set_share_pos(bool on) { s_share = on; sim_note("hx_set_share_pos(%d)", on); }
 extern "C" bool hx_get_share_pos(void) { return s_share; }
-extern "C" void hx_cmd_advert(bool flood) { sim_note("hx_cmd_advert(flood=%d)", flood); }
+static uint32_t s_adv_ms[2];                                    // flood, zero hop: same limits as the mesh task
+extern "C" uint32_t hx_advert_wait_ms(bool flood) {
+    uint32_t last = s_adv_ms[flood ? 0 : 1], gap = flood ? HX_ADV_FLOOD_GAP_MS : HX_ADV_ZH_GAP_MS, el = now32() - last;
+    return last && el < gap ? gap - el : 0;
+}
+extern "C" void hx_cmd_advert(bool flood) {
+    sim_note("hx_cmd_advert(flood=%d)", flood);
+    if (!hx_advert_wait_ms(flood)) s_adv_ms[flood ? 0 : 1] = now32() ? now32() : 1;
+}
 extern "C" void hx_cmd_set_name(const char *name) { sim_note("hx_cmd_set_name(\"%s\")", name); g_knobs.named = name && name[0]; }
 // chat send limit: the real one from node_util.h (1 s apart, 10 a minute); a refused send is kept as failed, no packet
 static hx_chat_rl_t s_chat_rl;
@@ -195,17 +203,17 @@ static bool chat_take(hx_msg_t *m) {
     if (hx_chat_wait(&s_chat_rl, now)) { m->state = HX_ST_FAILED; memset(&m->pk, 0, sizeof m->pk); sim_note("chat send refused by the limit"); return false; }
     hx_chat_note(&s_chat_rl, now); return true;
 }
-extern "C" void hx_cmd_send_chan(int chan, const char *text) {
+extern "C" bool hx_cmd_send_chan(int chan, const char *text) {
     sim_note("hx_cmd_send_chan(%d, \"%s\")", chan, text);
-    hx_msg_t *m = msg_add(HX_MSG_CHAN, chan, -1, true, "", text, 0); m->state = HX_ST_SENT; chat_take(m);
+    hx_msg_t *m = msg_add(HX_MSG_CHAN, chan, -1, true, "", text, 0); m->state = HX_ST_SENT; chat_take(m); return true;
 }
-extern "C" void hx_cmd_send_dm(const uint8_t pub6[6], const char *text) {
+extern "C" bool hx_cmd_send_dm(const uint8_t pub6[6], const char *text) {
     sim_note("hx_cmd_send_dm(%02X%02X.., \"%s\")", pub6[0], pub6[1], text);
-    hx_msg_t *m = msg_add(HX_MSG_DM, 0, -1, true, "", text, 0); memcpy(m->peer, pub6, 6); m->state = HX_ST_SENDING; chat_take(m);
+    hx_msg_t *m = msg_add(HX_MSG_DM, 0, -1, true, "", text, 0); memcpy(m->peer, pub6, 6); m->state = HX_ST_SENDING; chat_take(m); return true;
 }
 extern "C" void hx_cmd_add_hashtag(const char *tag) { sim_note("hx_cmd_add_hashtag(\"%s\")", tag); }
 extern "C" void hx_cmd_save_now(void) { sim_note("hx_cmd_save_now()"); }
-extern "C" void hx_cmd_resend(uint32_t id, bool reset) { sim_note("hx_cmd_resend(%u, reset_path=%d)", id, reset); }
+extern "C" bool hx_cmd_resend(uint32_t id, bool reset) { sim_note("hx_cmd_resend(%u, reset_path=%d)", id, reset); return true; }
 
 // trace: answers 1.8 s after the request, there and back through one repeater
 static hx_trace_t s_tr; static uint32_t s_tr_seq;
