@@ -22,5 +22,6 @@ static inline double hx_snr_floor(int sf) { return sf < 7 ? -5.0 : sf > 12 ? -20
 // Plain-language word for a received SNR at a spreading factor.
 static inline const char *hx_snr_word(double snr, int sf) {
     double m = snr - hx_snr_floor(sf);
-    return m >= 10 ? "good" : m >= 5 ? "okay" : m >= 2 ? "weak" : "at the edge";
+    // same steps as the colours used everywhere at SF9: >= 0 dB green "good", -7..0 amber "okay", below -7 red
+    return m >= 12.5 ? "good" : m >= 5.5 ? "okay" : m >= 2 ? "weak" : "at the edge";
 }
