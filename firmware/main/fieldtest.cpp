@@ -17,6 +17,8 @@
 #include "esp_heap_caps.h"
 #include "esp_attr.h"
 #include "esp_vfs_fat.h"
+#include "esp_random.h"
+#include <errno.h>
 #include "node.h"
 #include "hw.h"
 #include "fieldtest.h"
@@ -25,9 +27,7 @@
 static const char *TAG = "FT";
 #define FT_FILE_MAX (2u * 1024 * 1024)          // one session's CSV never grows past this
 #define FT_FREE_MIN (1024ull * 1024)            // don't start a CSV with less than 1 MB free on the card
-#define FT_BATCH 32                             // rows formatted per write
-#define FT_FLUSH_ROWS 4                         // write when this many rows wait...
-#define FT_FLUSH_MS 120000u                     // ...or this long passed, or the session ended
+#define FT_BATCH 32                             // rows formatted per write (every new sample is written at once)
 #define FT_PAYLOAD_TRACE 9                      // MeshCore PAYLOAD_TYPE_TRACE
 
 static SemaphoreHandle_t lk(void) { static SemaphoreHandle_t m = xSemaphoreCreateMutex(); return m; }
@@ -47,9 +47,11 @@ static TaskHandle_t s_log_task;
 enum { PH_IDLE = 0, PH_TRACE, PH_DISC_SEND, PH_DISC };
 static uint8_t s_ph;
 static uint32_t s_t0, s_next, s_post, s_dpost, s_tr_seq, s_last_pub;
+static uint32_t s_my_tr_ms, s_my_dc_ms;                     // send time of the last trace / discover this session used
 static bool s_want_disc;
 static ft_sample_t s_cur;
-static ft_air_t s_air;
+static ft_air_t s_air, s_air_dc;                            // all our sends / the "who hears me" ones (kept across sessions)
+static uint32_t s_resv;                                     // trace airtime reserved for a window (ft_trace_reserve)
 static hx_contact_t *s_ct;                                  // contacts copy (PSRAM, for the target's route)
 static hx_pkt_t *s_pk;                                      // recent packets (RSSI of the trace reply)
 
@@ -69,6 +71,7 @@ extern "C" void ft_start(const ft_cfg_t *c) { if (c) post(CMD_START, c); }
 extern "C" void ft_pause(bool p) { post(p ? CMD_PAUSE : CMD_RESUME, NULL); }
 extern "C" void ft_stop(void) { post(CMD_STOP, NULL); }
 extern "C" void ft_get_status(ft_status_t *o) { xSemaphoreTake(lk(), portMAX_DELAY); *o = s_fs; xSemaphoreGive(lk()); }
+extern "C" bool ft_active(void) { uint8_t st = __atomic_load_n(&s_fs.state, __ATOMIC_RELAXED); return st == FT_RUN || st == FT_PAUSED; }
 static int copy_locked(ft_sample_t *out, int max, uint32_t since) {
     if (!s_ring || max <= 0) return 0;
     uint32_t oldest = s_fs.n - (uint32_t)s_count + 1, from = since + 1 > oldest ? since + 1 : oldest;
@@ -94,26 +97,32 @@ static void sd_set(uint32_t gen, uint8_t sd, uint32_t written) {
 static void log_task(void *) {
     EXT_RAM_BSS_ATTR static ft_sample_t batch[FT_BATCH];
     char *buf = (char *)heap_caps_malloc(FT_BATCH * 512, MALLOC_CAP_SPIRAM);
-    uint32_t gen_open = 0, last_write = 0, bytes = 0;
+    uint32_t gen_open = 0, bytes = 0;
     char path[64] = "";
     for (;;) {
         ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(5000));
         if (!buf) continue;
         xSemaphoreTake(lk(), portMAX_DELAY);
-        uint32_t gen = s_gen, n = s_fs.n, written = s_fs.written; uint8_t sd = s_fs.sd, state = s_fs.state;
+        uint32_t gen = s_gen, n = s_fs.n, written = s_fs.written; uint8_t sd = s_fs.sd;
         char file[40]; memcpy(file, s_fs.file, sizeof file); file[sizeof file - 1] = 0;
         ft_cfg_t cfg = s_fs.cfg; bool have0 = s_fs.have_start; int32_t la0 = s_fs.lat0, lo0 = s_fs.lon0;
         xSemaphoreGive(lk());
         if (!file[0] || !ft_name_ok(file)) continue;
         if (gen != gen_open) {                                   // new session: make its file
-            gen_open = gen; bytes = 0; last_write = ms_now();
+            gen_open = gen; bytes = 0;
             if (!hw_sd_ok() && !hw_sd_mount()) { sd_set(gen, FT_SD_NOCARD, 0); continue; }
             uint64_t tot = 0, fr = 0;
             if (esp_vfs_fat_info("/sd", &tot, &fr) == ESP_OK && fr < FT_FREE_MIN) { sd_set(gen, FT_SD_FULL, 0); continue; }
             mkdir(FT_DIR, 0755);
             path_of(path, sizeof path, file);
-            struct stat stt;
-            if (stat(path, &stt) == 0) { sd_set(gen, FT_SD_ERR, 0); continue; }     // never append to an old session
+            // never append to an old session: if the name is taken (same second, or a clock-less name seen before),
+            // take a fresh clock-less name instead
+            struct stat stt; bool renamed = false;
+            for (int i = 0; i < 8 && stat(path, &stt) == 0; i++) {
+                ft_file_name(file, sizeof file, 0, false, esp_random()); path_of(path, sizeof path, file); renamed = true;
+            }
+            if (stat(path, &stt) == 0) { sd_set(gen, FT_SD_ERR, 0); continue; }
+            if (renamed) { xSemaphoreTake(lk(), portMAX_DELAY); if (gen == s_gen) strlcpy(s_fs.file, file, sizeof s_fs.file); xSemaphoreGive(lk()); }
             FILE *f = fopen(path, "w");
             bool ok = f && fputs(FT_CSV_HEADER, f) >= 0;
             if (f && fclose(f) != 0) ok = false;
@@ -123,9 +132,6 @@ static void log_task(void *) {
             ESP_LOGI(TAG, "logging to %s", path);
         }
         if (sd != FT_SD_OK) continue;
-        bool ended = state == FT_DONE;
-        uint32_t pending = n - written;
-        if (!pending || (pending < FT_FLUSH_ROWS && !ended && ms_now() - last_write < FT_FLUSH_MS)) continue;
         while (written < n) {
             xSemaphoreTake(lk(), portMAX_DELAY);
             int k = gen == s_gen ? copy_locked(batch, FT_BATCH, written) : 0;
@@ -139,11 +145,14 @@ static void log_task(void *) {
             }
             if (!fit) { sd_set(gen, FT_SD_ERR, written); break; }
             if (bytes + o > FT_FILE_MAX) { sd_set(gen, FT_SD_FULL, written); break; }
-            FILE *f = fopen(path, "a");                          // open, append the batch, close: one FAT update per batch
+            // open, append, close for every batch: the file's size on the card only covers whole rows that were
+            // closed, so a power cut or a pulled card loses at most the row being written
+            errno = 0;
+            FILE *f = fopen(path, "a");
             bool ok = f && fwrite(buf, 1, o, f) == o;
             if (f && fclose(f) != 0) ok = false;
-            if (!ok) { sd_set(gen, FT_SD_ERR, written); ESP_LOGW(TAG, "write to %s failed", path); break; }
-            bytes += (uint32_t)o; last_write = ms_now();
+            if (!ok) { sd_set(gen, errno == ENOSPC ? FT_SD_FULL : FT_SD_ERR, written); ESP_LOGW(TAG, "write to %s failed (%d)", path, errno); break; }
+            bytes += (uint32_t)o;
             written = batch[k - 1].idx;
             sd_set(gen, FT_SD_OK, written);
         }
@@ -195,12 +204,12 @@ static void start_session(const ft_cfg_t &c, uint32_t now) {
     if (!s_log_task) xTaskCreatePinnedToCore(log_task, "ftlog", 5120, NULL, 2, &s_log_task, 0);
     xSemaphoreTake(lk(), portMAX_DELAY);
     memset(&s_fs, 0, sizeof s_fs);
-    s_fs.cfg = c; s_fs.state = FT_RUN; s_head = 0; s_count = 0; s_gen++;
-    ft_file_name(s_fs.file, sizeof s_fs.file, st.clock, st.clock_set, st.uptime_s);
+    s_fs.cfg = c; s_fs.state = FT_RUN; s_head = 0; s_count = 0; s_gen++; s_fs.gen = s_gen;
+    ft_file_name(s_fs.file, sizeof s_fs.file, st.clock, st.clock_set, esp_random());   // clock unset: random tag
     s_fs.sd = FT_SD_OFF;
     s_fs.seq = s_gen * 1000u;
     xSemaphoreGive(lk());
-    s_t0 = now; s_next = now; s_ph = PH_IDLE; s_last_pub = 0;
+    s_t0 = now; s_next = now; s_ph = PH_IDLE; s_last_pub = 0; s_my_tr_ms = s_my_dc_ms = 0;
     memset(&s_cur, 0, sizeof s_cur);
     log_kick();
     ESP_LOGI(TAG, "session started: tests %u, every %u s, up to %lu s", c.tests, c.interval_s, (unsigned long)c.max_s);
@@ -225,14 +234,19 @@ static void finalize(uint32_t now) {
     s_ph = PH_IDLE;
     log_kick();
 }
-static int16_t reply_rssi(uint32_t since) {                 // newest TRACE we received after 'since'
-    int n = hx_get_packets(s_pk, 16);
+// RSSI of our trace's reply: the TRACE we received closest to when the reply was matched (start + rtt), at most
+// 1.5 s before it (radio time stamp vs. handling time). Unknown if none is that close.
+static int16_t reply_rssi(uint32_t at) {
+    int n = hx_get_packets(s_pk, 16), best = -1; uint32_t bd = 1501;
     for (int i = 0; i < n; i++) {
         const hx_pkt_t &p = s_pk[i];
-        if ((int32_t)(p.t_ms - since) < 0) break;                // newest first
-        if (!p.tx && p.ptype == FT_PAYLOAD_TRACE && isfinite(p.rssi)) return (int16_t)lroundf(p.rssi);
+        if (p.tx || p.ptype != FT_PAYLOAD_TRACE || !isfinite(p.rssi)) continue;
+        int32_t d = (int32_t)(at - p.t_ms);
+        if (d < -200 || d > 1500) continue;
+        uint32_t ad = (uint32_t)(d < 0 ? -d : d);
+        if (ad < bd) { bd = ad; best = i; }
     }
-    return INT16_MIN;
+    return best >= 0 ? (int16_t)lroundf(s_pk[best].rssi) : INT16_MIN;
 }
 // Time for a ping: check everything, then post the trace (or go straight to the discover step).
 static void ping(uint32_t now, const ft_cfg_t &c) {
@@ -243,13 +257,15 @@ static void ping(uint32_t now, const ft_cfg_t &c) {
     if (want_tr) {                                             // same rule as the mesh task's own trace limit
         hx_trace_t t; hx_get_trace(&t);
         bool busy = (t.state == HX_TR_WAIT && now - t.t_start_ms <= t.timeout_ms) || (t.t_start_ms && now - t.t_start_ms < HX_TRACE_GAP_MS);
-        if (busy) { set_wait(FT_W_RATE); return; }            // someone traced by hand just now: try again shortly
+        if (busy) { set_wait(t.t_start_ms == s_my_tr_ms ? FT_W_RATE : FT_W_MANUAL); return; }   // a hand trace: wait for it
     }
     if (want_dc) {
         hx_disc_res_t d; hx_get_discover(&d);
         if (d.t_sent_ms && now - d.t_sent_ms < HX_DISC_GAP_MS) {
-            if (!want_tr) { set_wait(FT_W_RATE); return; }
-            want_dc = false;                                   // once a minute at most: this ping is trace only
+            if (!want_tr) { set_wait(d.t_sent_ms == s_my_dc_ms ? FT_W_RATE : FT_W_MANUAL); return; }
+            // once a minute at most: trace only this time, unless it is due within a few seconds (it goes out after
+            // the trace comes back, so a 60 s session doesn't lose it to a few seconds of jitter)
+            if (HX_DISC_GAP_MS - (now - d.t_sent_ms) > FT_DISC_SLACK_MS) want_dc = false;
         }
     }
     // route to the target: stored route (+ the target), there and back; unknown route = a direct neighbour
@@ -263,13 +279,13 @@ static void ping(uint32_t now, const ft_cfg_t &c) {
         if (hs > 2 || codes > HX_TRACE_MAX) { want_tr = false; noroute = true; }   // TRACE can't carry this route
     }
     uint32_t a_tr = want_tr ? ft_trace_air_ms(codes, hs, st.sf, st.bw, st.cr) : 0, a_dc = want_dc ? ft_disc_air_ms(st.sf, st.bw, st.cr) : 0;
-    if (!ft_air_fits(&s_air, now, a_tr + a_dc)) {
-        if (want_tr && want_dc && ft_air_fits(&s_air, now, a_tr)) { want_dc = false; a_dc = 0; }
-        else {                                                 // over the 1 % cap: skip this ping entirely
-            xSemaphoreTake(lk(), portMAX_DELAY); s_fs.skipped_air++; s_fs.wait = FT_W_AIR; s_fs.seq++; xSemaphoreGive(lk());
-            s_next = now + c.interval_s * 1000u;
-            return;
-        }
+    s_resv = ft_trace_reserve(a_tr, c.interval_s);
+    bool dc_cut = want_dc && !ft_disc_fits(&s_air, &s_air_dc, now, a_tr, a_dc, s_resv);
+    if (dc_cut) { want_dc = false; a_dc = 0; }                 // the trace comes first
+    if ((want_tr && !ft_air_fits(&s_air, now, a_tr)) || (dc_cut && !want_tr && !noroute)) {   // over the 1 % cap: skip it
+        xSemaphoreTake(lk(), portMAX_DELAY); s_fs.skipped_air++; s_fs.wait = FT_W_AIR; s_fs.seq++; xSemaphoreGive(lk());
+        s_next = now + c.interval_s * 1000u;
+        return;
     }
     set_wait(FT_W_NONE);
     // the sample: time and position at the moment we send
@@ -279,7 +295,7 @@ static void ping(uint32_t now, const ft_cfg_t &c) {
     s_cur.fix = st.gps_fix ? 1 : 0; s_cur.sats = st.sats; s_cur.alt_m = INT16_MIN; s_cur.hdop10 = 255; s_cur.rssi = INT16_MIN;
     if (st.gps_fix) {
         s_cur.lat = (int32_t)lround(st.lat * 1e6); s_cur.lon = (int32_t)lround(st.lon * 1e6);
-        float h = st.hdop * 10; s_cur.hdop10 = (uint8_t)(h < 0 ? 255 : h > 254 ? 254 : h);
+        float h = st.hdop * 10; s_cur.hdop10 = (uint8_t)(!(h >= 0) ? 255 : h > 254 ? 254 : h);   // NaN: unknown
         float al = s_alt; if (!isnan(al)) s_cur.alt_m = (int16_t)lroundf(al);
     }
     s_cur.heard_total = 0xFF;
@@ -306,6 +322,11 @@ static void step(uint32_t now) {
     if (s_ph == PH_TRACE) {
         hx_trace_t t; hx_get_trace(&t);
         bool started = t.t_start_ms && (int32_t)(t.t_start_ms - s_post) >= 0;
+        // One trace slot is shared with the manual Trace pop-up. A trace that started after we posted is ours only if
+        // it goes to our target and back (odd length, target code in the middle): a hand trace to somewhere else
+        // took the slot and ours was dropped, so this ping waits for it and goes again.
+        bool mine = started && ft_trace_to(t.path, t.n, t.hs, HX_TRACE_MAX, c.pub);
+        if (started && !mine) { s_ph = PH_IDLE; s_next = now; set_wait(FT_W_MANUAL); return; }
         if (!started) {
             if (t.seq != s_tr_seq && (t.state == HX_TR_NOROUTE || t.state == HX_TR_FAILED)) s_cur.trace = FT_TR_NOROUTE;
             else if (now - s_post < 3000) return;              // still in the queue
@@ -313,23 +334,30 @@ static void step(uint32_t now) {
         else if (t.state == HX_TR_DONE && t.snr_n >= 2) {
             s_cur.trace = FT_TR_OK; s_cur.up4 = t.snr4[0]; s_cur.down4 = t.snr4[t.snr_n - 1];
             s_cur.rtt_ms = (uint16_t)(t.rtt_ms > 65535 ? 65535 : t.rtt_ms);
-            s_cur.rssi = reply_rssi(s_post);
+            s_cur.rssi = reply_rssi(t.t_start_ms + t.rtt_ms);
         } else s_cur.trace = FT_TR_NOREPLY;
+        if (mine) { s_my_tr_ms = t.t_start_ms; s_cur.hops = (uint8_t)(t.n / 2 + 1); }
         s_ph = s_want_disc ? PH_DISC_SEND : PH_IDLE;
         if (s_ph == PH_IDLE) { finalize(now); return; }
     }
     if (s_ph == PH_DISC_SEND) {
+        if (s_fs.state != FT_RUN) { finalize(now); return; }   // paused while the trace was out: send nothing more
         hx_status_t st; hx_get_status(&st);
         uint32_t a = ft_disc_air_ms(st.sf, st.bw, st.cr);
         hx_disc_res_t d; hx_get_discover(&d);
-        if (!ft_air_fits(&s_air, now, a) || (d.t_sent_ms && now - d.t_sent_ms < HX_DISC_GAP_MS)) { finalize(now); return; }
-        hx_cmd_discover(); ft_air_add(&s_air, now, a);
+        uint32_t since = now - d.t_sent_ms;
+        if (d.t_sent_ms && since < HX_DISC_GAP_MS && HX_DISC_GAP_MS - since <= FT_DISC_SLACK_MS) return;   // due in a moment
+        if (!ft_disc_fits(&s_air, &s_air_dc, now, 0, a, s_resv) || (d.t_sent_ms && since < HX_DISC_GAP_MS)) { finalize(now); return; }
+        hx_cmd_discover(); ft_air_add(&s_air, now, a); ft_air_add(&s_air_dc, now, a);
         s_cur.tests |= FT_T_HEARD; s_dpost = now; s_ph = PH_DISC;
         return;
     }
     if (s_ph == PH_DISC && now - s_dpost >= FT_DISC_COLLECT_MS) {
         hx_disc_res_t d; hx_get_discover(&d);
+        // ours, or a Nearby request made by hand in the same moment (if it took the slot first): either way the
+        // answers are "who hears me here, now", so they count for this sample
         if (d.sent && d.t_sent_ms && (int32_t)(d.t_sent_ms - s_dpost) >= 0) {
+            s_my_dc_ms = d.t_sent_ms;
             s_cur.heard_total = d.n; s_cur.heard_n = 0;
             for (int i = 0; i < d.n && i < HX_DISC_MAX && s_cur.heard_n < FT_HEARD_MAX; i++) {
                 int k = s_cur.heard_n++;

@@ -387,7 +387,7 @@ extern "C" void map_build(lv_obj_t *page, int w, int h) {
     s_status = lv_label_create(page); lv_obj_set_style_text_font(s_status, &hx_f16, 0);
     lv_obj_set_style_text_color(s_status, MC(0xD8E1EA, text), 0); lv_obj_set_style_bg_color(s_status, lv_color_hex(0x0B0F14), 0);
     lv_obj_set_style_bg_opa(s_status, LV_OPA_70, 0); lv_obj_set_style_pad_all(s_status, 6, 0); lv_obj_set_pos(s_status, 8, 8);
-    lv_label_set_text(s_status, "");
+    lv_label_set_text(s_status, ""); lv_obj_add_flag(s_status, LV_OBJ_FLAG_HIDDEN);   // no empty dark box before the first tick
 
     center_on(38.58, -121.49, 9);                    // Sacramento until GPS has a fix
     s_have_center = false;
@@ -414,6 +414,7 @@ extern "C" void map_tick(void) {
     else if (left) snprintf(b, sizeof b, "Loading %d tiles...", left);
     else snprintf(b, sizeof b, "Zoom %d%s", s_z, hw_sd_ok() ? "" : "  (no SD card: tiles aren't saved)");
     if (strcmp(lv_label_get_text(s_status), b)) lv_label_set_text(s_status, b);
+    vis(s_status, b[0] != 0);
 }
 
 extern "C" bool map_debug_center(uint16_t *out, int *z, int *x, int *y) {

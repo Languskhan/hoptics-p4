@@ -35,12 +35,56 @@ static inline void ft_air_add(ft_air_t *a, uint32_t now, uint32_t ms) {
     a->head = (uint8_t)((a->head + 1) % FT_AIR_SLOTS);
     if (a->n < FT_AIR_SLOTS) a->n++;
 }
+// The trace comes first: "who hears me" may only use what the traces of a full window leave over (reserve =
+// one trace per ping for 10 minutes), so adding it never makes a later trace miss the cap.
+static inline uint32_t ft_trace_reserve(uint32_t a_tr, uint32_t iv_s) {
+    if (!a_tr || !iv_s) return 0;
+    return a_tr * ((FT_AIR_WINDOW_MS / 1000u + iv_s - 1) / iv_s);
+}
+// all: every field-test send; dc: the "who hears me" ones. a_tr: a trace going out with it (0 if none / already sent).
+static inline bool ft_disc_fits(const ft_air_t *all, const ft_air_t *dc, uint32_t now, uint32_t a_tr, uint32_t a_dc, uint32_t reserve) {
+    if (!ft_air_fits(all, now, a_tr + a_dc)) return false;
+    uint32_t cap = reserve >= FT_AIR_BUDGET_MS ? 0 : FT_AIR_BUDGET_MS - reserve;
+    return ft_air_used(dc, now) + a_dc <= cap && !(dc->n == FT_AIR_SLOTS && now - dc->t[dc->head] < FT_AIR_WINDOW_MS);
+}
 // Time on air of what one ping sends (MeshCore preamble: 16 symbols at SF9+, 32 below).
 static inline uint32_t ft_trace_air_ms(int codes, int hs, int sf, double bw, int cr) {
     return (uint32_t)ceil(hx_lora_toa_ms(2 + 9 + codes * hs, sf, bw, cr, sf >= 9 ? 16 : 32));   // header + path len + tag/auth/flags + codes
 }
 static inline uint32_t ft_disc_air_ms(int sf, double bw, int cr) {
     return (uint32_t)ceil(hx_lora_toa_ms(2 + 10, sf, bw, cr, sf >= 9 ? 16 : 32));
+}
+
+// What the 1 % cap does to a session in the long run, by the mesh task's rules: "who hears me" at most once a
+// minute (within FT_DISC_SLACK_MS) and only from what the traces leave over (ft_trace_reserve); if the trace
+// doesn't fit, the ping is skipped. Over a steady 20 minutes: share of pings skipped, and share of due "who hears
+// me" left out of pings that went.
+#define FT_DISC_SLACK_MS 5000u
+static inline void ft_plan(uint32_t a_tr, uint32_t a_dc, uint32_t iv_s, int *skip_pct, int *nodc_pct) {
+    *skip_pct = *nodc_pct = 0;
+    if (!iv_s || (!a_tr && !a_dc)) return;
+    if (!a_tr && iv_s < 60) iv_s = 60;                       // who hears me alone waits for its minute
+    ft_air_t air, dca; memset(&air, 0, sizeof air); memset(&dca, 0, sizeof dca);
+    const uint32_t iv = iv_s * 1000u, resv = ft_trace_reserve(a_tr, iv_s);
+    uint32_t last_dc = 0; bool any_dc = false;
+    int n = 0, skip = 0, due_n = 0, nodc = 0;
+    for (uint32_t t = 0; t < 30u * 60000u; t += iv) {
+        bool count = t >= 10u * 60000u;                      // the first 10 minutes fill the window
+        bool due = a_dc && (!any_dc || t - last_dc + FT_DISC_SLACK_MS >= 60000u);
+        bool dc = due && ft_disc_fits(&air, &dca, t, a_tr, a_dc, resv);
+        if ((a_tr && !ft_air_fits(&air, t, a_tr)) || (!a_tr && !dc)) { if (count) { n++; skip++; } continue; }
+        if (a_tr) ft_air_add(&air, t, a_tr);
+        if (dc) { ft_air_add(&air, t, a_dc); ft_air_add(&dca, t, a_dc); last_dc = t; any_dc = true; }
+        if (count) { n++; if (due) { due_n++; if (!dc) nodc++; } }
+    }
+    *skip_pct = n ? (skip * 100 + n / 2) / n : 0;
+    *nodc_pct = due_n ? (nodc * 100 + due_n / 2) / due_n : 0;
+}
+
+// Is this trace (path from us outwards and back, n codes of hs bytes) one to the target and back? Its code is in
+// the middle of an odd-length path. Used to tell the session's trace from one made by hand in the shared slot.
+static inline bool ft_trace_to(const uint8_t *path, int n, int hs, int max_n, const uint8_t pub[6]) {
+    return path && pub && (hs == 1 || hs == 2) && n >= 1 && n <= max_n && (n & 1) && !memcmp(path + (n / 2) * hs, pub, (size_t)hs);
 }
 
 // ---------------- session settings ----------------
