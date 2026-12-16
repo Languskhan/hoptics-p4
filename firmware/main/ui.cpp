@@ -440,7 +440,7 @@ static void hud_diamond_draw(lv_event_t *e) {
     lv_area_t a; lv_obj_get_coords(o, &a);
     int32_t cx = a.x1 + 4, cy = (a.y1 + a.y2) / 2, r = 4;
     lv_draw_triangle_dsc_t d; lv_draw_triangle_dsc_init(&d);
-    d.bg_color = C_ACC; d.bg_opa = LV_OPA_COVER;
+    d.color = C_ACC; d.opa = LV_OPA_COVER;
     d.p[0].x = cx - r; d.p[0].y = cy; d.p[1].x = cx; d.p[1].y = cy - r; d.p[2].x = cx + r; d.p[2].y = cy;
     lv_draw_triangle(lv_event_get_layer(e), &d);
     d.p[1].y = cy + r;

@@ -5,6 +5,7 @@
 #include "esp_log.h"
 #include "nvs.h"
 #include "theme.h"
+#include "src/themes/lv_theme_private.h"   // LVGL 9.2+: lv_theme_t is opaque; the child theme below copies one
 
 static const hx_theme_t THEMES[] = {
     // name           bg        rail      card      line      text      dim       mute      soft      faint
