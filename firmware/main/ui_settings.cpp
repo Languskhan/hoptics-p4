@@ -47,6 +47,7 @@ static lv_obj_t *s_th_chip[8], *s_th_note;
 static void restart_timer_cb(lv_timer_t *) { esp_restart(); }
 static void restart_do(void) {
     hx_cmd_save_now();                                   // contacts and channels to flash first (mesh task)
+    mine_flush();                                        // fleet relay times too (normally saved every 15 min)
     toast("Restarting...");
     lv_timer_t *t = lv_timer_create(restart_timer_cb, 1500, NULL);   // same grace period as the OTA restart
     lv_timer_set_repeat_count(t, 1);

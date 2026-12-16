@@ -100,6 +100,7 @@ extern uint8_t s_mine[MINE_MAX][6]; extern int s_mine_n;
 extern uint32_t s_mine_relay[MINE_MAX];
 int mine_find(const uint8_t p[6]);
 bool mine_toggle(const uint8_t p[6]);
+void mine_flush(void);              // save fleet relay times now (before a planned restart)
 uint32_t age_s(const hx_status_t *st, uint32_t t);
 bool infra(uint8_t type);
 

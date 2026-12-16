@@ -204,6 +204,7 @@ static void mine_relay_save(void) {
     if (s_mine_n > 0) nvs_set_blob(h, "mrel", s_mine_relay, (size_t)s_mine_n * sizeof s_mine_relay[0]); else nvs_erase_key(h, "mrel");
     nvs_commit(h); nvs_close(h);
 }
+void mine_flush(void) { if (s_mine_n) mine_relay_save(); }
 static void mine_save(void) {
     nvs_handle_t h;
     if (nvs_open("hxui", NVS_READWRITE, &h) != ESP_OK) return;
