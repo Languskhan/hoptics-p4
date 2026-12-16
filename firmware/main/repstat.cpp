@@ -247,7 +247,9 @@ extern "C" void repstat_on_response(const uint8_t *pub, uint8_t type, const uint
         s_send_status = true;                                      // saved + sent from repstat_tick, outside MeshCore's receive path
         return;
     }
-    if (st != RS_STATUS || !rs_tag_ok(data, len, s_tag)) return;  // not the answer to our status request: keep waiting
+    // not the answer to our status request: keep waiting. A login-sized reply (a repeated login answer) is never it,
+    // even if its server time happens to equal our tag.
+    if (st != RS_STATUS || len <= RS_LOGIN_MAX || !rs_tag_ok(data, len, s_tag)) return;
     rs_stats_t s;
     if (rs_parse_status(data, len, type, &s) != RS_P_OK) { job_set(RS_F_BADREPLY); return; }   // ours, but malformed
     LOCK();

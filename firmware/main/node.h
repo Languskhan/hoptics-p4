@@ -48,6 +48,7 @@ typedef struct {
     uint8_t tries;               // 0 = first send, n = n-th resend by the user
     bool resent;                 // the user sent this text again (the new message carries on)
     uint32_t resend_ms;          // ms clock of the last resend from/into this message (rate limit), 0 = never
+    uint32_t ack_due_ms;         // our DM: ms clock when we stop waiting for its ACK and mark it failed (0 = not waiting)
     // ==== [/B] ====
 } hx_msg_t;
 
@@ -91,13 +92,19 @@ bool hx_node_start(void);
 
 // Commands (safe from any task). Text is copied; length is clamped.
 void hx_cmd_advert(bool flood);
+// Adverts are limited on the mesh task: a flood advert at most once per 30 s, a zero-hop one once per 10 s (a request
+// inside the wait is dropped). ms still to wait for that kind (0 = may send now), so the UI can say "wait N s".
+#define HX_ADV_FLOOD_GAP_MS 30000u
+#define HX_ADV_ZH_GAP_MS 10000u
+uint32_t hx_advert_wait_ms(bool flood);
 // Put our GPS position in adverts? Off by default: an advert's position is public (and LetsMesh maps it).
 // Saved in NVS ("hxnode"/"sharepos"); read by the mesh task each time it builds an advert.
 void hx_set_share_pos(bool on);
 bool hx_get_share_pos(void);
 void hx_cmd_set_name(const char *name);
-void hx_cmd_send_chan(int chan, const char *text);
-void hx_cmd_send_dm(const uint8_t pub6[6], const char *text);
+// Chat sends return false if the mesh task's command queue was full (nothing queued: keep the text and say so).
+bool hx_cmd_send_chan(int chan, const char *text);
+bool hx_cmd_send_dm(const uint8_t pub6[6], const char *text);
 void hx_cmd_add_hashtag(const char *tag);     // "#test" -> channel keyed by the tag, MeshCore style
 void hx_cmd_save_now(void);
 void hx_node_pubkey(uint8_t out[32]);
@@ -130,7 +137,7 @@ void hx_get_watch_seen(const uint8_t pub6[][6], int n, uint32_t *seen);   // clo
 #define HX_RESEND_GAP_MS 10000       // at most one user resend per message per 10 s
 // Send one of our own messages again as a new message (new timestamp, so a new ACK). User-initiated only.
 // reset_path: DMs only, forget the stored route first so MeshCore floods. The mesh task re-checks everything.
-void hx_cmd_resend(uint32_t msg_id, bool reset_path);
+bool hx_cmd_resend(uint32_t msg_id, bool reset_path);       // false: command queue full, nothing queued
 // Chat sends (channel, DM, resend) are limited on the mesh task: 1 s apart, at most 10 a minute. A send over the
 // limit is kept in the history as failed. The UI can ask first and say "Slow down: N s" (0 = may send now).
 uint32_t hx_chat_wait_ms(void);
