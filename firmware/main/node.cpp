@@ -1,6 +1,32 @@
 // Hoptics P4 node engine. MeshCore BaseChatMesh on core 1; NVS persistence; command queue from the UI.
 // Security: every byte from the air is parsed by MeshCore (signatures verified before a contact is trusted);
 // everything this file copies out is length-bounded, and text is sanitised before the UI sees it.
+//
+// ---- Every transmit path, its limit, and where the limit is enforced ----
+// All user sends reach the radio only through the command queue (post() -> handle() on the mesh task), so each
+// limit below is checked on the mesh task whatever the UI did; the UI only mirrors them to say "wait N s".
+//   Path                          Started by                       Limit (mesh task)                        Where
+//   Flood advert                  Radio page "Advert"              1 per 30 s                               handle() C_ADVERT
+//   Zero-hop advert               Radio page "Zero-hop"            1 per 10 s                               handle() C_ADVERT
+//   Channel message               Chat send                        chat limiter: 1 s apart, 10 per minute   chat_take()
+//   Direct message                Chat send                        chat limiter (shared with the above)     chat_take()
+//   Resend (channel or DM)        Chat long-press menu             per message 1 per 10 s, not while a DM   do_resend()
+//                                                                  awaits its ACK; plus the chat limiter
+//   Path reset (resend option)    Chat long-press menu             sends nothing itself (next DM floods)    do_resend()
+//   Trace (path or contact)       Reach/Fleet "Trace", field test  1 per 15 s, one in flight (5-90 s wait)  do_trace()
+//   Discover ("who hears me")     Radio "Nearby", field test       1 per 60 s (zero hop)                    do_discover()
+//   Repeater stats login+status   Fleet drawer "Repeater stats"    1 per 30 s, same repeater 1 per 60 s,    repstat.cpp start()
+//                                                                  20 per hour; status only after a login
+//   Field test                    Field test page                  only trace/discover above: their limits  do_trace()/do_discover()
+// Automatic protocol replies (MeshCore, in answer to a packet addressed to us; no user action, none repeat):
+//   ACK / path return for a DM we received (one per new packet: MeshCore's seen table drops repeats)
+//   reciprocal path return for a flood PATH from a contact; return-path retry (direct, 3 s) when a contact we have a
+//   direct route to still answers by flood. Each needs a packet MAC'd with a contact's key, so it costs the sender
+//   at least the airtime it causes.
+// Never sent: forwarding (allowPacketForward = false), CLI replies (reply left empty), request replies (0 bytes),
+// keep-alives (startConnection is never called), automatic DM retries (BaseChatMesh has none: onSendTimeout only
+// marks the DM failed; any retry is a user resend through the chat limiter).
+// Backstop for everything: MeshCore's Dispatcher airtime budget (getAirtimeBudgetFactor 1.0 = at most 50 % duty).
 #include <string.h>
 #include <stdlib.h>
 #include <stdio.h>
@@ -237,7 +263,6 @@ static inline void bump_heard(void) { __atomic_add_fetch(&s_ver_heard, 1, __ATOM
 // ==== [/B] ====
 
 // ---------------- the mesh ----------------
-static void hx_mark_last_dm_failed(void);
 class HxMesh : public BaseChatMesh {
 public:
     HxMesh(mesh::Radio &radio, mesh::MillisecondClock &ms, mesh::RNG &rng, mesh::RTCClock &rtc,
@@ -379,11 +404,12 @@ public:
     void sendFloodScoped(const ContactInfo &, mesh::Packet *pkt, uint32_t delay_millis) override { capture(pkt); sendFlood(pkt, delay_millis, HX_PATH_HASH); }
     void sendFloodScoped(const mesh::GroupChannel &, mesh::Packet *pkt, uint32_t delay_millis) override { capture(pkt); sendFlood(pkt, delay_millis, HX_PATH_HASH); }
 
-    void advert(bool flood, bool have_pos, double lat, double lon) {
-        if (!node_name[0]) return;                          // never advertise before the owner names the node
+    bool advert(bool flood, bool have_pos, double lat, double lon) {
+        if (!node_name[0]) return false;                    // never advertise before the owner names the node
         mesh::Packet *pkt = have_pos ? createSelfAdvert(node_name, lat, lon) : createSelfAdvert(node_name);
-        if (!pkt) return;
+        if (!pkt) return false;
         if (flood) sendFlood(pkt, (uint32_t)1200, (uint8_t)HX_PATH_HASH); else sendZeroHop(pkt, (uint32_t)0);
+        return true;
     }
 
     // ---- MeshCore callbacks ----
@@ -412,7 +438,10 @@ protected:
         xSemaphoreTake(s_lock, portMAX_DELAY);
         for (int i = 0; i < s_msg_count; i++) {
             hx_msg_t *m = &s_msgs[(s_msg_head + HX_MSG_HIST - 1 - i) % HX_MSG_HIST];
-            if (m->outgoing && m->ack == ack && m->state == HX_ST_SENT) { m->state = HX_ST_ACKED; bump_msgs(); break; }
+            // a late ACK still counts after the deadline marked the DM failed (ack_due_ms: it really went out)
+            if (m->outgoing && m->kind == HX_MSG_DM && m->ack_due_ms && m->ack == ack && (m->state == HX_ST_SENT || m->state == HX_ST_FAILED)) {
+                m->state = HX_ST_ACKED; bump_msgs(); break;
+            }
         }
         xSemaphoreGive(s_lock);
         return checkConnectionsAck(data);
@@ -445,8 +474,9 @@ protected:
         uint8_t hops = path_len & 63;
         return SEND_TIMEOUT_BASE_MILLIS + (uint32_t)((air * DIRECT_SEND_PERHOP_FACTOR + DIRECT_SEND_PERHOP_EXTRA_MILLIS) * (hops + 1));
     }
-    // MeshCore gave up waiting for the ACK of the last DM: mark the newest still-unacked DM as failed
-    void onSendTimeout() override { hx_mark_last_dm_failed(); }
+    // MeshCore keeps ONE ACK timer (the newest DM's): a second DM sent while the first waits replaces it, and an ACK
+    // we match doesn't stop it. Each DM carries its own deadline instead (ack_due_ms, checked in dm_timeouts()).
+    void onSendTimeout() override {}
     // Contacts heard before the clock was set carry times from the RTC's built-in start date; move them
     // forward by the jump so they don't look years old (and don't get evicted first) once the clock is right.
 public:
@@ -513,10 +543,10 @@ private:
     }
 
 public:
-    int sendDm(const uint8_t pub6[6], const char *text, uint32_t &ack, uint8_t attempt = 0) {
+    int sendDm(const uint8_t pub6[6], const char *text, uint32_t &ack, uint32_t &est, uint8_t attempt = 0) {
         ContactInfo *c = lookupContactByPubKey(pub6, 6);
+        est = 0;
         if (!c) return MSG_SEND_FAILED;
-        uint32_t est;
         return sendMessage(*c, getRTCClock()->getCurrentTime(), attempt > 3 ? 3 : attempt, text, ack, est);
     }
     bool sendChan(int idx, const char *text) {
@@ -739,11 +769,11 @@ enum { C_ADVERT, C_NAME, C_CHAN, C_DM, C_TAG, C_SAVE };
 typedef struct { uint8_t op; int8_t chan; bool flag; uint8_t pub[6]; char text[HX_TEXT_MAX]; } cmd_t;
 static QueueHandle_t s_q;
 
-static void post(const cmd_t &c) { if (s_q) xQueueSend(s_q, &c, 0); }
+static bool post(const cmd_t &c) { return s_q && xQueueSend(s_q, &c, 0) == pdTRUE; }   // false: queue full (or no radio)
 extern "C" void hx_cmd_advert(bool flood) { cmd_t c = {}; c.op = C_ADVERT; c.flag = flood; post(c); }
 extern "C" void hx_cmd_set_name(const char *n) { cmd_t c = {}; c.op = C_NAME; clean_text(c.text, HX_NAME_MAX, n); post(c); }
-extern "C" void hx_cmd_send_chan(int ch, const char *t) { cmd_t c = {}; c.op = C_CHAN; c.chan = (int8_t)ch; clean_text(c.text, sizeof c.text, t); post(c); }
-extern "C" void hx_cmd_send_dm(const uint8_t p[6], const char *t) { cmd_t c = {}; c.op = C_DM; memcpy(c.pub, p, 6); clean_text(c.text, sizeof c.text, t); post(c); }
+extern "C" bool hx_cmd_send_chan(int ch, const char *t) { cmd_t c = {}; c.op = C_CHAN; c.chan = (int8_t)ch; clean_text(c.text, sizeof c.text, t); return post(c); }
+extern "C" bool hx_cmd_send_dm(const uint8_t p[6], const char *t) { cmd_t c = {}; c.op = C_DM; memcpy(c.pub, p, 6); clean_text(c.text, sizeof c.text, t); return post(c); }
 extern "C" void hx_cmd_add_hashtag(const char *t) { cmd_t c = {}; c.op = C_TAG; clean_text(c.text, HX_NAME_MAX, t); post(c); }
 extern "C" void hx_cmd_save_now(void) { cmd_t c = {}; c.op = C_SAVE; post(c); }
 
@@ -820,7 +850,7 @@ extern "C" void hx_node_sign(const uint8_t *msg, int len, uint8_t sig[64]) {   /
 
 // ==== [B] sending our messages (mesh task) ====
 #define C_RESEND 0x40                 // payload: msg id in text[0..3], reset-path flag in 'flag'
-extern "C" void hx_cmd_resend(uint32_t id, bool reset_path) { cmd_t c = {}; c.op = C_RESEND; c.flag = reset_path; memcpy(c.text, &id, 4); post(c); }
+extern "C" bool hx_cmd_resend(uint32_t id, bool reset_path) { cmd_t c = {}; c.op = C_RESEND; c.flag = reset_path; memcpy(c.text, &id, 4); return post(c); }
 static void our_pk(hx_msg_t *m, uint8_t route, uint8_t ptype) {
     m->pk.tx = true; m->pk.t_ms = ms_now(); m->pk.route = route; m->pk.ptype = ptype;
     m->pk.hash_size = HX_PATH_HASH; m->pk.rssi = NAN; m->pk.snr = NAN;
@@ -844,15 +874,16 @@ static uint32_t send_chan_msg(int chan, const char *text, uint8_t tries, uint32_
     return id;
 }
 static uint32_t send_dm_msg(const uint8_t pub[6], const char *text, uint8_t tries, uint32_t resend_ms) {
-    uint32_t ack = 0;
+    uint32_t ack = 0, est = 0;
     s_mesh->cap_on = true; s_mesh->cap_got = false;
-    int r = s_mesh->sendDm(pub, text, ack, tries);                      // attempt number = resend count (max 3)
+    int r = s_mesh->sendDm(pub, text, ack, est, tries);                 // attempt number = resend count (max 3)
     s_mesh->cap_on = false;
     bool got = r == MSG_SEND_SENT_FLOOD && s_mesh->cap_got;
     xSemaphoreTake(s_lock, portMAX_DELAY);
     hx_msg_t *m = msg_push_locked();
     m->kind = HX_MSG_DM; memcpy(m->peer, pub, 6); m->outgoing = true; m->t = s_rtc.getCurrentTime(); m->ack = ack;
     m->state = r == MSG_SEND_FAILED ? HX_ST_FAILED : HX_ST_SENT;
+    if (m->state == HX_ST_SENT) { uint32_t due = ms_now() + (est < 5000 ? 5000 : est > 600000 ? 600000 : est); m->ack_due_ms = due ? due : 1; }
     memcpy(m->from, s_mesh->node_name, HX_NAME_MAX); snprintf(m->text, sizeof m->text, "%s", text);
     m->tries = tries; m->resend_ms = resend_ms;
     our_pk(m, r == MSG_SEND_SENT_DIRECT ? ROUTE_TYPE_DIRECT : ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_TXT_MSG); if (got) m->pk.len = s_mesh->cap_len;
@@ -896,9 +927,12 @@ static void do_resend(uint32_t id, bool reset_path) {
     xSemaphoreTake(s_lock, portMAX_DELAY);
     hx_msg_t *m = msg_find_locked(id);
     if (m && m->outgoing && m->text[0] && !(m->resend_ms && now - m->resend_ms < HX_RESEND_GAP_MS) &&
-        !(m->kind == HX_MSG_DM && m->state == HX_ST_SENT)) { m->resend_ms = now; o = *m; ok = true; }
+        !(m->kind == HX_MSG_DM && m->state == HX_ST_SENT)) { o = *m; ok = true; }
     xSemaphoreGive(s_lock);
-    if (!ok || !chat_take()) return;                                // limiter: the original stays as it was
+    if (!ok || !chat_take()) return;                                // limiter: the original stays as it was (no 10 s wait)
+    xSemaphoreTake(s_lock, portMAX_DELAY);                          // only this task resends: nothing changed meanwhile
+    if ((m = msg_find_locked(id)) != NULL) m->resend_ms = now;
+    xSemaphoreGive(s_lock);
     uint8_t tries = o.tries < 250 ? o.tries + 1 : 250;
     if (o.kind == HX_MSG_CHAN) send_chan_msg(o.chan, o.text, tries, now);
     else { if (reset_path) s_mesh->resetPath(o.peer); send_dm_msg(o.peer, o.text, tries, now); }
@@ -974,6 +1008,15 @@ extern "C" int hx_get_heard(hx_heard_t *out, int max) {
 }
 // ==== [/B] ====
 
+// Advert limits (see the table at the top): written by the mesh task, read by the UI through hx_advert_wait_ms.
+static uint32_t s_adv_flood_ms, s_adv_zh_ms;            // ms clock of the last advert sent, 0 = none since boot
+static uint32_t advert_wait(bool flood) {
+    uint32_t last = __atomic_load_n(flood ? &s_adv_flood_ms : &s_adv_zh_ms, __ATOMIC_RELAXED), gap = flood ? HX_ADV_FLOOD_GAP_MS : HX_ADV_ZH_GAP_MS;
+    uint32_t el = ms_now() - last;
+    return last && el < gap ? gap - el : 0;
+}
+extern "C" uint32_t hx_advert_wait_ms(bool flood) { return advert_wait(flood); }
+
 static void handle(const cmd_t &c) {
     char text[HX_TEXT_MAX]; memcpy(text, c.text, sizeof text); text[sizeof text - 1] = 0;
     if (c.op == C_RESEND) { uint32_t id; memcpy(&id, c.text, 4); do_resend(id, c.flag); return; }   // [B]
@@ -981,12 +1024,13 @@ static void handle(const cmd_t &c) {
     if (c.op == C_DISCOVER) { do_discover(); return; }                                             // [B]
     switch (c.op) {
     case C_ADVERT: {                                   // the GPS task writes the position under s_lock (doubles can tear)
-        static uint32_t last_flood_ms;                 // a double tap must not flood the mesh twice
-        uint32_t now = (uint32_t)(esp_timer_get_time() / 1000);
-        if (c.flag && last_flood_ms && now - last_flood_ms < 30000) break;
-        if (c.flag) last_flood_ms = now ? now : 1;
+        if (advert_wait(c.flag)) break;                // a double tap must not send twice
         xSemaphoreTake(s_lock, portMAX_DELAY); bool hp = s_have_pos; double la = s_lat, lo = s_lon; xSemaphoreGive(s_lock);
-        s_mesh->advert(c.flag, hp && hx_get_share_pos(), la, lo); break; }
+        if (s_mesh->advert(c.flag, hp && hx_get_share_pos(), la, lo)) {   // only a real send starts the wait
+            uint32_t now = ms_now();
+            __atomic_store_n(c.flag ? &s_adv_flood_ms : &s_adv_zh_ms, now ? now : 1, __ATOMIC_RELAXED);
+        }
+        break; }
     case C_NAME: s_mesh->setName(text); break;
     case C_TAG: s_mesh->addHashtag(text); if (s_mesh->channels_dirty) s_mesh->saveChannels(); break;
     case C_SAVE: if (s_mesh->contacts_dirty) s_mesh->saveContacts(); if (s_mesh->channels_dirty) s_mesh->saveChannels(); break;
@@ -1023,6 +1067,7 @@ static void airtime_roll(uint32_t tx_ms, uint32_t rx_ms, uint64_t now_ms) {
 // ==== [/A] ====
 
 void hx_contacts_refresh(void);
+static void dm_timeouts(void);
 static void mesh_task(void *) {
     int64_t t_save = esp_timer_get_time(), t_ref = 0;
     uint32_t seen = (uint32_t)-1;
@@ -1039,6 +1084,8 @@ static void mesh_task(void *) {
         }
         s_mesh->loop();
         repstat_tick();                                   // [R]
+        static int64_t t_dm;
+        if (esp_timer_get_time() - t_dm > 500000) { t_dm = esp_timer_get_time(); dm_timeouts(); }
         s_rtc.tick();
         ft_mesh_poll();                                   // [FT] field test session (cheap when idle)
         int64_t now = esp_timer_get_time();
@@ -1080,12 +1127,16 @@ extern "C" bool hx_node_start(void) {
 // ---------------- snapshot reads ----------------
 extern "C" void hx_get_status(hx_status_t *o) { xSemaphoreTake(s_lock, portMAX_DELAY); *o = s_st; xSemaphoreGive(s_lock); }
 extern "C" uint32_t hx_change_counter(void) { return __atomic_load_n(&s_changes, __ATOMIC_RELAXED); }
-static void hx_mark_last_dm_failed(void) {
+// Every DM still waiting past its own ACK deadline is marked failed (mesh task, twice a second). MeshCore's single
+// timer could only fail the newest one, leaving an earlier unanswered DM "sent" for good (and never resendable).
+static void dm_timeouts(void) {
+    uint32_t now = ms_now(); bool any = false;
     xSemaphoreTake(s_lock, portMAX_DELAY);
-    for (int k = 0; k < s_msg_count; k++) {                       // newest first
+    for (int k = 0; k < s_msg_count; k++) {
         hx_msg_t *m = &s_msgs[(s_msg_head - 1 - k + HX_MSG_HIST) % HX_MSG_HIST];
-        if (m->kind == HX_MSG_DM && m->outgoing && m->state == HX_ST_SENT) { m->state = HX_ST_FAILED; bump_msgs(); break; }
+        if (m->state == HX_ST_SENT && m->ack_due_ms && (int32_t)(now - m->ack_due_ms) >= 0) { m->state = HX_ST_FAILED; any = true; }
     }
+    if (any) bump_msgs();
     xSemaphoreGive(s_lock);
 }
 extern "C" uint32_t hx_msgs_version(void) { return __atomic_load_n(&s_ver_msgs, __ATOMIC_RELAXED); }
