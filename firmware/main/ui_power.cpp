@@ -3,7 +3,7 @@
 //  - night dim: between two local hours the screen stays at the dim level (needs the clock from GPS or internet)
 //  - the first touch on a dim or dark screen only wakes it: the touch is hidden from LVGL until the finger lifts
 //  - an incoming direct message, a new alert or an update prompt wakes the screen
-//  - while the backlight is off LVGL stops drawing (its refresh timer is paused); the data ticks keep running
+//  - while the backlight is off LVGL draws nothing (invalidation is switched off); the data ticks keep running
 // Settings live in NVS "hxui": dimm, offm, diml, ngt, ngs, nge (each checked against the allowed values on load).
 #include "ui_int.h"
 #include "power_calc.h"
@@ -39,14 +39,15 @@ static uint8_t load_u8(nvs_handle_t h, const char *k, uint8_t def, const uint8_t
 // ---- backlight and drawing ----
 static void apply(uint8_t pct) {
     if (pct == p_applied) return;
-    lv_display_t *d = lv_display_get_default();
-    lv_timer_t *rt = d ? lv_display_get_refr_timer(d) : NULL;
-    if (pct && p_applied == 0 && rt) {                 // coming back from dark: draw again, everything
-        lv_timer_resume(rt);
+    // Dark: stop recording invalidated areas, so LVGL has nothing to draw. (Pausing the refresh timer does not hold
+    // in LVGL 9.3: every invalidation resumes it, and with the performance monitor built in it never pauses.)
+    // The enable is a counter, so it is only touched on the change into and out of dark.
+    if (pct && p_applied == 0) {                       // back from dark: draw everything again
+        lv_display_enable_invalidation(NULL, true);
         lv_obj_invalidate(lv_screen_active()); lv_obj_invalidate(lv_layer_top()); lv_obj_invalidate(lv_layer_sys());
     }
     hw_backlight(pct);
-    if (!pct && rt) lv_timer_pause(rt);                // dark: nothing to draw for
+    if (!pct) lv_display_enable_invalidation(NULL, false);
     p_applied = pct;
 }
 static void wake_now(void) {
@@ -229,7 +230,7 @@ void power_open_settings(lv_event_t *) {
 // Brightness slider: show the value right away; the normal level is what the screen returns to when awake.
 void power_user_brightness(uint8_t v, bool done) {
     p_normal = v < 5 ? 5 : v > 100 ? 100 : v;
-    hw_backlight(p_normal); p_applied = p_normal;
+    apply(p_normal);                                   // (also resumes drawing, should the screen have been dark)
     p_preview_until = now_ms() + (done ? 1500 : 3000);
     if (done && p_night_now) {
         char m[80]; snprintf(m, sizeof m, "Night dim is on until %02d:00: the screen stays at the dim level", p_ngt_to);
@@ -255,6 +256,10 @@ static void power_tick(lv_timer_t *) {
         state_text();
     }
     if (new_dm()) wake_now();
+    // The touch runs in event mode (GT911 interrupt). While a wake touch is hidden LVGL sees "released" and stops
+    // polling, so the lift is only seen on the panel's next interrupt; poll it here too so a missed one can't leave
+    // the filter on (that would also hide the next real touch).
+    if (p_swallow && p_touch) lv_indev_read(p_touch);
     if (t < p_preview_until) return;                                     // the slider is in charge right now
     p_state = pw_state(lv_display_get_inactive_time(NULL) / 1000, p_dim_min, p_off_min, p_can_off);
     apply(pw_level(p_state, p_normal, p_dim_pct, p_night_now));

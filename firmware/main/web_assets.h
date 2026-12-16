@@ -23,6 +23,7 @@ static const char WEB_INDEX[] = R"HX(<!doctype html>
  </div>
  <div class="card"><h3>Firmware update</h3>
   <p>Pick a Hoptics P4 app file (<code>hoptics_p4.bin</code>). After it uploads, someone must tap <b>Install</b> on the device screen. If the new version fails to start, the device goes back to the old one by itself.</p>
+  <div id="ob" class="ban" hidden><b id="obt"></b><span id="obs"></span></div>
   <input type="file" id="fw" accept=".bin"> <button id="up">Upload</button> <button id="cancel" hidden>Cancel</button>
   <progress id="prog" max="100" value="0" hidden></progress><p id="omsg" class="msg"></p>
  </div>
@@ -43,7 +44,7 @@ static const char WEB_INDEX[] = R"HX(<!doctype html>
   <table><thead><tr><th>File</th><th>Size</th><th></th></tr></thead><tbody id="ft"></tbody></table>
  </div>
  <div class="card"><h3>Live packets</h3><table><thead><tr><th>Age</th><th>Dir</th><th>Type</th><th>Hops</th><th>Via</th><th>RSSI</th><th>SNR</th><th>Bytes</th></tr></thead><tbody id="pk"></tbody></table></div>
- <div class="card"><h3>Contacts</h3><table><thead><tr><th>Name</th><th>Type</th><th>Hops</th><th>Heard</th></tr></thead><tbody id="ct"></tbody></table></div>
+ <div class="card"><h3>Contacts</h3><table><thead><tr><th>Name</th><th>Type</th><th>Hops</th><th>Heard</th><th>Repeater stats</th></tr></thead><tbody id="ct"></tbody></table></div>
 </section>
 </main>
 <script src="/app.js"></script>
@@ -54,13 +55,13 @@ static const char WEB_CSS[] = R"HX(body{margin:0;background:#0b0f14;color:#d8e1e
 header{background:#0e151d;padding:12px 16px;display:flex;gap:12px;align-items:center}header b{color:#22d3ee;font-size:20px;letter-spacing:2px}header svg{flex:none;margin-right:-4px}
 header button{margin-left:auto}#stale{color:#f2a93b;font-size:14px}main{padding:16px;max-width:1100px;margin:auto}
 .card{background:#121a24;border:1px solid #1f2c3a;border-radius:12px;padding:14px;margin-bottom:14px}
-.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:14px}.grid .card{margin:0}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:14px;margin-bottom:14px}.grid .card{margin:0}
 h2,h3{margin:0 0 8px;color:#7a8a9a;font-size:14px;letter-spacing:.05em;text-transform:uppercase}
-pre{margin:0;font:14px ui-monospace,monospace;white-space:pre-wrap}
+pre{margin:0;font:14px ui-monospace,monospace;white-space:pre-wrap;overflow-wrap:anywhere}
 table{width:100%;border-collapse:collapse;font:13px ui-monospace,monospace}th,td{text-align:left;padding:3px 6px;border-bottom:1px solid #1f2c3a}
 th{color:#7a8a9a}input{background:#0b0f14;color:#d8e1ea;border:1px solid #1f2c3a;border-radius:8px;padding:8px}
 button{background:#22d3ee;color:#0b0f14;border:0;border-radius:8px;padding:8px 14px;font-weight:600;cursor:pointer}
-button:disabled{opacity:.5}progress{width:100%;margin-top:8px}.msg{color:#f59e0b;min-height:1em}code{color:#22d3ee}a{color:#22d3ee}.row{margin:6px 0;display:flex;gap:10px;flex-wrap:wrap;align-items:center}select{background:#0b0f14;color:#d8e1ea;border:1px solid #1f2c3a;border-radius:8px;padding:8px}
+button:disabled{opacity:.5}progress{width:100%;margin-top:8px}.msg{color:#f59e0b;min-height:1em}p.msg:empty{margin:0;min-height:0}code{color:#22d3ee}.ban{display:flex;flex-direction:column;gap:2px;border:1px solid;border-radius:10px;padding:10px 14px;margin-bottom:10px}.ban b{font-size:17px}.ban span{color:#9fb0c0;font-size:14px}.ban.ok{background:#0f2a1f;border-color:#1f7a4d}.ban.ok b{color:#46e08a}.ban.warn{background:#2a220f;border-color:#8a6a1f}.ban.warn b{color:#f2a93b}.ban.bad{background:#2a1215;border-color:#8a2f3a}.ban.bad b{color:#f87171}.ban.info{background:#0f2230;border-color:#1f5a7a}.ban.info b{color:#22d3ee}a{color:#22d3ee}.row{margin:6px 0;display:flex;gap:10px;flex-wrap:wrap;align-items:center}select{background:#0b0f14;color:#d8e1ea;border:1px solid #1f2c3a;border-radius:8px;padding:8px}
 )HX";
 
 static const char WEB_JS[] = R"HX('use strict';
@@ -70,14 +71,18 @@ let timer=null,busy=false,inst=null,last=null;   // inst: an update waiting for 
 function show(logged){$('login').hidden=logged;$('dash').hidden=!logged;$('logout').hidden=!logged;
  if(logged&&!timer){tick();mload();ftload();timer=setInterval(tick,2000);} if(!logged&&timer){clearInterval(timer);timer=null;}}
 function row(tb,cells){const tr=document.createElement('tr');for(const c of cells){const td=document.createElement('td');td.textContent=c;tr.appendChild(td);}tb.appendChild(tr);}
+function dur(s){return s<3600?Math.floor(s/60)+'m':s<172800?Math.floor(s/3600)+'h':Math.floor(s/86400)+'d';}
+function rs(x){if(!x)return'';const p=[];if(x.mv)p.push((x.mv/1000).toFixed(2)+' V');p.push('up '+dur(x.up));if(x.noise)p.push('noise '+x.noise);
+ p.push(`rx ${x.rx} tx ${x.tx}`);return p.join(' \u00b7 ')+` (${ago(x.age)} ago)`;}
 function ago(s){if(s<0)return'-';if(s<90)return s+'s';if(s<5400)return Math.floor(s/60)+'m';if(s<172800)return Math.floor(s/3600)+'h';return Math.floor(s/86400)+'d';}
 async function tick(){
  if(busy)return;
  let r;try{r=await fetch('/api/status',{cache:'no-store'});}catch(e){$('stale').textContent='Connection to the device lost, retrying...';
   if(inst&&!inst.done)$('omsg').textContent=`Installing ${inst.ver}: waiting for the device to restart...`;return;}
  $('stale').textContent='';
- if(r.status===401){if(inst&&!inst.done)$('lmsg').textContent='The device restarted to install the update. Sign in again to see the result.';show(false);return;}
- const s=await r.json();
+ if(r.status===401){if(inst)$('lmsg').textContent='The device restarted (sessions end on a restart). Sign in again to see how the update went.';show(false);return;}
+ if(!r.ok){$('stale').textContent='Device busy, retrying...';return;}
+ let s;try{s=await r.json();}catch(e){return;}
  // a restart shows as uptime going back, a new restart count or a new version: settle a pending install
  if(last&&inst&&(s.up<last.up||(s.diag&&s.diag.boots!==last.boots)||s.ver!==last.ver))inst.done=s.ver===inst.ver?'ok':'old';
  last={up:s.up,boots:s.diag?s.diag.boots:-1,ver:s.ver};
@@ -85,9 +90,9 @@ async function tick(){
  $('node').textContent=`${s.name||'(unnamed)'}\nID ${s.id}\nVersion ${s.ver}\nUp ${Math.floor(s.up/3600)}h ${Math.floor(s.up/60)%60}m`;
  const R=s.radio;$('radio').textContent=`${R.ok?'SMF':'RADIO NOT FOUND'} ${R.freq} MHz / ${R.bw} kHz / SF${R.sf} / CR${R.cr}, ${R.pwr} dBm\nReceived ${R.rx}  Sent ${R.tx}  Errors ${R.err}`+(R.err?` (${R.err_weak} weak signal, ${R.err_strong} strong signal)`:``)+`\nNoise floor ${R.noise?R.noise+' dBm':'not measured yet'}\nMy airtime ${R.air.toFixed(2)}% since restart`;
  const G=s.gps;$('gps').textContent=G.fix?`Fix, ${G.sats} used of ${G.view} in view, HDOP ${G.hdop.toFixed(1)}\n${G.lat.toFixed(5)}, ${G.lon.toFixed(5)}\n${G.share?'Shared in your adverts (public)':'Not in your adverts (share GPS is off)'}`:(G.data?`Searching for a fix \u00b7 ${G.view} satellites in view`:`No GPS data (check the GPS wiring and power)`);
- $('sys').textContent=`Wi-Fi ${s.wifi.ssid} ${s.wifi.ip}\nRunning ${s.app.run}, next update to ${s.app.next}\nFree RAM ${Math.round(s.heap.int/1024)} KB (lowest ${Math.round(s.heap.int_min/1024)} KB, biggest block ${Math.round(s.heap.int_big/1024)} KB), PSRAM ${Math.round(s.heap.ps/1024)} KB`+(s.diag?`\nLast restart: ${s.diag.resets[0]||'?'} (restart #${s.diag.boots})`+(s.diag.resets.length>1?`\nBefore that: ${s.diag.resets.slice(1).join(', ')}`:'')+`\nWi-Fi drops ${s.diag.wifi_drops}, rejoins ${s.diag.rejoins}`:'');
+ $('sys').textContent=`Wi-Fi ${s.wifi.ssid} ${s.wifi.ip}${s.wifi.rssi?` (${s.wifi.rssi} dBm)`:''}\nRunning ${s.app.run}, next update to ${s.app.next}\nFree RAM ${Math.round(s.heap.int/1024)} KB (lowest ${Math.round(s.heap.int_min/1024)} KB, biggest block ${Math.round(s.heap.int_big/1024)} KB), PSRAM ${Math.round(s.heap.ps/1024)} KB`+(s.diag?`\nLast restart: ${s.diag.resets[0]||'?'} (restart #${s.diag.boots})`+(s.diag.resets.length>1?`\nBefore that: ${s.diag.resets.slice(1).join(', ')}`:'')+`\nWi-Fi drops ${s.diag.wifi_drops}, rejoins ${s.diag.rejoins}`:'');
  const pk=$('pk');pk.replaceChildren();for(const p of s.packets)row(pk,[ago(p.age),p.tx?'TX':'RX',p.type,p.hops,p.via||'-',p.tx?'':p.rssi.toFixed(0),p.tx?'':p.snr.toFixed(1),p.len]);
- const ct=$('ct');ct.replaceChildren();for(const c of s.contacts)row(ct,[c.name,c.type,c.hops===255?'flood':c.hops,ago(c.heard)]);
+ const ct=$('ct');ct.replaceChildren();for(const c of s.contacts)row(ct,[c.name,c.type,c.hops===255?'flood':c.hops,ago(c.heard),rs(c.rs)]);
  ota(s);
  if(s.mqtt){const S=s.mqtt.slots,f=x=>x.on?(x.up?`Connected, ${x.sent} packets sent`:(x.note||'Connecting...')+(x.down>60?` (down ${Math.round(x.down/60)} min)`:''))+(x.drops?`, dropped ${x.drops}x since restart`:''):'Off';
   $('m_s1').textContent='LetsMesh: '+f(S[0])+'\nCustom: '+f(S[1])+(s.mqtt.dropped?`\n${s.mqtt.dropped} packets skipped while busy`:'');}
@@ -101,17 +106,20 @@ $('m_save').addEventListener('click',async()=>{
   c_url:$('m_url').value.trim(),c_auth:Number($('m_auth').value),c_user:$('m_user').value.trim(),c_pass:$('m_pass').value,c_pass_clear:$('m_clr').checked};
  const r=await fetch('/api/mqtt',{method:'POST',headers:{'X-Hoptics':'1','Content-Type':'application/json'},body:JSON.stringify(b)});
  const j=await r.json().catch(()=>({}));$('m_msg').textContent=j.msg||('Error '+r.status);if(r.ok)mload();});
+function ban(cls,t,sub){const b=$('ob');b.hidden=!cls;if(!cls)return;b.className='ban '+cls;$('obt').textContent=t;$('obs').textContent=sub||'';$('obs').hidden=!sub;}
 function ota(s){const o=s.ota,m=$('omsg'),c=$('cancel');c.hidden=true;
  if(!o)return;
- const pend=s.app&&s.app.pend?' (new version: kept once it has run normally for 20 s)':'';
- if((o.state===2||o.state===3)&&!(inst&&inst.ver===o.ver&&!inst.done))inst={ver:o.ver,done:null};
- if(o.state===1){m.textContent=`Receiving... ${o.pct}%`;}
- else if(o.state===2){m.textContent=`Version ${o.ver} uploaded and checked. Tap Install on the device screen to finish.`;c.hidden=false;}
- else if(o.state===3){m.textContent=`Installing ${o.ver}: the device is restarting...`;}
- else if(o.state===4){inst=null;m.textContent='Update failed: '+o.note;}
- else if(inst&&inst.done==='ok'){m.textContent=`Updated: running ${s.ver}${pend}`;}
- else if(inst&&inst.done){m.textContent=`The device restarted and is running ${s.ver}: the update to ${inst.ver} did not stay, so the previous version is back.`;}
- else{inst=null;m.textContent=`Running ${s.ver}${pend}`;}   // idle (also: an upload that was cancelled or timed out)
+ // inst remembers an upload until its restart has been seen; from = the version that was running before it
+ if((o.state===2||o.state===3)&&!(inst&&inst.ver===o.ver&&!inst.done))inst={ver:o.ver,from:s.ver,done:null};
+ const ago_t=s.up<90?'just now':ago(s.up)+' ago';
+ m.textContent='';
+ if(o.state===1)ban('info',`Receiving... ${o.pct}%`);
+ else if(o.state===2){ban('warn',`Version ${o.ver} uploaded and checked`,'Tap Install on the device screen to finish (within 5 minutes), or Cancel here.');c.hidden=false;}
+ else if(o.state===3)ban('info',`Installing ${o.ver}`,'The device is restarting. This page reconnects by itself.');
+ else if(o.state===4){inst=null;ban('bad','Update failed',o.note);}
+ else if(inst&&inst.done==='ok')ban('ok',`Running ${s.ver} \u00b7 restarted ${ago_t}`,(s.app&&s.app.pend?'Started. It is kept once it has run normally for 20 s; if it fails, the device goes back by itself.':'The update installed and started cleanly.')+(inst.from&&inst.from!==s.ver?` Was ${inst.from}.`:'')+' Contacts and settings were kept.');
+ else if(inst&&inst.done)ban('bad',`The update to ${inst.ver} did not stay`,`The device restarted ${ago_t} and is running ${s.ver}: the new version failed to start, so the previous one came back.`);
+ else{inst=null;ban(null);m.textContent=`Running ${s.ver}`+(s.app&&s.app.pend?' (new version: kept once it has run normally for 20 s)':'');}   // idle (also: an upload that was cancelled or timed out)
  $('up').disabled=(o.state===1||o.state===2||o.state===3);}
 $('lf').addEventListener('submit',async e=>{e.preventDefault();$('lmsg').textContent='';
  const r=await fetch('/api/login',{method:'POST',headers:H,body:$('code').value.trim()});
@@ -124,11 +132,12 @@ $('up').addEventListener('click',()=>{const f=$('fw').files[0];if(!f){$('omsg').
  const x=new XMLHttpRequest();x.open('POST','/api/ota');x.setRequestHeader('X-Hoptics','1');x.setRequestHeader('Content-Type','application/octet-stream');
  const pr=$('prog');pr.hidden=false;pr.value=0;$('up').disabled=true;busy=true;
  x.upload.onprogress=e=>{if(e.lengthComputable)pr.value=Math.round(100*e.loaded/e.total);};
- x.onload=()=>{busy=false;pr.hidden=true;let j={};try{j=JSON.parse(x.responseText);}catch(e){}$('omsg').textContent=j.msg||('Upload failed ('+x.status+')');tick();};
- x.onerror=()=>{busy=false;pr.hidden=true;$('up').disabled=false;$('omsg').textContent='Upload interrupted.';};
+ x.onload=()=>{busy=false;pr.hidden=true;let j={};try{j=JSON.parse(x.responseText);}catch(e){}tick().then(()=>{if(x.status!==200&&x.status!==400)ban('bad','Upload failed',j.msg||('Error '+x.status));});};   // 400: the device's own failure note shows
+ x.onerror=()=>{busy=false;pr.hidden=true;$('up').disabled=false;ban('bad','Upload interrupted','Check the Wi-Fi link and try again.');};
  x.send(f);});
 async function ftload(){const r=await fetch('/api/ft',{cache:'no-store'}).catch(()=>null);const tb=$('ft');tb.replaceChildren();
- if(!r||!r.ok){$('ft_m').textContent='Could not read the list.';return;}const j=await r.json();
+ const j=r&&r.ok?await r.json().catch(()=>null):null;
+ if(!j||!Array.isArray(j.files)){$('ft_m').textContent='Could not read the list.';return;}
  $('ft_m').textContent=!j.sd?'No SD card in the device.':(j.files.length?'':'No field tests saved yet.');
  for(const f of j.files){const tr=document.createElement('tr');const a=document.createElement('td'),b=document.createElement('td'),c=document.createElement('td');
   a.textContent=f.name;b.textContent=f.size<1024?f.size+' B':Math.round(f.size/1024)+' KB';

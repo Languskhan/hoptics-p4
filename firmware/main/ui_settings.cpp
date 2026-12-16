@@ -112,7 +112,7 @@ void build_settings(lv_obj_t *pg) {
     // left column: name, screen and sound, Wi-Fi; right column: hashtag, theme, about
     lv_obj_t *c1 = box(pg, 12, 12, 440, 104, C_CARD);
     hud_label(c1, 0, 0, "NODE NAME");
-    text(c1, &hx_mono12, C_MUTE, 118, 2, "shown to the mesh");
+    text(c1, &hx_mono12, C_MUTE, 126, 2, "shown to the mesh");
     s_name_ta = field(c1, 0, 26, 214, "e.g. BLUFFS BASE", 31);
     button(c1, 222, 26, 90, 48, "Save", save_name_cb, NULL, true);
     // position in adverts: public (anyone in range, and LetsMesh's map), so it's off until the owner turns it on

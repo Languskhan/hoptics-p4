@@ -25,10 +25,12 @@ static gauge_t gauge(lv_obj_t *pg, int x, const char *title) {
         arcs[i] = a;
     }
     g.glow = arcs[0]; g.arc = arcs[1];
-    g.val = text(c, &hx_ox24, C_ACC, ax, ay + 30, "-");
+    // value and unit sit high in the ring: the opening is at the bottom, and the unit must fit inside the
+    // arc's inner edge (about 70 px wide at that height) or the stroke cuts through it
+    g.val = text(c, &hx_ox24, C_ACC, ax, ay + 19, "-");
     lv_obj_set_width(g.val, S); lv_obj_set_style_text_align(g.val, LV_TEXT_ALIGN_CENTER, 0);
-    g.unit = text(c, &hx_f14, C_DIM, ax - 20, ay + 60, "");
-    lv_obj_set_width(g.unit, S + 40); lv_obj_set_style_text_align(g.unit, LV_TEXT_ALIGN_CENTER, 0);
+    g.unit = text(c, &hx_mono12, C_DIM, ax, ay + 50, "");
+    lv_obj_set_width(g.unit, S); lv_obj_set_style_text_align(g.unit, LV_TEXT_ALIGN_CENTER, 0);
     for (int i = 0; i < 2; i++) {
         lv_obj_t *l = text(c, &hx_mono12, C_MUTE, 0, 108 + i * 15, "");
         lv_obj_set_width(l, 180); lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0); lv_label_set_long_mode(l, LV_LABEL_LONG_MODE_DOTS);
@@ -320,7 +322,7 @@ void radio_tick(const ui_ctx_t *c) {
     uint32_t ws = st.window_s < 600 ? 600 : st.window_s;                                    // >= 10 min window: no boot spike
     float pct = st.airtime_1h_ms / (ws * 10.0f);
     snprintf(v, sizeof v, pct < 1 ? "%.2f" : "%.1f", pct);
-    if (ws >= 3540) snprintf(u, sizeof u, "%% of the hour"); else snprintf(u, sizeof u, "%% of %lu min", (unsigned long)((ws + 59) / 60));
+    if (ws >= 3540) snprintf(u, sizeof u, "%% of 1h"); else snprintf(u, sizeof u, "%% of %lum", (unsigned long)((ws + 59) / 60));   // fits inside the ring
     // channel busy over the last minute (our TX + packets heard), Meshtastic's "channel utilization": busy 25 %, very busy 40 %
     uint32_t busy = (uint32_t)((uint64_t)st.chan_busy_ms * 100 / (st.chan_window_ms < 60000 ? 60000 : st.chan_window_ms));   // full minute after boot
     if (busy > 100) busy = 100;
