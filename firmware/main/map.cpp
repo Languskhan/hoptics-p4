@@ -364,10 +364,10 @@ extern "C" void map_build(lv_obj_t *page, int w, int h) {
     ft_map_attach(s_view);                           // [FT] field test points: above the tiles, under the markers
     for (int i = 0; i < NMARK; i++) {
         lv_obj_t *d = lv_obj_create(s_view); lv_obj_set_size(d, 12, 12); lv_obj_set_style_radius(d, 6, 0);
-        lv_obj_set_style_border_color(d, lv_color_hex(0x0B0F14), 0); lv_obj_set_style_border_width(d, 2, 0);
+        lv_obj_set_style_border_color(d, lv_color_hex(hx_th()->bg), 0); lv_obj_set_style_border_width(d, 2, 0);
         lv_obj_remove_flag(d, (lv_obj_flag_t)(LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE)); lv_obj_add_flag(d, LV_OBJ_FLAG_HIDDEN);
         lv_obj_t *l = lv_label_create(s_view); lv_obj_set_style_text_font(l, &hx_f14, 0);
-        lv_obj_set_style_text_color(l, MC(0xFFFFFF, text), 0); lv_obj_set_style_bg_color(l, lv_color_hex(0x0B0F14), 0);
+        lv_obj_set_style_text_color(l, MC(0xFFFFFF, text), 0); lv_obj_set_style_bg_color(l, lv_color_hex(hx_th()->bg), 0);
         lv_obj_set_style_bg_opa(l, LV_OPA_60, 0); lv_obj_set_style_pad_hor(l, 3, 0);
         lv_obj_add_flag(l, LV_OBJ_FLAG_HIDDEN);
         s_mk[i] = {d, l};
@@ -385,7 +385,7 @@ extern "C" void map_build(lv_obj_t *page, int w, int h) {
     lv_obj_set_style_bg_color(a, MC(0xFFFFFF, card), 0); lv_obj_set_style_bg_opa(a, LV_OPA_70, 0); lv_obj_set_style_pad_hor(a, 4, 0);
     lv_obj_align_to(a, s_view, LV_ALIGN_BOTTOM_RIGHT, -4, -4);     // stays on the map, not under a side panel
     s_status = lv_label_create(page); lv_obj_set_style_text_font(s_status, &hx_f16, 0);
-    lv_obj_set_style_text_color(s_status, MC(0xD8E1EA, text), 0); lv_obj_set_style_bg_color(s_status, lv_color_hex(0x0B0F14), 0);
+    lv_obj_set_style_text_color(s_status, lv_color_hex(hx_th()->text), 0); lv_obj_set_style_bg_color(s_status, lv_color_hex(hx_th()->bg), 0);
     lv_obj_set_style_bg_opa(s_status, LV_OPA_70, 0); lv_obj_set_style_pad_all(s_status, 6, 0); lv_obj_set_pos(s_status, 8, 8);
     lv_label_set_text(s_status, ""); lv_obj_add_flag(s_status, LV_OBJ_FLAG_HIDDEN);   // no empty dark box before the first tick
 
@@ -398,6 +398,26 @@ extern "C" void map_show(bool v) {
     s_visible = v;
     if (v) { s_ct_n = hx_get_contacts(s_ct, HX_CONTACTS_MAX); relayout(); }
     else { xSemaphoreTake(s_wlock, portMAX_DELAY); s_want_n = 0; xSemaphoreGive(s_wlock); }
+}
+
+// Centre on one point (Fleet: "Show on map"), at street level or closer if already zoomed in. Counts as a user
+// move, so the GPS auto-centre leaves it alone. Nonsense coordinates are ignored.
+static bool ll_ok(double lat, double lon) { return isfinite(lat) && isfinite(lon) && fabs(lat) <= 85.0511 && fabs(lon) <= 180.0; }
+extern "C" void map_focus(double lat, double lon) {
+    if (!ll_ok(lat, lon)) return;
+    center_on(lat, lon, s_z < 13 ? 13 : s_z); s_user_moved = true;
+    if (s_visible) relayout();
+}
+// Fit a box (field test track) in the view with a margin: the closest zoom (up to 16) where it all shows.
+extern "C" void map_fit(double lat1, double lon1, double lat2, double lon2) {
+    if (!ll_ok(lat1, lon1) || !ll_ok(lat2, lon2) || s_w <= 0 || s_h <= 0) return;
+    int z = 16;
+    for (; z > ZMIN; z--)
+        if (fabs(lon2px(lon2, z) - lon2px(lon1, z)) <= s_w - 160 && fabs(lat2px(lat2, z) - lat2px(lat1, z)) <= s_h - 120) break;
+    s_z = z;
+    s_cx = (lon2px(lon1, z) + lon2px(lon2, z)) / 2; s_cy = (lat2px(lat1, z) + lat2px(lat2, z)) / 2;
+    s_have_center = true; s_user_moved = true; clamp();
+    if (s_visible) relayout();
 }
 
 extern "C" void map_tick(void) {

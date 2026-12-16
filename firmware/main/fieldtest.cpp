@@ -101,7 +101,11 @@ static void log_task(void *) {
     char path[64] = "";
     for (;;) {
         ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(5000));
-        if (!buf) continue;
+        if (!buf) {                                              // no PSRAM for the rows: say so instead of "preparing"
+            xSemaphoreTake(lk(), portMAX_DELAY); uint32_t g = s_gen; bool off = s_fs.sd == FT_SD_OFF && s_fs.file[0]; xSemaphoreGive(lk());
+            if (off) sd_set(g, FT_SD_ERR, 0);
+            continue;
+        }
         xSemaphoreTake(lk(), portMAX_DELAY);
         uint32_t gen = s_gen, n = s_fs.n, written = s_fs.written; uint8_t sd = s_fs.sd;
         char file[40]; memcpy(file, s_fs.file, sizeof file); file[sizeof file - 1] = 0;
@@ -201,12 +205,13 @@ static void start_session(const ft_cfg_t &c, uint32_t now) {
         if (!t || t->type != 2) ok = false;
     }
     if (!ok) { ESP_LOGW(TAG, "start refused"); return; }
-    if (!s_log_task) xTaskCreatePinnedToCore(log_task, "ftlog", 5120, NULL, 2, &s_log_task, 0);
+    if (!s_log_task && xTaskCreatePinnedToCore(log_task, "ftlog", 5120, NULL, 2, &s_log_task, 0) != pdPASS) s_log_task = NULL;
     xSemaphoreTake(lk(), portMAX_DELAY);
     memset(&s_fs, 0, sizeof s_fs);
     s_fs.cfg = c; s_fs.state = FT_RUN; s_head = 0; s_count = 0; s_gen++; s_fs.gen = s_gen;
     ft_file_name(s_fs.file, sizeof s_fs.file, st.clock, st.clock_set, esp_random());   // clock unset: random tag
-    s_fs.sd = FT_SD_OFF;
+    s_fs.sd = s_log_task ? FT_SD_OFF : FT_SD_ERR;               // no logger task (no memory): not saving, and the UI says so
+    if (!s_log_task) s_fs.file[0] = 0;
     s_fs.seq = s_gen * 1000u;
     xSemaphoreGive(lk());
     s_t0 = now; s_next = now; s_ph = PH_IDLE; s_last_pub = 0; s_my_tr_ms = s_my_dc_ms = 0;

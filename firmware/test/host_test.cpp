@@ -8,6 +8,7 @@
 #include "../main/node.h"   // [C] heard-history helpers (pure inline functions)
 #include "../main/reach_calc.h"   // [B]
 #include "../main/fieldtest_calc.h"   // [FT]
+#include "../main/gps_nmea.h"   // [FT] GPS sentence helpers
 #include "../main/power_calc.h"   // [D] screen sleep / night dim rules
 static int fails = 0;
 #define CHECK(c, ...) do { if (!(c)) { printf("FAIL %s:%d ", __FILE__, __LINE__); printf(__VA_ARGS__); printf("\n"); fails++; } } while (0)
@@ -188,6 +189,54 @@ static void fieldtest_tests(void) {
     CHECK(!ft_trace_to(x3, 3, 2, 24, tg) && !ft_trace_to(r3, 2, 2, 24, tg) && !ft_trace_to(r3, 3, 3, 24, tg) && !ft_trace_to(r3, 0, 2, 24, tg) &&
           !ft_trace_to(r3, 25, 2, 24, tg) && !ft_trace_to(NULL, 1, 2, 24, tg), "other target, even length, bad code size or count");
     const uint8_t h1[3] = {0x11, 0x3A, 0x11}; CHECK(ft_trace_to(h1, 3, 1, 24, tg), "1-byte codes");
+    // airtime reserve: traces first, "who hears me" only gets what a full window of traces leaves over
+    CHECK(ft_trace_reserve(0, 60) == 0 && ft_trace_reserve(396, 0) == 0, "no trace / no interval: no reserve");
+    CHECK(ft_trace_reserve(396, 60) == 3960 && ft_trace_reserve(396, 30) == 7920 && ft_trace_reserve(396, 120) == 1980 &&
+          ft_trace_reserve(396, 300) == 792, "one trace per ping for 10 min");
+    CHECK(ft_trace_reserve(100, 7) == 100 * 86 && ft_trace_reserve(100, 601) == 100 && ft_trace_reserve(100, 600) == 100, "rounds up");
+    { ft_air_t al = {}, dc = {};
+      CHECK(ft_disc_fits(&al, &dc, 1000, 396, 355, 3960), "empty: fits");
+      CHECK(!ft_disc_fits(&al, &dc, 1000, 396, 355, 7920), "reserve over the budget: never");
+      CHECK(!ft_disc_fits(&al, &dc, 1000, 396, 355, FT_AIR_BUDGET_MS) && ft_disc_fits(&al, &dc, 1000, 396, 355, FT_AIR_BUDGET_MS - 355), "cap edge");
+      ft_air_add(&al, 1000, 5500);                                   // the whole log nearly full: the pair must fit too
+      CHECK(!ft_disc_fits(&al, &dc, 2000, 396, 355, 0) && ft_disc_fits(&al, &dc, 2000, 0, 355, 0), "trace + heard over the cap");
+      CHECK(ft_disc_fits(&al, &dc, 1000 + FT_AIR_WINDOW_MS, 396, 355, 0), "aged out");
+      ft_air_t f = {}; for (int i = 0; i < FT_AIR_SLOTS; i++) ft_air_add(&f, 5000 + i, 1);
+      CHECK(!ft_disc_fits(&al, &f, 6000, 0, 1, 0), "heard log full inside the window: refuse"); }
+    // property: whatever "who hears me" takes, a trace on schedule always fits when the reserve does, and the
+    // total never passes the cap (every interval, short and long routes, SF9 and slower)
+    { const uint32_t IVS[4] = {30, 60, 120, 300}, ATR[5] = {150, 396, 700, 1500, 3100}, ADC[3] = {120, 355, 900};
+      for (uint32_t iv : IVS) for (uint32_t atr : ATR) for (uint32_t adc : ADC) {
+          ft_air_t al = {}, dc = {}; uint32_t resv = ft_trace_reserve(atr, iv), last = 0; bool any = false; int missed = 0, over = 0, ndc = 0;
+          for (uint32_t t = 0x7FFFF000u; t - 0x7FFFF000u < 2u * 3600 * 1000; t += iv * 1000) {   // 2 h, across the int32 sign
+              bool due = !any || t - last + FT_DISC_SLACK_MS >= 60000u;
+              bool d = due && ft_disc_fits(&al, &dc, t, atr, adc, resv);
+              if (ft_air_fits(&al, t, atr)) ft_air_add(&al, t, atr); else missed++;
+              if (d) { ft_air_add(&al, t, adc); ft_air_add(&dc, t, adc); last = t; any = true; ndc++; }
+              if (ft_air_used(&al, t) > FT_AIR_BUDGET_MS) over++;
+          }
+          if (resv <= FT_AIR_BUDGET_MS) CHECK(missed == 0, "iv %u tr %u dc %u: %d traces missed", iv, atr, adc, missed);
+          CHECK(over == 0, "iv %u tr %u dc %u: over the cap %d times", iv, atr, adc, over);
+          if (resv + adc <= FT_AIR_BUDGET_MS) CHECK(ndc > 0, "iv %u tr %u dc %u: room left, but heard never went", iv, atr, adc);
+      } }
+    // GPS sentences (hw.cpp): strict checksum, numbers in range, hostile text refused
+    { char g1[] = "$GPGGA,123519,4807.038,N,01131.000,E,1,08,0.9,545.4,M,46.9,M,,*47";
+      CHECK(nmea_ok(g1), "good GGA");
+      char g2[] = "$GPGGA,123519,4807.038,N,01131.000,E,1,08,0.9,545.4,M,46.9,M,,*48"; CHECK(!nmea_ok(g2), "bad checksum");
+      CHECK(!nmea_ok("$GP*4") && !nmea_ok("$*00") && !nmea_ok("$GPX* 5") && !nmea_ok("$GPX*+5") && !nmea_ok("no star"), "short or loose checksum");
+      CHECK(nmea_ok("$GPX*4F") && nmea_ok("$GPX*4f") && !nmea_ok("$GPX*4G"), "hex digits either case");
+      char *f[22]; int n = nmea_split(g1, f, 22);
+      CHECK(n == 15 && !strcmp(f[0], "$GPGGA") && !strcmp(f[2], "4807.038") && !strcmp(f[14], ""), "split %d", n);
+      char many[200] = "$X"; for (int i = 0; i < 60; i++) strcat(many, ",");
+      CHECK(nmea_split(many, f, 22) == 22, "split stops at max");
+      CHECK(fabs(nmea_deg("4807.038", "N", 90) - 48.1173) < 1e-4 && fabs(nmea_deg("01131.000", "W", 180) + 11.516667) < 1e-5, "deg");
+      CHECK(fabs(nmea_deg("3834.8960", "N", 90) - 38.58160) < 1e-5 && fabs(nmea_deg("12129.6640", "W", 180) + 121.49440) < 1e-5, "Sacramento");
+      const char *bad[] = {"", "123", "1e99", "nan0", "infinity", "-4807.038", "+4807.038", "4860.000", "18100.0", "4807.0x8", " 4807.0", NULL};
+      for (int i = 0; bad[i]; i++) CHECK(isnan(nmea_deg(bad[i], "N", 90)) && isnan(nmea_deg(bad[i], "E", 180)), "refused %s", bad[i]);
+      CHECK(isnan(nmea_deg("9000.001", "N", 90)) && !isnan(nmea_deg("9000.000", "N", 90)) && isnan(nmea_deg("18000.01", "E", 180)), "range edge");
+      CHECK(isnan(nmea_deg("4807.038", "", 90)) && isnan(nmea_deg("4807.038", "X", 90)) && isnan(nmea_deg("4807.038", NULL, 90)) && isnan(nmea_deg(NULL, "N", 90)), "hemisphere");
+      CHECK(nmea_dig2("09") == 9 && nmea_dig2("9a") == -1 && nmea_dig2("") == -1, "dig2");
+      CHECK(days_from_civil(1970, 1, 1) == 0 && days_from_civil(2026, 12, 16) == 20803 && days_from_civil(2000, 3, 1) == 11017, "civil days"); }
 }
 // ==== [/FT] ====
 

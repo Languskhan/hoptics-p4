@@ -28,6 +28,7 @@
 #include "hw.h"
 #include "node.h"
 #include "fieldtest.h"   // [FT]
+#include "gps_nmea.h"
 
 static const char *TAG = "HW";
 
@@ -172,32 +173,6 @@ void hw_beep(uint16_t hz, uint16_t ms) {
 }
 
 // ---------------- GPS (UART1 header) ----------------
-static bool nmea_ok(const char *s) {
-    const char *star = strchr(s, '*');
-    if (!star || star - s < 2 || strlen(star) < 3) return false;
-    uint8_t c = 0; for (const char *p = s + 1; p < star; p++) c ^= (uint8_t)*p;
-    char hx[3] = {star[1], star[2], 0}; char *end = NULL; long v = strtol(hx, &end, 16);
-    return end == hx + 2 && v == c;
-}
-static int split(char *s, char **f, int max) {
-    int n = 0; char *star = strchr(s, '*'); if (star) *star = 0;
-    f[n++] = s;
-    for (char *p = s; *p && n < max; p++) if (*p == ',') { *p = 0; f[n++] = p + 1; }
-    return n;
-}
-static double nmea_deg(const char *v, const char *h) {
-    if (!v || strlen(v) < 4) return NAN;
-    double raw = atof(v); int deg = (int)(raw / 100);
-    double d = deg + (raw - deg * 100) / 60.0;
-    return (h && (*h == 'S' || *h == 'W')) ? -d : d;
-}
-static int dig2(const char *p) { return (p[0] >= '0' && p[0] <= '9' && p[1] >= '0' && p[1] <= '9') ? (p[0] - '0') * 10 + (p[1] - '0') : -1; }
-// days since 1970-01-01 for a proleptic Gregorian date (Howard Hinnant's algorithm)
-static int64_t days_from_civil(int y, unsigned m, unsigned d) {
-    y -= m <= 2; const int64_t era = (y >= 0 ? y : y - 399) / 400; const unsigned yoe = (unsigned)(y - era * 400);
-    const unsigned doy = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + d - 1; const unsigned doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    return era * 146097 + (int64_t)doe - 719468;
-}
 
 static void gps_task(void *) {
     static const int bauds[] = {9600, 38400, 115200, 57600, 4800};
@@ -234,10 +209,11 @@ static void gps_task(void *) {
                     line[ll] = 0;
                     if (ll > 6 && line[0] == '$' && nmea_ok(line)) {
                         last_ok = esp_timer_get_time();
-                        char *f[22]; int n = split(line, f, 22); const char *type = f[0] + 3;
+                        char *f[22]; int n = nmea_split(line, f, 22); const char *type = f[0] + 3;
                         if (!strcmp(type, "GGA") && n >= 10) {
                             fix = atoi(f[6]); sats = atoi(f[7]); hdop = (float)atof(f[8]);
-                            lat = nmea_deg(f[2], f[3]); lon = nmea_deg(f[4], f[5]);
+                            if (!(hdop >= 0 && hdop < 100)) hdop = 99;                  // "nan", "inf", junk: unknown
+                            lat = nmea_deg(f[2], f[3], 90); lon = nmea_deg(f[4], f[5], 180);
                             bool ok = fix > 0 && !isnan(lat) && !isnan(lon);
                             hx_node_set_position(ok, ok ? lat : 0, ok ? lon : 0, (uint8_t)(sats < 0 ? 0 : sats > 99 ? 99 : sats), hdop);
                             ft_set_alt(ok && f[9][0] ? (float)atof(f[9]) : NAN);   // [FT] altitude (m) for field test samples
@@ -247,8 +223,8 @@ static void gps_task(void *) {
                             if (f[0][1] == 'G' && f[0][2] == 'P') gp_view = v; else gl_view = v;   // $GPGSV vs $GLGSV/$GAGSV/$BDGSV...
                             int tot = gp_view + gl_view; hx_node_set_gps_link(true, (uint8_t)(tot > 99 ? 99 : tot));
                         } else if (!strcmp(type, "RMC") && n >= 10 && f[2][0] == 'A' && strlen(f[1]) >= 6 && strlen(f[9]) == 6) {
-                            int hh = dig2(f[1]), mi = dig2(f[1] + 2), ss = dig2(f[1] + 4);
-                            int dd = dig2(f[9]), mo = dig2(f[9] + 2), yy = dig2(f[9] + 4);
+                            int hh = nmea_dig2(f[1]), mi = nmea_dig2(f[1] + 2), ss = nmea_dig2(f[1] + 4);
+                            int dd = nmea_dig2(f[9]), mo = nmea_dig2(f[9] + 2), yy = nmea_dig2(f[9] + 4);
                             if (hh >= 0 && hh < 24 && mi >= 0 && mi < 60 && ss >= 0 && ss < 61 && dd >= 1 && dd <= 31 && mo >= 1 && mo <= 12 && yy >= 0) {
                                 int64_t t = days_from_civil(2000 + yy, (unsigned)mo, (unsigned)dd) * 86400 + hh * 3600 + mi * 60 + ss;
                                 static int64_t last_set = 0;
@@ -285,7 +261,10 @@ bool hw_sd_mount(void) {
     if (!m || xSemaphoreTake(m, pdMS_TO_TICKS(15000)) != pdTRUE) return s_sd_ok;
     if (s_sd_ok) { xSemaphoreGive(m); return true; }
     esp_vfs_fat_sdmmc_mount_config_t mc = {};
-    mc.format_if_mount_failed = false; mc.max_files = 4; mc.allocation_unit_size = 16 * 1024;
+    // Open at once, at most: a map tile (read or write, never both), the field test CSV, one web download or tile,
+    // = 3; 6 leaves room. Each slot is a FIL with a 4 KB sector buffer (FATFS_SECTOR_4096), in PSRAM
+    // (FATFS_ALLOC_PREFER_EXTRAM): about 8 KB more than 4 slots.
+    mc.format_if_mount_failed = false; mc.max_files = 6; mc.allocation_unit_size = 16 * 1024;
     sdmmc_slot_config_t sc = SDMMC_SLOT_CONFIG_DEFAULT();
     sc.clk = (gpio_num_t)HX_PIN_SD_CLK; sc.cmd = (gpio_num_t)HX_PIN_SD_CMD; sc.d0 = (gpio_num_t)HX_PIN_SD_D0; sc.width = 1;
     sc.flags |= SDMMC_SLOT_FLAG_INTERNAL_PULLUP;
