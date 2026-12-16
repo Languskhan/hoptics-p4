@@ -18,3 +18,7 @@ g++ -std=c++17 -g -fsanitize=address,undefined -fno-sanitize-recover=all -Wall -
 T=$(mktemp /tmp/hx_repstat_test.XXXXXX)
 g++ -std=c++17 -g -fsanitize=address,undefined -fno-sanitize-recover=all -Wall -Wextra repstat_test.cpp -o "$T"
 "$T"; rc=$?; rm -f "$T"; [ $rc -eq 0 ] || exit $rc
+# MQTT observer formats (URL checks, token, JSON escaping and bounds)
+T=$(mktemp /tmp/hx_mqtt_test.XXXXXX)
+g++ -std=c++17 -g -fsanitize=address,undefined -fno-sanitize-recover=all -Wall -Wextra mqtt_test.cpp -o "$T"
+"$T"; rc=$?; rm -f "$T"; [ $rc -eq 0 ] || exit $rc

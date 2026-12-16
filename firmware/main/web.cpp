@@ -188,6 +188,7 @@ extern "C" void web_ota_confirm(bool install) {
     lock_init(); xSemaphoreTake(s_lock, portMAX_DELAY);
     bool ready = s_ota.state == OTA_CONFIRM && esp_timer_get_time() <= s_ota_deadline && s_ota_part;
     const esp_partition_t *part = s_ota_part;
+    char ver[sizeof s_ota.version]; strlcpy(ver, s_ota.version, sizeof ver);
     // Claim the state now, under the lock, so no cancel or new upload can slip in before the restart
     if (ready && install) { s_ota.state = OTA_INSTALLING; s_ota.note[0] = 0; }
     xSemaphoreGive(s_lock);
@@ -195,7 +196,7 @@ extern "C" void web_ota_confirm(bool install) {
     if (!install) { ota_set(OTA_IDLE, ""); return; }
     esp_err_t e = esp_ota_set_boot_partition(part);
     if (e != ESP_OK) { ota_set(OTA_FAILED, "Could not select the new version"); return; }
-    ESP_LOGW(TAG, "installing %s, restarting", s_ota.version);
+    ESP_LOGW(TAG, "installing %s, restarting", ver);
     hx_cmd_save_now();                                           // flush contacts/channels first
     xTaskCreate(restart_task, "rst", 2048, NULL, 5, NULL);
 }
@@ -271,7 +272,8 @@ static const char *ctype(uint8_t t) { static const char *n[] = {"?", "Chat", "Re
 static inline double F(double x) { return isfinite(x) ? x : 0; }   // JSON has no NaN/Inf
 static esp_err_t h_status(httpd_req_t *r) {
     if (!session_ok(r)) return deny(r);
-    const size_t CAP = 16384;
+    // Worst case is about 21 KB: 40 contacts whose (hostile) names escape 6x, each with repeater stats, + 20 packets.
+    const size_t CAP = 32768;
     char *b = (char *)heap_caps_malloc(CAP, MALLOC_CAP_SPIRAM);
     hx_pkt_t *pk = (hx_pkt_t *)heap_caps_malloc(sizeof(hx_pkt_t) * 20, MALLOC_CAP_SPIRAM);
     hx_contact_t *ct = (hx_contact_t *)heap_caps_malloc(sizeof(hx_contact_t) * 40, MALLOC_CAP_SPIRAM);
@@ -288,7 +290,7 @@ static esp_err_t h_status(httpd_req_t *r) {
     jp(&j, ",\"radio\":{\"ok\":%s,\"freq\":%.3f,\"bw\":%.1f,\"sf\":%u,\"cr\":%u,\"pwr\":%d,\"rx\":%lu,\"tx\":%lu,\"err\":%lu,\"err_weak\":%lu,\"err_strong\":%lu,\"noise\":%d,\"air\":%.3f}",
        st.radio_ok ? "true" : "false", F(st.freq), F(st.bw), st.sf, st.cr, st.tx_power, (unsigned long)st.rx, (unsigned long)st.tx, (unsigned long)st.rx_err, (unsigned long)st.rx_err_weak, (unsigned long)st.rx_err_strong, st.noise_floor, F(air));
     jp(&j, ",\"gps\":{\"data\":%s,\"view\":%u,\"fix\":%s,\"sats\":%u,\"hdop\":%.1f,\"lat\":%.6f,\"lon\":%.6f,\"share\":%s}", st.gps_data ? "true" : "false", st.gps_view, st.gps_fix ? "true" : "false", st.sats, F(st.hdop), st.gps_fix ? F(st.lat) : 0.0, st.gps_fix ? F(st.lon) : 0.0, hx_get_share_pos() ? "true" : "false");
-    jp(&j, ",\"wifi\":{\"ssid\":"); js(&j, ns.ssid); jp(&j, ",\"ip\":"); js(&j, ns.ip); jp(&j, "}");
+    jp(&j, ",\"wifi\":{\"ssid\":"); js(&j, ns.ssid); jp(&j, ",\"ip\":"); js(&j, ns.ip); jp(&j, ",\"rssi\":%d}", ns.rssi);
     jp(&j, ",\"heap\":{\"int\":%u,\"ps\":%u,\"int_min\":%u,\"int_big\":%u}", (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
        (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM), (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL),
        (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
@@ -327,7 +329,9 @@ static esp_err_t h_status(httpd_req_t *r) {
         jp(&j, "}");
     }
     jp(&j, "]}");
-    esp_err_t e = send_json(r, NULL, b);
+    // never send cut-off JSON (it would break the whole page): a full buffer means it didn't fit
+    esp_err_t e = j.o + 1 < CAP ? send_json(r, NULL, b) : send_json(r, "503 Service Unavailable", "{}");
+    if (j.o + 1 >= CAP) ESP_LOGW(TAG, "status did not fit in %u bytes", (unsigned)CAP);
     free(b); free(pk); free(ct);
     return e;
 }
@@ -417,7 +421,7 @@ static esp_err_t h_ft_list(httpd_req_t *r) {
     jp(&j, "{\"sd\":%s,\"files\":[", hw_sd_ok() ? "true" : "false");
     for (int i = 0; i < n; i++) { jp(&j, "%s{\"name\":", i ? "," : ""); js(&j, f[i].name); jp(&j, ",\"size\":%lu}", (unsigned long)f[i].size); }
     jp(&j, "]}");
-    esp_err_t e = send_json(r, NULL, b);
+    esp_err_t e = j.o + 1 < 6144 ? send_json(r, NULL, b) : send_json(r, "503 Service Unavailable", "{}");   // 64 x ~50 B fits
     free(f); free(b);
     return e;
 }
@@ -442,7 +446,8 @@ static esp_err_t h_ft_file(httpd_req_t *r) {
         total += (uint32_t)k;
         if ((e = httpd_resp_send_chunk(r, buf, (ssize_t)k)) != ESP_OK) break;
     }
-    fclose(fp); free(buf);
+    if (e == ESP_OK && ferror(fp)) e = ESP_FAIL;      // card pulled mid-file: drop the connection, so the browser
+    fclose(fp); free(buf);                            // reports a failed download instead of saving a cut-off CSV
     if (e == ESP_OK) e = httpd_resp_send_chunk(r, NULL, 0);
     return e;
 }
@@ -618,6 +623,8 @@ extern "C" void web_start(void) {
         {"/api/mqtt", HTTP_GET, h_mqtt_get, NULL}, {"/api/tile", HTTP_GET, h_tile, NULL}, {"/api/mqtt", HTTP_POST, h_mqtt_post, NULL},
         {"/api/ft", HTTP_GET, h_ft_list, NULL}, {"/api/ft/file", HTTP_GET, h_ft_file, NULL},   // [FT]
     };
-    for (size_t i = 0; i < sizeof U / sizeof U[0]; i++) httpd_register_uri_handler(s_srv, &U[i]);
+    static_assert(sizeof U / sizeof U[0] <= 15, "raise max_uri_handlers");
+    for (size_t i = 0; i < sizeof U / sizeof U[0]; i++)
+        if (httpd_register_uri_handler(s_srv, &U[i]) != ESP_OK) ESP_LOGE(TAG, "handler %s not registered", U[i].uri);
     ESP_LOGI(TAG, "dashboard on https port 443");
 }

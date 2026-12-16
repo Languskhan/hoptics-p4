@@ -151,6 +151,9 @@ static bool start_slot(int i, const hx_status_t &st) {
         url = s_run.c_url; auth = s_run.c_auth;
         if (!mqttfmt::url_ok(url, host, sizeof host)) { note(i, "Server address is not set"); return false; }
     }
+    // Each client needs its task stack (6 KB) and two 2 KB buffers in internal RAM (TLS itself lives in PSRAM).
+    // Wait for room rather than squeezing Wi-Fi, the dashboard and the Region fetch: the loop retries every second.
+    if (heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) < 24 * 1024) { note(i, "Low on memory, will retry"); return false; }
     char user[80] = "", lwt[512];
     char cid[40]; snprintf(cid, sizeof cid, "hoptics_%.16s", s_pubhex);
     const char *pass = NULL;
@@ -195,6 +198,7 @@ static bool start_slot(int i, const hx_status_t &st) {
 static void mqtt_task(void *) {
     char *json = (char *)heap_caps_malloc(2048, MALLOC_CAP_SPIRAM);
     mqtt_pkt_t *p = (mqtt_pkt_t *)heap_caps_malloc(sizeof(mqtt_pkt_t), MALLOC_CAP_SPIRAM);
+    if (!json || !p) { ESP_LOGE(TAG, "no memory, observer off"); free(json); free(p); s_running_any = false; vTaskDelete(NULL); return; }
     int64_t last_status = 0;
     for (;;) {
         bool got = xQueueReceive(s_q, p, pdMS_TO_TICKS(1000)) == pdTRUE;
@@ -254,7 +258,7 @@ static void mqtt_task(void *) {
         }
         s_running_any = (s_slot[0].c || s_slot[1].c);
 
-        if (got && json && s_running_any) {
+        if (got && s_running_any) {
             struct timeval tv; gettimeofday(&tv, NULL);
             size_t n = mqttfmt::packet_json(json, 2048, st.name, s_pubhex, tv.tv_sec, tv.tv_usec, p->raw, p->len, p->ptype, p->direct,
                                             p->payload_len, p->tx, p->snr, p->rssi, p->score, p->hash, p->path, p->hops, p->hash_size);
