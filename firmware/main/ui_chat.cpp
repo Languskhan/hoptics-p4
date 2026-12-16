@@ -188,7 +188,9 @@ static void bubble(const hx_msg_t *m, const hx_status_t *st, uint32_t now_ms) {
         int nb = m->heard_n < 3 ? m->heard_n : 3;
         for (int i = 0; i < nb && o > 0 && o < (int)sizeof t; i++) {
             const char *nm = reach_hash_name(m->heard_by[i], 2);
-            if (nm) o += snprintf(t + o, sizeof t - o, "%s%.10s", i ? ", " : " (", nm);
+            char cut[12] = "";
+            if (nm) { size_t k = strnlen(nm, 10); while (k && ((unsigned char)nm[k] & 0xC0) == 0x80) k--; memcpy(cut, nm, k); cut[k] = 0; }   // whole letters only
+            if (nm) o += snprintf(t + o, sizeof t - o, "%s%s", i ? ", " : " (", cut);
             else o += snprintf(t + o, sizeof t - o, "%s%02X%02X", i ? ", " : " (", m->heard_by[i][0], m->heard_by[i][1]);
         }
         if (nb && o > 0 && o < (int)sizeof t) snprintf(t + o, sizeof t - o, "%s)", m->heard_n > nb ? ", \xE2\x80\xA6" : "");
@@ -446,9 +448,19 @@ void chat_tick(const ui_ctx_t *c) {
         if (nl != s_name_len) { s_name_len = nl; counter_update(); }
     }
     if (s_pressing && (uint32_t)c->now_ms - s_press_ms > 5000) s_pressing = false;   // never stay stuck
-    // rebuild at most once a second (heard-by updates can arrive in bursts), at once when the page opens
-    static uint64_t t_last;
+    // rebuild at most once a second (heard-by updates can arrive in bursts), at once when the page opens, and only
+    // the parts whose data changed: the open conversation (its messages' ids, states, heard-by) and the list (newest id)
+    static uint64_t t_last; static uint32_t sig_view, sig_list;
     if ((c->page_new || (c->msgs_v != v_msgs && c->now_ms - t_last >= 1000)) && !s_pressing) {
-        v_msgs = c->msgs_v; t_last = c->now_ms; chat_render(); chat_list_render();
+        v_msgs = c->msgs_v; t_last = c->now_ms;
+        uint32_t sv = 2166136261u;
+        for (int i = 0; i < s_n; i++) if (msg_in_conv(&s_buf[i])) {
+            const hx_msg_t *m = &s_buf[i];
+            uint32_t w[3] = { m->id, (uint32_t)m->state | (uint32_t)m->heard << 8 | (uint32_t)m->heard_n << 16 | (uint32_t)m->resent << 24, (uint32_t)c->st.clock_set };
+            for (int k = 0; k < 3; k++) sv = (sv ^ w[k]) * 16777619u;
+        }
+        uint32_t sl = s_n ? s_buf[s_n - 1].id : 0;
+        if (c->page_new || sv != sig_view) { sig_view = sv; chat_render(); }
+        if (c->page_new || sl != sig_list) { sig_list = sl; chat_list_render(); }
     }
 }
