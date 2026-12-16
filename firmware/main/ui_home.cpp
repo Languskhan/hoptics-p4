@@ -314,7 +314,7 @@ static void kpis_render(const hx_status_t *st) {
     if (s_ops.nf_avg) snprintf(b, sizeof b, "usual %d", s_ops.nf_avg); else snprintf(b, sizeof b, "learning normal");
     set_text_if(h_k[2].sub, b);
 
-    float pct = st->window_s ? st->airtime_1h_ms / (st->window_s * 10.0f) : 0;
+    float pct = st->airtime_1h_ms / ((st->window_s < 600 ? 600 : st->window_s) * 10.0f);   // >= 10 min window: no boot spike
     snprintf(b, sizeof b, pct < 1 ? "%.2f" : "%.1f", pct); set_text_if(h_k[3].val, b); set_text_if(h_k[3].unit, "%");
     text_color_if(h_k[3].val, pct > 10 ? C_BAD : pct > 5 ? C_WARN : C_ACC);
     if (st->window_s >= 3540) snprintf(b, sizeof b, "airtime \xC2\xB7 1 h"); else snprintf(b, sizeof b, "airtime \xC2\xB7 %lu min", (unsigned long)(st->window_s / 60 + 1));

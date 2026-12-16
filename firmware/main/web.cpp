@@ -305,7 +305,7 @@ static esp_err_t h_status(httpd_req_t *r) {
     jp(&j, ",\"packets\":[");
     for (int i = 0; i < pn; i++) {
         const hx_pkt_t *p = &pk[i];
-        jp(&j, "%s{\"age\":%lu,\"tx\":%s,\"type\":\"%s\",\"hops\":%u,\"via\":", i ? "," : "", (unsigned long)((now_ms - p->t_ms) / 1000), p->tx ? "true" : "false", ptype(p->ptype), p->hops);
+        jp(&j, "%s{\"age\":%lu,\"tx\":%s,\"type\":\"%s\",\"hops\":%u,\"via\":", i ? "," : "", (unsigned long)(((uint32_t)now_ms - p->t_ms) / 1000), p->tx ? "true" : "false", ptype(p->ptype), p->hops);
         js(&j, p->via); jp(&j, ",\"rssi\":%.1f,\"snr\":%.2f,\"len\":%u}", F(p->rssi), F(p->snr), p->len);
     }
     int cn = hx_get_contacts(ct, 40);

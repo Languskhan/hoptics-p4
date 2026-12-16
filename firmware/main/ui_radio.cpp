@@ -56,7 +56,7 @@ static gauge_t gauge(lv_obj_t *pg, int x, const char *title) {
     lv_obj_set_width(g.unit, S + 40); lv_obj_set_style_text_align(g.unit, LV_TEXT_ALIGN_CENTER, 0);
     for (int i = 0; i < 2; i++) {
         lv_obj_t *l = text(c, &hx_mono12, C_MUTE, 0, 108 + i * 15, "");
-        lv_obj_set_width(l, 180); lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0); lv_label_set_long_mode(l, LV_LABEL_LONG_CLIP);
+        lv_obj_set_width(l, 180); lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0); lv_label_set_long_mode(l, LV_LABEL_LONG_DOT);
         if (i) g.foot2 = l; else g.foot = l;
     }
     return g;
@@ -290,13 +290,13 @@ void radio_tick(const ui_ctx_t *c) {
     gauge_set(&r_g[0], st.noise_floor ? (st.noise_floor + 130) * 25 : 0, !st.noise_floor ? C_MUTE : noisy ? C_WARN : C_ACC, v, "dBm",
               "range -130 \xE2\x80\xA6 -90", f2, C_MUTE);
     // my airtime in the last hour, on a 0..10 % scale
-    float pct = st.window_s ? st.airtime_1h_ms / (st.window_s * 10.0f) : 0;
+    float pct = st.airtime_1h_ms / ((st.window_s < 600 ? 600 : st.window_s) * 10.0f);       // >= 10 min window: no boot spike
     snprintf(v, sizeof v, pct < 1 ? "%.2f" : "%.1f", pct);
     if (st.window_s >= 3540) snprintf(u, sizeof u, "%% of the hour"); else snprintf(u, sizeof u, "%% of %lu min", (unsigned long)(st.window_s / 60 + 1));
     // channel busy over the last minute (our TX + packets heard), Meshtastic's "channel utilization": busy 25 %, very busy 40 %
-    uint32_t busy = st.chan_window_ms ? (uint32_t)((uint64_t)st.chan_busy_ms * 100 / st.chan_window_ms) : 0;
+    uint32_t busy = (uint32_t)((uint64_t)st.chan_busy_ms * 100 / (st.chan_window_ms < 60000 ? 60000 : st.chan_window_ms));   // full minute after boot
     if (busy > 100) busy = 100;
-    snprintf(f2, sizeof f2, "channel busy %lu %% (1 min)", (unsigned long)busy);
+    snprintf(f2, sizeof f2, "busy %lu %% \xC2\xB7 1 min", (unsigned long)busy);
     gauge_set(&r_g[1], (int)(pct * 100), pct > 10 ? C_BAD : pct > 5 ? C_WARN : C_GOOD, v, u, "my TX \xC2\xB7 scale 0-10 %", f2,
               busy >= 40 ? C_BAD : busy >= 25 ? C_WARN : C_MUTE);
     // link quality: share of received frames that decoded
@@ -304,7 +304,7 @@ void radio_tick(const ui_ctx_t *c) {
     int q = tot ? (int)((uint64_t)st.rx * 1000 / tot) : 0;
     if (tot) snprintf(v, sizeof v, "%d", (q + 5) / 10); else snprintf(v, sizeof v, "-");
     snprintf(f, sizeof f, "%lu rx", (unsigned long)st.rx);
-    snprintf(f2, sizeof f2, "%lu weak \xC2\xB7 %lu strong err", (unsigned long)st.rx_err_weak, (unsigned long)st.rx_err_strong);
+    snprintf(f2, sizeof f2, "err %lu weak \xC2\xB7 %lu strong", (unsigned long)st.rx_err_weak, (unsigned long)st.rx_err_strong);
     gauge_set(&r_g[2], q, !tot ? C_MUTE : q >= 900 ? C_GOOD : q >= 700 ? C_WARN : C_BAD, v, "% decoded", f, f2, C_MUTE);
     // live settings
     snprintf(f, sizeof f, "FREQ %.3f MHz", st.freq); set_text_if(r_set[0], f);
