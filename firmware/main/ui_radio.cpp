@@ -172,7 +172,7 @@ void build_radio(lv_obj_t *pg) {
     lv_obj_set_style_line_dash_width(fl, 4, 0); lv_obj_set_style_line_dash_gap(fl, 3, 0);
     static const struct { int db; const char *t; } yl[3] = {{10, "+10"}, {0, "0"}, {-7, "-7"}};
     for (int i = 0; i < 3; i++) text(sc, &hx_mono12, i == 2 ? C_BAD : C_MUTE, SNR_N * 7 + 6, snr_y((float)yl[i].db) - 8, yl[i].t);
-    lv_obj_t *ex = text(sc, &hx_f14, C_DIM, 0, 80, "Below the dashed line (-7 dB) the link is weak");
+    lv_obj_t *ex = text(sc, &hx_f14, C_DIM, 0, 80, "Under the dashed line (-7 dB) = weak link");
     lv_obj_set_width(ex, 318); lv_label_set_long_mode(ex, LV_LABEL_LONG_DOT);
 
     // row 3: packet log, fixed rows updated in place; tap a row for its details
