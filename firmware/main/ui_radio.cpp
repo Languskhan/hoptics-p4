@@ -201,7 +201,8 @@ void build_radio(lv_obj_t *pg) {
         lv_obj_set_style_border_width(r->bar, 0, 0); no_click(r->bar);
         lv_obj_add_flag(o, LV_OBJ_FLAG_HIDDEN);
     }
-    lv_label_set_text(r_log[0].type, "Listening on SMF...");
+    hx_status_t st; hx_get_status(&st);
+    lv_label_set_text(r_log[0].type, st.radio_ok ? "Listening on SMF..." : "No radio: nothing to hear");
     lv_obj_clear_flag(r_log[0].row, LV_OBJ_FLAG_HIDDEN);
 }
 
@@ -272,15 +273,20 @@ void radio_tick(const ui_ctx_t *c) {
             if (best > -100) a.snr = (int8_t)(best > 30 ? 30 : best < -30 ? -30 : best);
             else if (a.n) a.snr = -6;                                    // heard, but the packet left the history already
         }
-        r_last_rx = st.rx; r_last_tx = st.tx; r_last_cap_ms = (uint32_t)c->now_ms; r_have_last = true;
+        // next second starts after the newest packet seen (not after now_ms: a packet logged after the snapshot
+        // but before now_ms was read would otherwise be skipped)
+        if (c->pn) r_last_cap_ms = c->pk[0].t_ms; else if (!r_have_last) r_last_cap_ms = (uint32_t)c->now_ms;
+        r_last_rx = st.rx; r_last_tx = st.tx; r_have_last = true;
         r_act[r_act_head] = a; r_act_head = (r_act_head + 1) % ACT_COLS;
-        if (s_page == P_RADIO && !c->page_new) act_shift_in(&a);
     }
     if (s_page != P_RADIO) return;
-    if (c->page_new) act_redraw_all();
-    if (c->changed || c->page_new || (c->second && !st.clock_set)) radio_log(c);
-    if (c->changed || c->page_new) radio_snr(c);
-    if (!c->second && !c->page_new) return;
+    static bool was_cov; bool cov = ui_covered(), fresh = c->page_new || (was_cov && !cov);   // redraw all once uncovered
+    was_cov = cov;
+    if (cov) return;
+    if (fresh) act_redraw_all(); else if (c->second) act_shift_in(&r_act[(r_act_head + ACT_COLS - 1) % ACT_COLS]);
+    if (c->changed || fresh || (c->second && !st.clock_set)) radio_log(c);
+    if (c->changed || fresh) radio_snr(c);
+    if (!c->second && !fresh) return;
 
     char v[24], u[32], f[64], f2[40];
     // noise floor, -130..-90 dBm
@@ -290,9 +296,10 @@ void radio_tick(const ui_ctx_t *c) {
     gauge_set(&r_g[0], st.noise_floor ? (st.noise_floor + 130) * 25 : 0, !st.noise_floor ? C_MUTE : noisy ? C_WARN : C_ACC, v, "dBm",
               "range -130 \xE2\x80\xA6 -90", f2, C_MUTE);
     // my airtime in the last hour, on a 0..10 % scale
-    float pct = st.airtime_1h_ms / ((st.window_s < 600 ? 600 : st.window_s) * 10.0f);       // >= 10 min window: no boot spike
+    uint32_t ws = st.window_s < 600 ? 600 : st.window_s;                                    // >= 10 min window: no boot spike
+    float pct = st.airtime_1h_ms / (ws * 10.0f);
     snprintf(v, sizeof v, pct < 1 ? "%.2f" : "%.1f", pct);
-    if (st.window_s >= 3540) snprintf(u, sizeof u, "%% of the hour"); else snprintf(u, sizeof u, "%% of %lu min", (unsigned long)(st.window_s / 60 + 1));
+    if (ws >= 3540) snprintf(u, sizeof u, "%% of the hour"); else snprintf(u, sizeof u, "%% of %lu min", (unsigned long)((ws + 59) / 60));
     // channel busy over the last minute (our TX + packets heard), Meshtastic's "channel utilization": busy 25 %, very busy 40 %
     uint32_t busy = (uint32_t)((uint64_t)st.chan_busy_ms * 100 / (st.chan_window_ms < 60000 ? 60000 : st.chan_window_ms));   // full minute after boot
     if (busy > 100) busy = 100;

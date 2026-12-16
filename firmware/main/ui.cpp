@@ -303,7 +303,7 @@ static void ops_update(const hx_status_t *st, uint64_t now_ms) {
             attn_add(C_BAD, "NOT HEARD", f->name, sub, P_CONTACTS);
         } else if (infra(c->type) && known && ag > MINE_QUIET_S) {
             snprintf(f->st, sizeof f->st, "Quiet"); f->c = C_WARN;      // information only: not counted as needing you
-        } else { snprintf(f->st, sizeof f->st, infra(c->type) ? "OK" : ""); f->c = C_MUTE; }
+        } else { snprintf(f->st, sizeof f->st, !infra(c->type) ? "" : known ? "OK" : "?"); f->c = C_MUTE; }   // no clock: can't say it's OK
     }
     // uplinks (Wi-Fi + MQTT); give them two minutes after boot to connect before calling it a problem
     net_status_t nst; net_get_status(&nst);
@@ -421,18 +421,34 @@ lv_obj_t *hud_label(lv_obj_t *p, int x, int y, const char *caps) {
 // ================= refresh =================
 // One 250 ms timer drives every screen. Screens only do real work when they are visible or their data changed.
 static uint32_t s_seen_change = 0, s_seen_msg = 0;
+// True when something covering the whole screen is open above the pages (everything built after the pages on
+// the screen, plus LVGL's top layer: packet details, dialogs). The page underneath can't be seen, so its
+// timers and 1 Hz redraws only cost time (and re-blending of the translucent overlay).
+bool ui_covered(void) {
+    lv_obj_t *top = lv_layer_top();
+    for (uint32_t i = 0; i < lv_obj_get_child_count(top); i++) if (!lv_obj_has_flag(lv_obj_get_child(top, (int32_t)i), LV_OBJ_FLAG_HIDDEN)) return true;
+    lv_obj_t *scr = lv_obj_get_parent(s_pages[P_COUNT - 1]);
+    uint32_t n = lv_obj_get_child_count(scr);
+    for (uint32_t i = (uint32_t)lv_obj_get_index(s_pages[P_COUNT - 1]) + 1; i < n; i++) {
+        lv_obj_t *o = lv_obj_get_child(scr, (int32_t)i);
+        if (!lv_obj_has_flag(o, LV_OBJ_FLAG_HIDDEN) && lv_obj_get_width(o) >= 1024 && lv_obj_get_height(o) >= 600) return true;
+    }
+    return false;
+}
 static void refresh(lv_timer_t *) {
     static ui_ctx_t c;
     EXT_RAM_BSS_ATTR static hx_pkt_t pk[HX_PKT_HIST];
     static int last_page = -1; static uint64_t last_sec = 0;
     hx_get_status(&c.st);
-    c.now_ms = esp_timer_get_time() / 1000;
-    if (!lv_obj_has_flag(s_toast, LV_OBJ_FLAG_HIDDEN) && c.now_ms > (uintptr_t)lv_obj_get_user_data(s_toast)) lv_obj_add_flag(s_toast, LV_OBJ_FLAG_HIDDEN);
     uint32_t ch = hx_change_counter();
     c.changed = ch != s_seen_change; s_seen_change = ch;
     c.page_new = s_page != last_page; last_page = s_page;
-    c.second = c.now_ms - last_sec >= 1000; if (c.second) last_sec = c.now_ms;
     if (c.changed || c.page_new || !c.pk) { c.pn = hx_get_packets(pk, HX_PKT_HIST); c.pk = pk; }
+    // read the clock after the packet snapshot: every packet in it is then older than now_ms (a packet logged
+    // between the two reads would otherwise get a negative age, shown as ~49 days)
+    c.now_ms = esp_timer_get_time() / 1000;
+    if (!lv_obj_has_flag(s_toast, LV_OBJ_FLAG_HIDDEN) && c.now_ms > (uintptr_t)lv_obj_get_user_data(s_toast)) lv_obj_add_flag(s_toast, LV_OBJ_FLAG_HIDDEN);
+    c.second = c.now_ms - last_sec >= 1000; if (c.second) last_sec = c.now_ms;
     c.msgs_v = hx_msgs_version(); c.contacts_v = hx_contacts_version();
 
     // new incoming messages: chime

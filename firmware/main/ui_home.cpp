@@ -107,7 +107,7 @@ static void spark_push(kpi_t *k, int32_t v, int32_t min_span, bool from_zero) {
 
 static void sweep_cb(lv_timer_t *) {                             // a short bright arc running around the outer ring
     static int a;
-    if (s_page != P_HOME || !h_sweep) return;
+    if (s_page != P_HOME || !h_sweep || ui_covered()) return;
     a = (a + 6) % 360;
     lv_arc_set_angles(h_sweep, a, (a + 40) % 360);
 }
@@ -246,7 +246,8 @@ void build_home(lv_obj_t *pg) {
         h_lt_rest[i] = text(lt, &hx_mono14, C_TEXT, 144, y, "");
         h_lt_snr[i] = text(lt, &hx_mono14, C_GOOD, 400, y, "");
     }
-    lv_label_set_text(h_lt_type[0], "Listening on SMF...");
+    hx_status_t st; hx_get_status(&st);
+    lv_label_set_text(h_lt_type[0], st.radio_ok ? "Listening on SMF..." : "No radio: nothing to hear");
 }
 
 // ---- 1 Hz capture for the sparklines (runs even when Home is hidden: a few integer adds) ----
@@ -287,6 +288,9 @@ static void uplinks_render(const hx_status_t *st) {
         else if (ms[i].down_s > 120) { c = C_BAD; char d[16]; dur(d, sizeof d, ms[i].down_s); snprintf(down, sizeof down, "down %s", d); s = down; }
         else { c = C_WARN; s = "joining"; }
         bg_color_if(h_up_dot[i], c); set_text_if(h_up_st[i], s); text_color_if(h_up_st[i], c);
+        int32_t nw = 152 - 14 - 6 - lv_text_get_width(s, (uint32_t)strlen(s), &hx_mono12, 0);   // name stops before the status ("down 45 min")
+        nw = nw > 84 ? 84 : nw < 30 ? 30 : nw;
+        if (lv_obj_get_width(h_up_name[i]) != nw) lv_obj_set_width(h_up_name[i], nw);
         if (ms[i].enabled) drops += ms[i].drops;
         if (ms[i].enabled && ms[i].connected && h_up_since[i] && st->uptime_s - h_up_since[i] < up) up = st->uptime_s - h_up_since[i];
     }
@@ -314,10 +318,11 @@ static void kpis_render(const hx_status_t *st) {
     if (s_ops.nf_avg) snprintf(b, sizeof b, "usual %d", s_ops.nf_avg); else snprintf(b, sizeof b, "learning normal");
     set_text_if(h_k[2].sub, b);
 
-    float pct = st->airtime_1h_ms / ((st->window_s < 600 ? 600 : st->window_s) * 10.0f);   // >= 10 min window: no boot spike
+    uint32_t ws = st->window_s < 600 ? 600 : st->window_s;          // >= 10 min window: no boot spike
+    float pct = st->airtime_1h_ms / (ws * 10.0f);
     snprintf(b, sizeof b, pct < 1 ? "%.2f" : "%.1f", pct); set_text_if(h_k[3].val, b); set_text_if(h_k[3].unit, "%");
     text_color_if(h_k[3].val, pct > 10 ? C_BAD : pct > 5 ? C_WARN : C_ACC);
-    if (st->window_s >= 3540) snprintf(b, sizeof b, "airtime \xC2\xB7 1 h"); else snprintf(b, sizeof b, "airtime \xC2\xB7 %lu min", (unsigned long)(st->window_s / 60 + 1));
+    if (ws >= 3540) snprintf(b, sizeof b, "airtime \xC2\xB7 1 h"); else snprintf(b, sizeof b, "airtime \xC2\xB7 %lu min", (unsigned long)((ws + 59) / 60));
     set_text_if(h_k[3].sub, b);
     uplinks_render(st);
 }
@@ -415,7 +420,7 @@ static void radar_render(const hx_status_t *st) {
             bool recent = ag <= 3600, known = ag != UINT32_MAX;
             lv_color_t col = !mine ? (recent ? C_ACC : C_FAINT)
                            : (infra(c->type) && known && ag > MINE_DOWN_S) ? C_BAD
-                           : (infra(c->type) && known && ag > MINE_QUIET_S) ? C_WARN : C_GOOD;
+                           : (infra(c->type) && known && ag > MINE_QUIET_S) ? C_WARN : (infra(c->type) && !known) ? C_MUTE : C_GOOD;
             int sz = mine ? 10 : 7, x = RAD_CX + (int)dx, y = RAD_CY - (int)dy;
             lv_obj_t *d = h_dot[k++]; shown++;
             lv_obj_set_size(d, sz, sz); lv_obj_set_pos(d, x - sz / 2, y - sz / 2);
@@ -514,8 +519,9 @@ void build_map_extras(lv_obj_t *pg) {
 }
 static void map_extras_render(const hx_status_t *st) {
     char b[160];
-    snprintf(b, sizeof b, "%lu pkt/min \xC2\xB7 %d/%d repeaters\nnoise %d dBm \xC2\xB7 uplinks %d/%d", (unsigned long)s_ops.ppm, s_ops.rpt_heard, s_ops.rpt_total,
-             st->noise_floor, s_ops.up_ok, s_ops.up_on);
+    char nf[8]; if (st->noise_floor) snprintf(nf, sizeof nf, "%d", st->noise_floor); else snprintf(nf, sizeof nf, "-");   // 0 = not measured yet
+    snprintf(b, sizeof b, "%lu pkt/min \xC2\xB7 %d/%d repeaters\nnoise %s dBm \xC2\xB7 uplinks %d/%d", (unsigned long)s_ops.ppm, s_ops.rpt_heard, s_ops.rpt_total,
+             nf, s_ops.up_ok, s_ops.up_on);
     set_text_if(m_kpi, b);
     frows_fill(m_fr, 9, m_fempty);
     if (s_attn_n) {
@@ -530,7 +536,7 @@ static void map_packets(const hx_pkt_t *pk, int pn, const hx_status_t *st, uint6
     EXT_RAM_BSS_ATTR static char buf[2400]; size_t o = 0; buf[0] = 0;
     char line[128];
     for (int i = 0; i < pn && i < 22 && o < sizeof buf - 130; i++) { pkt_line(line, sizeof line, &pk[i], st, now_ms, true); o += snprintf(buf + o, sizeof buf - o, "%s\n", line); }
-    set_text_if(m_pk, pn ? buf : "Listening on SMF...");
+    set_text_if(m_pk, pn ? buf : st->radio_ok ? "Listening on SMF..." : "No radio: nothing to hear");
 }
 // ---- ticks (called every 250 ms by ui.cpp) ----
 void home_tick(const ui_ctx_t *c) {
@@ -543,8 +549,11 @@ void home_tick(const ui_ctx_t *c) {
         }
     }
     if (s_page != P_HOME) return;
-    if (c->changed || c->page_new || (c->second && !c->st.clock_set)) home_packets(c->pk, c->pn, &c->st, c->now_ms);
-    if (c->second || c->page_new) { kpis_render(&c->st); attn_render(); fleet_render(); radar_render(&c->st); }
+    static bool was_cov; bool cov = ui_covered(), fresh = c->page_new || (was_cov && !cov);   // redraw all once uncovered
+    was_cov = cov;
+    if (cov) return;
+    if (c->changed || fresh || (c->second && !c->st.clock_set)) home_packets(c->pk, c->pn, &c->st, c->now_ms);
+    if (c->second || fresh) { kpis_render(&c->st); attn_render(); fleet_render(); radar_render(&c->st); }
 }
 void map_extras_tick(const ui_ctx_t *c) {
     if (s_page != P_MAP) return;
