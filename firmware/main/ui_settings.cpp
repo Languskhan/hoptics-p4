@@ -112,7 +112,7 @@ void build_settings(lv_obj_t *pg) {
     lv_obj_t *c1 = box(pg, 12, 12, 440, 104, C_CARD);
     hud_label(c1, 0, 0, "NODE NAME");
     text(c1, &hx_mono12, C_MUTE, 118, 2, "shown to the mesh");
-    s_name_ta = field(c1, 0, 26, 214, "e.g. BLUFFS CONSOLE", 31);
+    s_name_ta = field(c1, 0, 26, 214, "e.g. BLUFFS BASE", 31);
     button(c1, 222, 26, 90, 48, "Save", save_name_cb, NULL, true);
     // position in adverts: public (anyone in range, and LetsMesh's map), so it's off until the owner turns it on
     text(c1, &hx_mono12, C_MUTE, 330, 2, "share GPS");
@@ -344,6 +344,7 @@ static void build_setup(lv_obj_t *scr) {
     lv_obj_t *lg = text(s_setup, &hx_ox32, C_ACC, 300, 40, "HOPTICS"); lv_obj_set_style_text_letter_space(lg, 4, 0);
     text(s_setup, &hx_f20, C_TEXT, 300, 96, "Name this node to join the mesh");
     text(s_setup, &hx_f14, C_DIM, 300, 128, "Others will see this name. Nothing is transmitted until you send an advert.");
+    text(s_setup, &hx_f14, C_DIM, 300, 146, "Your GPS position stays private unless you turn on share GPS in Settings.");
     setup_ta = field(s_setup, 300, 170, 300, "e.g. BLUFFS CONSOLE", 31);
     button(s_setup, 612, 170, 112, 48, "Start", setup_save_cb, NULL, true);
     lv_obj_add_event_cb(setup_ta, setup_save_cb, LV_EVENT_READY, NULL);

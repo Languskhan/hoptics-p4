@@ -1058,6 +1058,7 @@ extern "C" bool hx_node_start(void) {
     mesh::Utils::toHex(s_st.pub_hex, s_mesh->self_id.pub_key, 8);
     ESP_LOGI(TAG, "node %s ready, id %s, SMF %.3f/%.1f/SF%d/CR%d, %d dBm, %d-byte path hashes",
              s_mesh->node_name[0] ? s_mesh->node_name : "(unnamed)", s_st.pub_hex, HX_FREQ, HX_BW, HX_SF, HX_CR, HX_TX_DBM, HX_PATH_HASH);
+    hx_get_share_pos();                                   // load the privacy setting now: the lazy load never races a UI write
     xTaskCreatePinnedToCore(mesh_task, "mesh", 12288, NULL, 6, NULL, 1);
     return true;
 }
