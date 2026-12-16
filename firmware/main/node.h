@@ -35,6 +35,7 @@ typedef struct {
     uint8_t type, path_len;      // path_len = hops of the stored route, 0xFF = flood
     uint32_t last_heard;
     int32_t lat, lon;            // 1e-6 degrees, 0 if none
+    uint32_t heard_bits, heard_hour;   // [C] last 24 h: bit i = heard (advert, or relaying a flood) i hours before heard_hour (unix hours)
 } hx_contact_t;
 
 typedef struct {
@@ -102,3 +103,15 @@ void hx_get_watch_seen(const uint8_t pub6[][6], int n, uint32_t *seen);   // clo
 #ifdef __cplusplus
 }
 #endif
+
+// ==== [C] heard history helpers (pure, also used by the host tests) ====
+// Re-align a 24-bit hourly bitmap kept for 'from_hour' to 'to_hour' (unix time / 3600). Bit 0 = that hour.
+static inline uint32_t hx_heard_shift(uint32_t bits, uint32_t from_hour, uint32_t to_hour) {
+    if (to_hour >= from_hour) { uint32_t d = to_hour - from_hour; return d >= 24 ? 0 : (bits << d) & 0xFFFFFFu; }
+    uint32_t d = from_hour - to_hour; return d >= 24 ? 0 : (bits >> d) & 0xFFFFFFu;   // clock stepped back
+}
+// Bitmap for "now" (bit 0 = this hour, bit 23 = 23 hours ago). 0 when the clock is not set.
+static inline uint32_t hx_heard_now(const hx_contact_t *c, bool clock_set, uint32_t now) {
+    return clock_set ? hx_heard_shift(c->heard_bits, c->heard_hour, now / 3600u) : 0;
+}
+// ==== [/C] ====

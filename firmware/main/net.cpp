@@ -212,6 +212,16 @@ static void net_task(void *) {
             }
         }
         if (s_retry_at && esp_timer_get_time() >= s_retry_at) { s_retry_at = 0; do_connect(); }
+        // ==== [C] signal strength for the status bar: one small RPC to the C6 every 10 s while connected ====
+        static int64_t rssi_at;
+        int64_t tnow = esp_timer_get_time();
+        if (tnow - rssi_at >= 10000000) {
+            rssi_at = tnow;
+            wifi_ap_record_t ap; int8_t r = 0;
+            if (s_started && s_st.connected && !s_st.scanning && esp_wifi_sta_get_ap_info(&ap) == ESP_OK && ap.rssi < 0) r = ap.rssi;
+            xSemaphoreTake(s_lock, portMAX_DELAY); s_st.rssi = r; xSemaphoreGive(s_lock);
+        }
+        // ==== [/C] ====
     }
 }
 

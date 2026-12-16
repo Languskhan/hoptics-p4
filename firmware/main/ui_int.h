@@ -130,3 +130,12 @@ void build_alerts(lv_obj_t *pg);   void alerts_tick(const ui_ctx_t *c);         
 void build_settings(lv_obj_t *pg); void settings_tick(const ui_ctx_t *c);                           // ui_settings.cpp
 void build_overlays(lv_obj_t *scr);                                                                 // ui_settings.cpp: Wi-Fi picker, OTA prompt, setup
 void ui_open_dm(const uint8_t pub6[6], const char *name);                                          // ui_chat.cpp (also in ui.h)
+
+// ==== [C] HUD helpers and alert mutes ====
+// Section label: Oxanium 14 caps with letter spacing, accent diamond in HUD themes. Pass the text in capitals.
+lv_obj_t *hud_label(lv_obj_t *p, int x, int y, const char *caps);
+// Alerts the owner muted on the Alerts page (24 h, kept in RAM): ops_update skips them (ui_alerts.cpp).
+bool alerts_muted(const char *tag, const char *title);
+// Trace route to a contact (Builder B implements it; ui_fleet.cpp has a weak stand-in until the merge).
+void ui_trace_contact(const uint8_t pub6[6]);
+// ==== [/C] ====

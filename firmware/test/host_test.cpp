@@ -4,6 +4,7 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include "SHA256.h"
+#include "../main/node.h"   // [C] heard-history helpers (pure inline functions)
 static int fails = 0;
 #define CHECK(c, ...) do { if (!(c)) { printf("FAIL %s:%d ", __FILE__, __LINE__); printf(__VA_ARGS__); printf("\n"); fails++; } } while (0)
 
@@ -53,6 +54,17 @@ int main(int argc, char **argv) {
     CHECK(!strcmp(ltoa_(0, lb, 10), "0"), "0"); CHECK(!strcmp(ltoa_(-123, lb, 10), "-123"), "-123");
     CHECK(!strcmp(ltoa_(255, lb, 16), "ff"), "ff"); CHECK(!strcmp(ltoa_(-2147483647L - 1, lb, 10), "-2147483648"), "min32 %s", lb);
     CHECK(!strcmp(ltoa_(5, lb, 1), ""), "bad base");
+    // 6) [C] heard history: 24-bit hourly bitmap re-alignment
+    CHECK(hx_heard_shift(1, 100, 100) == 1, "same hour");
+    CHECK(hx_heard_shift(1, 100, 103) == 8, "3 h later");
+    CHECK(hx_heard_shift(0x800001, 100, 101) == 2, "bit 23 drops off: %x", hx_heard_shift(0x800001, 100, 101));
+    CHECK(hx_heard_shift(0xFFFFFF, 100, 124) == 0, "a day later");
+    CHECK(hx_heard_shift(0xFFFFFF, 100, 4000000000u) == 0, "far future");
+    CHECK(hx_heard_shift(8, 103, 100) == 1, "clock stepped back");
+    CHECK(hx_heard_shift(8, 4000000000u, 0) == 0, "clock stepped far back");
+    { hx_contact_t c = {}; c.heard_bits = 1; c.heard_hour = 500;
+      CHECK(hx_heard_now(&c, false, 500 * 3600) == 0, "no clock, no history");
+      CHECK(hx_heard_now(&c, true, 502 * 3600 + 59) == 4, "now"); }
     printf("%s (%d failures)\n", fails ? "FAILED" : "ALL PASS", fails);
     return fails != 0;
 }

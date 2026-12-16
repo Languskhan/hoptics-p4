@@ -16,6 +16,7 @@ typedef struct {
     char note[48];       // last problem, plain words ("" if none)
     uint32_t drops;      // times Wi-Fi dropped since boot
     uint32_t rejoins;    // times the uplink watchdog asked for a fresh join
+    int8_t rssi;         // [C] signal of the joined network in dBm, 0 = unknown (polled every 10 s while connected)
 } net_status_t;
 
 typedef struct { char ssid[33]; int8_t rssi; uint8_t auth; bool secure_ok; } net_ap_t;
