@@ -9,6 +9,10 @@ VER     := $(shell sed -n 's/.*PROJECT_VER "\(.*\)".*/\1/p' $(FW)/CMakeLists.txt
 DEFS    := -DLV_CONF_KCONFIG_EXTERNAL_INCLUDE='"sim_kconfig.h"' -DLV_LVGL_H_INCLUDE_SIMPLE -DHX_SIM_VER='"$(VER)"'
 INC     := -I$(SIM)/include -I$(LVGL_DIR) -I$(LVGL_DIR)/src -I$(FW)/main
 OPT     := -O2 -g0
+# -MMD: every object also depends on the headers it really included (LVGL's, the firmware's, the stand-ins), so a
+# changed header or LVGL tree rebuilds what uses it. run.sh also keys BUILD on the LVGL version, sim_kconfig.h and
+# this Makefile, so a different LVGL never reuses old objects.
+DEP     := -MMD -MP
 CFLAGS  := $(OPT) $(DEFS) $(INC) -w
 CXXFLAGS := $(OPT) $(DEFS) $(INC) -std=gnu++17 -Wall -Wno-unused-function -Wno-unused-variable -Wno-missing-field-initializers -Wno-reorder -Wno-class-memaccess
 
@@ -19,31 +23,32 @@ UI_C    := $(FW)/main/hx_logo.c $(wildcard $(FW)/main/fonts/*.c)
 SIM_CPP := $(wildcard $(SIM)/src/*.cpp)
 FW_OBJ  := $(patsubst $(FW)/main/%,$(BUILD)/fw/%.o,$(UI_CPP) $(UI_C))
 SIM_OBJ := $(patsubst $(SIM)/src/%.cpp,$(BUILD)/sim/%.o,$(SIM_CPP))
-HDRS    := $(wildcard $(FW)/main/*.h) $(wildcard $(SIM)/include/*.h $(SIM)/include/freertos/*.h $(SIM)/src/*.h)
 
 all: $(BUILD)/hx_sim
 
 $(BUILD)/liblvgl.a: $(LV_OBJ)
 	@ar rcs $@ $^
 
-$(BUILD)/lvgl/%.o: $(LVGL_DIR)/%.c $(SIM)/include/sim_kconfig.h
+$(BUILD)/lvgl/%.o: $(LVGL_DIR)/%.c $(SIM)/include/sim_kconfig.h $(SIM)/Makefile
 	@mkdir -p $(dir $@)
-	@$(CC) $(CFLAGS) -c $< -o $@
+	@$(CC) $(CFLAGS) $(DEP) -c $< -o $@
 
-$(BUILD)/fw/%.cpp.o: $(FW)/main/%.cpp $(HDRS)
+$(BUILD)/fw/%.cpp.o: $(FW)/main/%.cpp $(SIM)/Makefile
 	@mkdir -p $(dir $@)
-	$(CXX) $(CXXFLAGS) -c $< -o $@
+	$(CXX) $(CXXFLAGS) $(DEP) -c $< -o $@
 
-$(BUILD)/fw/%.c.o: $(FW)/main/%.c
+$(BUILD)/fw/%.c.o: $(FW)/main/%.c $(SIM)/Makefile
 	@mkdir -p $(dir $@)
-	@$(CC) $(CFLAGS) -c $< -o $@
+	@$(CC) $(CFLAGS) $(DEP) -c $< -o $@
 
-$(BUILD)/sim/%.o: $(SIM)/src/%.cpp $(HDRS)
+$(BUILD)/sim/%.o: $(SIM)/src/%.cpp $(SIM)/Makefile
 	@mkdir -p $(dir $@)
-	$(CXX) $(CXXFLAGS) -c $< -o $@
+	$(CXX) $(CXXFLAGS) $(DEP) -c $< -o $@
+
+-include $(shell find $(BUILD) -name '*.d' 2>/dev/null)
 
 # emoji pack (gitignored *.bin): the firmware's if present, else an empty one (fonts.cpp then skips emoji)
-$(BUILD)/emoji.o:
+$(BUILD)/emoji.o: $(wildcard $(EMOJI)) $(SIM)/Makefile
 	@mkdir -p $(BUILD)/emoji
 	@if [ -f "$(EMOJI)" ]; then cp "$(EMOJI)" $(BUILD)/emoji/emoji20.bin; else printf 'none' > $(BUILD)/emoji/emoji20.bin; fi
 	cd $(BUILD)/emoji && ld -r -b binary -z noexecstack -o ../emoji.o emoji20.bin

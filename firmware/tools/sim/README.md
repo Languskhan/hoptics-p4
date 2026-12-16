@@ -8,8 +8,15 @@ Nothing in `main/` is changed for it: every ESP-IDF, FreeRTOS, NVS and node API 
 ## Run it
 
 ```
-bash firmware/tools/sim/run.sh [outdir]          # default outdir: /tmp/hx_sim_out
+bash firmware/tools/sim/run.sh [outdir] [script ...]   # default outdir: /tmp/hx_sim_out; default: every scripts/*.txt
 ```
+
+Every script runs in all five themes unless its first lines say otherwise: `#@ themes 0` (only theme 0, for
+time or tap checks that assume the default theme) and `#@ each RG_MODE 1 2 3 4` (once per value with that
+environment variable set; its shots get a `_<value>` suffix). The end of the output is one PASS/FAIL line per
+script; the exit code is non-zero if any script failed. The build dir is keyed on the firmware path, the LVGL
+version, `sim_kconfig.h` and the Makefile, and objects track the headers they include (`-MMD`), so header or LVGL
+changes rebuild what they should.
 
 It builds (first time about 20 s on 2 cores, then only what changed), then writes to `outdir`:
 
@@ -27,8 +34,8 @@ Options (environment variables):
 |---|---|---|
 | `FW` | the `firmware/` this script sits in | firmware tree to render (point it at another worktree) |
 | `LVGL_DIR` | `/tmp/p4b/deps/lvgl__lvgl` | LVGL 9.3 source (read only, never modified) |
-| `BUILD` | `/tmp/hx_sim_build_<hash of FW>` | object files |
-| `THEMES` | `0 1 2 3 4` | themes for `pages.txt` |
+| `BUILD` | `/tmp/hx_sim_build_<hash>` | object files (hash of FW, LVGL version, sim_kconfig.h, Makefile) |
+| `THEMES` | `0 1 2 3 4` | themes for scripts without a `#@ themes` line |
 | `JOBS` | `2` | compile jobs |
 
 Run your own script in every theme instead of the defaults: `bash run.sh /tmp/out my_script.txt`.
@@ -63,6 +70,8 @@ One command per line, `#` starts a comment. Simulated time only moves when a com
 | `inspect X Y` | print every visible object under X,Y with its size and text (layout debugging) |
 | `expect_page NAME`, `expect_toast TEXT`, `expect_tap click\|noclick`, `expect_backlight PCT`, `expect_clicks N` | checks (PASS/FAIL) |
 | `expect_text TEXT`, `expect_no_text TEXT` | a visible label on the screen or the top layer contains TEXT (or none does) |
+| `othertrace` | a trace someone else started on the shared slot (the field test), with path code ABCD |
+| `toast TEXT` | show a toast (wrapping and placement checks) |
 | `echo TEXT` | print a note in the log |
 
 Screen coordinates: the rail is x 0..95 (buttons centred at x 48, y 88, 156, 224, 292, 360, 428, 496, 564),
@@ -107,7 +116,7 @@ new function the UI calls, the link step names it: add a stand-in to `sim_data.c
 - `src/sim_platform.cpp`: simulated clock, in-memory NVS, logging; `src/sim_data.cpp`: fake node, Wi-Fi, MQTT, web, hardware
 - `include/`: stand-in ESP-IDF/FreeRTOS headers and `sim_kconfig.h` (the firmware's LVGL 9.3 Kconfig values from a
   build's `sdkconfig`, with plain malloc and LVGL warnings on)
-- `scripts/pages.txt` (every theme), `scripts/taps.txt`, `scripts/power.txt` (theme 0)
+- `scripts/*.txt`: pages, taps, power, region, region_states, repstat, fieldtest, powerweb, uipolish (all run by run.sh)
 - `contact_sheet.py`: needs Python 3 with Pillow
 
 ## Limits

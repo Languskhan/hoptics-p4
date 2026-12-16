@@ -1,4 +1,5 @@
 # Screen sleep and night dim (Settings > Display). Defaults: dim after 5 min to 10 %, never off, night dim off.
+#@ themes 0
 page settings
 expect_backlight 80
 wait 301000

@@ -1,0 +1,44 @@
+# Core UI review (r2-uipolish): trace / nearby button states, the trace slot shared with the field test,
+# check marks in names and text, a long toast, Home sparklines once two minutes are in. Runs in every theme.
+page radio
+trace Auburn
+expect_text Waiting...
+shot up_trace_wait
+wait 2500
+expect_text Came back in
+expect_text Trace again in
+shot up_trace_gap
+tap 803 507                       # disabled during the 15 s gap: nothing is sent
+expect_no_text Sending the trace
+othertrace                        # the field test takes the shared slot: the pop-up keeps your result
+wait 2500
+expect_text Came back in 1.6 s
+expect_no_text ABCD
+wait 16000
+expect_no_text Trace again in
+close
+nearby
+expect_text Ask again in
+expect_text field test running
+wait 4000
+shot up_nearby
+close
+page chats
+tap 230 412                       # DM: check and ballot marks take the text colour
+expect_text Ünïcödé
+shot up_dm_marks
+toast This is a deliberately long message to check that the toast wraps onto a second line instead of running off the screen edge
+shot up_toast_long
+page chats
+tap 230 130                       # Public
+tap 560 548                       # message box: keyboard up, the input bar slides above it
+expect_text 0 / 1
+shot up_keyboard
+page chats
+longpress 600 170                 # bubble menu (incoming channel post: explains "unverified")
+expect_text Packet details
+shot up_chat_menu
+tap 3 300
+page home
+wait 150000
+shot up_home_spark

@@ -1,5 +1,6 @@
 # Tap checks (theme 0): every rail button, the Radio page buttons and the packet log. Each tap prints what it hit
 # ("CLICKED btn "Advert" ...") or "(tap x,y: no click)"; expect_* lines print PASS/FAIL and set the exit code.
+#@ themes 0
 tap 48 156
 expect_page map
 tap 48 224

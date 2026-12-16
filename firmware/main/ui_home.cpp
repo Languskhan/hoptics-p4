@@ -26,7 +26,7 @@ static void short_name(char *o, size_t n, const char *s, int maxcp) {
 // ================= HOME: ops overview =================
 // ---- KPI cards with per-minute sparklines (30 points = last 30 minutes) ----
 #define SPARK_N 30
-typedef struct { lv_obj_t *val, *unit, *sub, *chart; lv_chart_series_t *ser; } kpi_t;
+typedef struct { lv_obj_t *val, *unit, *sub, *chart; lv_chart_series_t *ser; int pts; } kpi_t;   // pts: minutes pushed (capped)
 static kpi_t h_k[5];
 static lv_obj_t *h_up_dot[MQTT_SLOTS], *h_up_name[MQTT_SLOTS], *h_up_st[MQTT_SLOTS], *h_up_foot;
 static uint32_t h_up_since[MQTT_SLOTS];          // our uptime (s) when we first saw each uplink connected, 0 = not connected
@@ -67,11 +67,13 @@ static lv_obj_t *kpi_build(lv_obj_t *pg, int i, const char *title, lv_color_t sp
     lv_obj_set_style_size(c, 0, 0, LV_PART_INDICATOR); lv_obj_set_style_line_width(c, 2, LV_PART_ITEMS); no_click(c);
     k->chart = c; k->ser = lv_chart_add_series(c, spark, LV_CHART_AXIS_PRIMARY_Y);
     lv_chart_set_all_values(c, k->ser, LV_CHART_POINT_NONE);
+    lv_obj_add_flag(c, LV_OBJ_FLAG_HIDDEN);                      // one point is a lone dot, not a trend: shown from two
     return t;
 }
 // Push one minute's value and fit the y range to what is on screen (counts start at zero; others are centred)
 static void spark_push(kpi_t *k, int32_t v, int32_t min_span, bool from_zero) {
     lv_chart_set_next_value(k->chart, k->ser, v);
+    if (v != LV_CHART_POINT_NONE && k->pts < 2) { k->pts++; show_if(k->chart, k->pts >= 2); }
     int32_t *y = lv_chart_get_series_y_array(k->chart, k->ser);
     int32_t lo = INT32_MAX, hi = INT32_MIN;
     for (int i = 0; i < SPARK_N; i++) if (y[i] != LV_CHART_POINT_NONE) { if (y[i] < lo) lo = y[i]; if (y[i] > hi) hi = y[i]; }
@@ -491,10 +493,11 @@ void build_map_extras(lv_obj_t *pg) {
     lv_obj_set_style_text_line_space(m_pk, 3, 0);
     map_tab_set(0);
     m_banner = lv_button_create(pg);
-    lv_obj_set_pos(m_banner, 12, CONTENT_H - 48 - 36); lv_obj_set_size(m_banner, mw - 24 - 220, 48);
+    const int bw = mw - 24 - 150;                                    // clear of the attribution's right part
+    lv_obj_set_pos(m_banner, 12, CONTENT_H - 48 - 36); lv_obj_set_size(m_banner, bw, 48);
     lv_obj_set_style_bg_color(m_banner, C_CARD, 0); lv_obj_set_style_shadow_width(m_banner, 0, 0);
     lv_obj_set_style_border_width(m_banner, 1, 0); lv_obj_set_style_radius(m_banner, 4, 0);
-    m_banner_l = text(m_banner, &hx_f16, C_TEXT, 0, 0, ""); one_line(m_banner_l, mw - 24 - 220 - 32);
+    m_banner_l = text(m_banner, &hx_f16, C_TEXT, 0, 0, ""); one_line(m_banner_l, bw - 32);
     lv_obj_align(m_banner_l, LV_ALIGN_LEFT_MID, 0, 0);
     lv_obj_add_event_cb(m_banner, goto_cb, LV_EVENT_CLICKED, (void *)(intptr_t)P_ALERTS);   // full list
     lv_obj_add_flag(m_banner, LV_OBJ_FLAG_HIDDEN);

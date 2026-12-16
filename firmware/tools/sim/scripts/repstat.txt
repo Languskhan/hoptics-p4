@@ -88,3 +88,14 @@ tap 903 60
 expect_tap click
 set clock 1
 set rs 2
+# a direct neighbour says so (not "0 hops"), in the pop-up and in its Fleet row
+repstat Folsom Lake
+expect_text direct neighbour
+expect_no_text 0 hops
+close
+# no reading yet while a login is in flight: the empty state says what is happening, not "Tap Get stats"
+repstat Placerville
+expect_text asking the repeater now
+expect_no_text Tap Get stats
+shot rs_18_repstat_waiting
+close

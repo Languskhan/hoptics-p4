@@ -17,6 +17,7 @@
 #include "mqtt_obs.h"
 #include "nvs.h"
 
+void chrome_raise(void);                               // ui_chrome.cpp
 lv_obj_t *s_pages[P_COUNT], *s_nav[P_COUNT], *s_kb, *s_toast, *s_setup, *s_badge[P_COUNT];
 int s_page = P_HOME;
 // Only touch a label when its text really changed: LVGL redraws the area on every set, even with the same text
@@ -64,9 +65,11 @@ lv_obj_t *button(lv_obj_t *p, int x, int y, int w, int h, const char *t, lv_even
         lv_obj_set_style_bg_color(b, C_BG, 0); lv_obj_set_style_border_width(b, 1, 0); lv_obj_set_style_border_color(b, C_LINE, 0);
         lv_obj_set_style_bg_color(b, lv_color_mix(C_ACC, C_BG, 60), LV_STATE_PRESSED); lv_obj_set_style_border_color(b, C_ACC, LV_STATE_PRESSED);
     }
-    lv_obj_t *l = lv_label_create(b); lv_label_set_text(l, t); lv_obj_center(l);
+    // disabled (lv_obj_add_state(b, LV_STATE_DISABLED)): flat line-coloured fill, muted text; say why next to it
+    lv_obj_set_style_bg_color(b, C_LINE, LV_STATE_DISABLED); lv_obj_set_style_border_color(b, C_LINE, LV_STATE_DISABLED);
+    lv_obj_set_style_text_color(b, primary ? C_ON_ACC : C_TEXT, 0); lv_obj_set_style_text_color(b, C_MUTE, LV_STATE_DISABLED);
+    lv_obj_t *l = lv_label_create(b); lv_label_set_text(l, t); lv_obj_center(l);   // label inherits the button's text colour
     lv_obj_set_style_text_font(l, &hx_f18, 0);
-    lv_obj_set_style_text_color(l, primary ? C_ON_ACC : C_TEXT, 0);
     if (cb) lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, ud);
     return b;
 }
@@ -124,7 +127,7 @@ void confirm(const char *title, const char *msg, const char *yes, confirm_fn fn)
 }
 void ago(char *out, size_t n, uint32_t now, uint32_t t) {
     if (!t || t > now + 300) { snprintf(out, n, "-"); return; }
-    uint32_t d = now - t;
+    uint32_t d = t > now ? 0 : now - t;                    // a clock slightly ahead of ours: "0s", not a wrapped age
     if (d < 90) snprintf(out, n, "%lus", (unsigned long)d);
     else if (d < 5400) snprintf(out, n, "%lum", (unsigned long)(d / 60));
     else if (d < 172800) snprintf(out, n, "%luh", (unsigned long)(d / 3600));
@@ -537,6 +540,7 @@ void ui_start(void) {
         lv_obj_set_style_pad_all(pg, 0, 0); lv_obj_remove_flag(pg, LV_OBJ_FLAG_SCROLLABLE);
         s_pages[i] = pg;
     }
+    chrome_raise();                                    // top bar above the pages (ui_chrome.cpp)
     mine_load();
     build_home(s_pages[P_HOME]); build_chat(s_pages[P_CHAT]); build_contacts(s_pages[P_CONTACTS]);
     build_radio(s_pages[P_RADIO]); build_settings(s_pages[P_SETTINGS]);
@@ -562,6 +566,7 @@ void ui_start(void) {
     lv_obj_set_style_border_width(s_toast, 1, 0); lv_obj_set_style_border_color(s_toast, C_ACC, 0);
     lv_obj_set_style_text_color(s_toast, C_TEXT, 0); lv_obj_set_style_text_font(s_toast, &hx_f18, 0);
     lv_obj_set_style_pad_hor(s_toast, 18, 0); lv_obj_set_style_pad_ver(s_toast, 12, 0); lv_obj_set_style_radius(s_toast, 6, 0);
+    lv_obj_set_style_max_width(s_toast, 900, 0); lv_label_set_long_mode(s_toast, LV_LABEL_LONG_MODE_WRAP);   // long messages wrap on screen
     hx_hud_corners(s_toast);
     lv_obj_align(s_toast, LV_ALIGN_TOP_MID, 0, 60); lv_obj_add_flag(s_toast, LV_OBJ_FLAG_HIDDEN);
 
