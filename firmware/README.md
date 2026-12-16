@@ -4,6 +4,9 @@ A native ESP-IDF MeshCore companion for the CrowPanel Advanced 10.1" (ESP32-P4 r
 
 **Status: 0.4.6-alpha.** Console with ops-overview Home, live map, My fleet, MQTT observer (LetsMesh + a custom server such as SacMesh), Wi-Fi, an HTTPS dashboard and Wi-Fi updates with rollback. 0.4.3 made the uplinks heal themselves, stopped false fleet alarms and added restart/memory diagnostics; 0.4.4 frees internal RAM (LVGL heap, MQTT outbox and UI buffers moved to PSRAM) and splits radio errors by signal strength. 0.4.5 is a review-and-polish pass: security hardening of the web dashboard, OTA and MQTT, a real Alerts page, direct-message list with unread badges, saved screen settings, and smoother lists. 0.4.6 brings the HUD look with five colour themes, message resend and heard-by, a packet "reach" view, trace and nearby-repeater tools, a 24-hour history per contact, and Alerts you can mute.
 
+### What changed in 0.4.7
+- **Wi-Fi link updated:** the panel's Wi-Fi support (ESP-Hosted) goes from 2.7.0 to 2.12.13, matching the 2.12 firmware already on the ESP32-C6 Wi-Fi chip, so the boot warning about a version mismatch is gone. It also brings upstream fixes, including one for a crash when reading the Wi-Fi signal strength (which the top bar does every 10 s) and memory-leak fixes in the SDIO link. esp_wifi_remote goes from 0.16.1 to 1.6.5 to match.
+
 ### What changed in 0.4.6
 - **New look and themes:** dark HUD style (hex-grid background, thin card borders, corner brackets, Oxanium headings). Settings → Theme picks HUD, Night red, Phosphor, Amber ops or Classic (plain, no grid). A new theme applies after a restart; the panel offers to restart and saves contacts first.
 - **Home:** KPI row (packets per minute, repeaters heard in the last hour, noise floor, your airtime, MQTT uplinks) with 30-minute sparklines, an "Around you" radar in miles (tap it for the map), Needs attention, My fleet and live traffic.
