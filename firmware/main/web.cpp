@@ -5,6 +5,8 @@
 //    Wrong codes lock sign-in out with growing delays. Codes and session tokens are compared in constant time.
 //  - Session cookie: 128-bit random, HttpOnly, Secure, SameSite=Strict, 12 h. A new code signs everyone out.
 //  - Every POST needs the X-Hoptics header (a cross-site form can't send it) on top of the SameSite cookie.
+//  - A request whose body is refused unread gets its connection closed, so nobody can hold the one server task
+//    with a huge Content-Length (esp_http_server would otherwise read and discard the whole body).
 //  - Updates: the image must be a Hoptics P4 app for this chip; ESP-IDF checks its hash; then a person must
 //    tap Install on the touch screen. The bootloader rolls back if the new app never confirms itself.
 #include <string.h>
@@ -119,6 +121,7 @@ static bool session_ok(httpd_req_t *r) {
 static void sec_headers(httpd_req_t *r) {
     httpd_resp_set_hdr(r, "Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'");
     httpd_resp_set_hdr(r, "X-Content-Type-Options", "nosniff");
+    httpd_resp_set_hdr(r, "X-Frame-Options", "DENY");
     httpd_resp_set_hdr(r, "Referrer-Policy", "no-referrer");
     httpd_resp_set_hdr(r, "Cache-Control", "no-store");
 }
@@ -127,6 +130,11 @@ static esp_err_t send_json(httpd_req_t *r, const char *status, const char *body)
     if (status) httpd_resp_set_status(r, status);
     httpd_resp_set_type(r, "application/json");
     return httpd_resp_sendstr(r, body);
+}
+// Reply, then close the connection if the request carried a body we never read (see the note at the top).
+static esp_err_t reply_close(httpd_req_t *r, const char *status, const char *body) {
+    esp_err_t e = send_json(r, status, body);
+    return r->content_len ? ESP_FAIL : e;
 }
 // The request must be addressed to this device by its IP (blocks DNS-rebinding style tricks), and a browser
 // Origin, when sent, must match it.
@@ -138,9 +146,11 @@ static bool host_ok(httpd_req_t *r) {
     char *colon = strchr(host, ':');
     if (colon) { if (strcmp(colon, ":443")) return false; *colon = 0; }
     if (strcmp(host, ns.ip)) return false;
-    char origin[64];
-    if (httpd_req_get_hdr_value_str(r, "Origin", origin, sizeof origin) == ESP_OK) {
-        char want[64]; snprintf(want, sizeof want, "https://%s", ns.ip);
+    // An Origin too long for the buffer must fail too (a truncated read is not "no Origin")
+    if (httpd_req_get_hdr_value_len(r, "Origin")) {
+        char origin[64], want[64];
+        if (httpd_req_get_hdr_value_str(r, "Origin", origin, sizeof origin) != ESP_OK) return false;
+        snprintf(want, sizeof want, "https://%s", ns.ip);
         if (strcmp(origin, want)) return false;
     }
     return true;
@@ -148,7 +158,7 @@ static bool host_ok(httpd_req_t *r) {
 static bool post_ok(httpd_req_t *r) {           // custom header: blocks cross-site form posts
     char v[4]; return host_ok(r) && httpd_req_get_hdr_value_str(r, "X-Hoptics", v, sizeof v) == ESP_OK && !strcmp(v, "1");
 }
-static esp_err_t deny(httpd_req_t *r) { return send_json(r, "401 Unauthorized", "{\"ok\":false}"); }
+static esp_err_t deny(httpd_req_t *r) { return reply_close(r, "401 Unauthorized", "{\"ok\":false}"); }
 
 // JSON builder with escaping (mesh names are untrusted)
 typedef struct { char *b; size_t n, o; } jb_t;
@@ -213,7 +223,7 @@ static esp_err_t h_login(httpd_req_t *r) {
     int64_t wait = s_lock_until > now ? (s_lock_until - now) / 1000000 + 1 : 0;
     xSemaphoreGive(s_lock);
     char body[96];
-    if (wait) { snprintf(body, sizeof body, "{\"ok\":false,\"wait\":%lld}", (long long)wait); return send_json(r, "429 Too Many Requests", body); }
+    if (wait) { snprintf(body, sizeof body, "{\"ok\":false,\"wait\":%lld}", (long long)wait); return reply_close(r, "429 Too Many Requests", body); }
     if (r->content_len == 0 || r->content_len > 32) return deny(r);
     char in[33] = {0}; int got = 0;
     while (got < (int)r->content_len) { int k = httpd_req_recv(r, in + got, r->content_len - got); if (k <= 0) return ESP_FAIL; got += k; }
@@ -347,11 +357,11 @@ static esp_err_t h_ota_cancel(httpd_req_t *r) {
 static esp_err_t h_mqtt_get(httpd_req_t *r) {
     if (!session_ok(r)) return deny(r);
     mqtt_cfg_t c; mqtt_obs_get_cfg(&c);
-    char b[512]; jb_t j = {b, sizeof b, 0}; b[0] = 0;
+    char b[1024]; jb_t j = {b, sizeof b, 0}; b[0] = 0;      // worst case ~700 B: a 63-character username of "<" escapes 6x
     jp(&j, "{\"on\":%s,\"lm_on\":%s,\"c_on\":%s,\"iata\":", c.on ? "true" : "false", c.lm_on ? "true" : "false", c.c_on ? "true" : "false");
     js(&j, c.iata); jp(&j, ",\"c_url\":"); js(&j, c.c_url); jp(&j, ",\"c_auth\":%u,\"c_user\":", c.c_auth); js(&j, c.c_user);
     jp(&j, ",\"c_pass_set\":%s}", c.c_pass_set ? "true" : "false");
-    return send_json(r, NULL, b);
+    return j.o + 1 < sizeof b ? send_json(r, NULL, b) : send_json(r, "503 Service Unavailable", "{}");
 }
 static bool jbool(const cJSON *o, const char *k, bool d) { const cJSON *v = cJSON_GetObjectItemCaseSensitive(o, k); return cJSON_IsBool(v) ? cJSON_IsTrue(v) : d; }
 static bool jstr(const cJSON *o, const char *k, char *out, size_t n) {
@@ -361,9 +371,9 @@ static bool jstr(const cJSON *o, const char *k, char *out, size_t n) {
 }
 static esp_err_t h_mqtt_post(httpd_req_t *r) {
     if (!session_ok(r) || !post_ok(r)) return deny(r);
-    if (r->content_len == 0 || r->content_len > 1024) return send_json(r, "400 Bad Request", "{\"ok\":false,\"msg\":\"Bad request\"}");
+    if (r->content_len == 0 || r->content_len > 1024) return reply_close(r, "400 Bad Request", "{\"ok\":false,\"msg\":\"Bad request\"}");
     char *body = (char *)calloc(1, r->content_len + 1);
-    if (!body) return send_json(r, "503 Service Unavailable", "{}");
+    if (!body) return reply_close(r, "503 Service Unavailable", "{}");
     int got = 0;
     while (got < (int)r->content_len) { int k = httpd_req_recv(r, body + got, r->content_len - got); if (k <= 0) { free(body); return ESP_FAIL; } got += k; }
     cJSON *o = cJSON_ParseWithLength(body, r->content_len);
@@ -476,7 +486,7 @@ static esp_err_t h_ota(httpd_req_t *r) {
     bool busy = s_ota.state == OTA_RECEIVING || s_ota.state == OTA_CONFIRM || s_ota.state == OTA_INSTALLING;
     if (!busy) { memset(&s_ota, 0, sizeof s_ota); s_ota.state = OTA_RECEIVING; }
     xSemaphoreGive(s_lock);
-    if (busy) return send_json(r, "409 Conflict", "{\"ok\":false,\"msg\":\"An update is already in progress\"}");
+    if (busy) return reply_close(r, "409 Conflict", "{\"ok\":false,\"msg\":\"An update is already in progress\"}");
 
     const esp_partition_t *part = esp_ota_get_next_update_partition(NULL);
     size_t total = r->content_len;
@@ -529,8 +539,8 @@ static esp_err_t h_ota(httpd_req_t *r) {
         ESP_LOGW(TAG, "update rejected: %s", fail);
         jb_t j = {out, sizeof out, 0}; out[0] = 0;
         jp(&j, "{\"ok\":false,\"msg\":"); js(&j, fail); jp(&j, "}");
-        if (done < total) httpd_resp_set_hdr(r, "Connection", "close");
-        return send_json(r, "400 Bad Request", out);
+        esp_err_t e = send_json(r, "400 Bad Request", out);
+        return done < total ? ESP_FAIL : e;            // rest of the upload unread: close instead of reading it all
     }
     xSemaphoreTake(s_lock, portMAX_DELAY);
     s_ota_part = part; s_ota.pct = 100; s_ota.state = OTA_CONFIRM; s_ota_deadline = esp_timer_get_time() + 5LL * 60 * 1000000;
@@ -581,7 +591,8 @@ static bool tls_identity(char **crt, char **key) {
     nvs_handle_t h;
     if (nvs_open("hxweb", NVS_READWRITE, &h) != ESP_OK) return false;
     size_t a = CN, b = KN;
-    bool have = nvs_get_blob(h, "crt", *crt, &a) == ESP_OK && nvs_get_blob(h, "key", *key, &b) == ESP_OK && a > 64 && b > 64;
+    bool have = nvs_get_blob(h, "crt", *crt, &a) == ESP_OK && nvs_get_blob(h, "key", *key, &b) == ESP_OK && a > 64 && b > 64 &&
+                memchr(*crt, 0, a) && memchr(*key, 0, b);         // PEM text must end inside what was read
     if (!have) {
         ESP_LOGI(TAG, "making TLS key and certificate");
         if (make_cert(*crt, CN, *key, KN)) {
@@ -595,6 +606,12 @@ static bool tls_identity(char **crt, char **key) {
 }
 
 // ---------------- server ----------------
+// Handlers that never read a body go through here: a request to one that claims a body is refused and closed.
+typedef esp_err_t (*handler_t)(httpd_req_t *);
+static esp_err_t no_body(httpd_req_t *r) {
+    if (r->content_len) return reply_close(r, "400 Bad Request", "{}");
+    return ((handler_t)r->user_ctx)(r);
+}
 extern "C" bool web_running(void) { return s_srv != NULL; }
 extern "C" void web_start(void) {
     lock_init();
@@ -616,15 +633,18 @@ extern "C" void web_start(void) {
     // esp_https_server keeps its own copies of the cert and key
     memset(key, 0, strlen(key)); free(key); free(crt);
     if (e != ESP_OK) { ESP_LOGE(TAG, "HTTPS start: %s", esp_err_to_name(e)); s_srv = NULL; return; }
-    static const httpd_uri_t U[] = {
-        {"/", HTTP_GET, h_index, NULL}, {"/app.css", HTTP_GET, h_css, NULL}, {"/app.js", HTTP_GET, h_js, NULL},
-        {"/api/login", HTTP_POST, h_login, NULL}, {"/api/logout", HTTP_POST, h_logout, NULL},
-        {"/api/status", HTTP_GET, h_status, NULL}, {"/api/ota", HTTP_POST, h_ota, NULL}, {"/api/ota/cancel", HTTP_POST, h_ota_cancel, NULL},
-        {"/api/mqtt", HTTP_GET, h_mqtt_get, NULL}, {"/api/tile", HTTP_GET, h_tile, NULL}, {"/api/mqtt", HTTP_POST, h_mqtt_post, NULL},
-        {"/api/ft", HTTP_GET, h_ft_list, NULL}, {"/api/ft/file", HTTP_GET, h_ft_file, NULL},   // [FT]
+    static const struct { const char *uri; httpd_method_t m; handler_t h; bool body; } U[] = {   // body: reads (and bounds) one
+        {"/", HTTP_GET, h_index, false}, {"/app.css", HTTP_GET, h_css, false}, {"/app.js", HTTP_GET, h_js, false},
+        {"/api/login", HTTP_POST, h_login, true}, {"/api/logout", HTTP_POST, h_logout, false},
+        {"/api/status", HTTP_GET, h_status, false}, {"/api/ota", HTTP_POST, h_ota, true}, {"/api/ota/cancel", HTTP_POST, h_ota_cancel, false},
+        {"/api/mqtt", HTTP_GET, h_mqtt_get, false}, {"/api/tile", HTTP_GET, h_tile, false}, {"/api/mqtt", HTTP_POST, h_mqtt_post, true},
+        {"/api/ft", HTTP_GET, h_ft_list, false}, {"/api/ft/file", HTTP_GET, h_ft_file, false},   // [FT]
     };
     static_assert(sizeof U / sizeof U[0] <= 15, "raise max_uri_handlers");
-    for (size_t i = 0; i < sizeof U / sizeof U[0]; i++)
-        if (httpd_register_uri_handler(s_srv, &U[i]) != ESP_OK) ESP_LOGE(TAG, "handler %s not registered", U[i].uri);
+    for (size_t i = 0; i < sizeof U / sizeof U[0]; i++) {
+        httpd_uri_t u = {}; u.uri = U[i].uri; u.method = U[i].m;
+        if (U[i].body) u.handler = U[i].h; else { u.handler = no_body; u.user_ctx = (void *)U[i].h; }
+        if (httpd_register_uri_handler(s_srv, &u) != ESP_OK) ESP_LOGE(TAG, "handler %s not registered", U[i].uri);
+    }
     ESP_LOGI(TAG, "dashboard on https port 443");
 }

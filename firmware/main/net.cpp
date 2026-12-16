@@ -31,6 +31,7 @@ static net_ap_t s_aps[NET_SCAN_MAX];
 static int s_ap_n;
 static bool s_inited, s_started, s_scan_done;
 static int64_t s_retry_at;          // 0 = no retry pending
+static int64_t s_scan_until;        // a scan that hasn't reported by then is stopped (the UI would wait forever)
 static int s_backoff_s = 2;
 static volatile bool s_need_retry, s_got_ip;   // set by event handlers, handled on the net task
 
@@ -135,7 +136,8 @@ static void do_enable(bool on) {
     } else if (!on && s_started) {
         s_retry_at = 0;
         esp_wifi_disconnect(); esp_wifi_stop(); s_started = false;
-        xSemaphoreTake(s_lock, portMAX_DELAY); s_st.connected = false; s_st.ip[0] = 0; s_st.note[0] = 0; xSemaphoreGive(s_lock);
+        s_scan_until = 0; s_scan_done = false;                   // a scan in flight never reports once stopped
+        xSemaphoreTake(s_lock, portMAX_DELAY); s_st.connected = false; s_st.ip[0] = 0; s_st.note[0] = 0; s_st.scanning = false; s_ap_n = 0; xSemaphoreGive(s_lock);
     }
 }
 static void collect_scan(void) {
@@ -157,7 +159,9 @@ static void collect_scan(void) {
     }
     s_st.scanning = false;
     xSemaphoreGive(s_lock);
+    s_scan_until = 0;
 }
+static void set_enabled(bool on) { xSemaphoreTake(s_lock, portMAX_DELAY); s_st.enabled = on; xSemaphoreGive(s_lock); save(); }
 
 static void net_task(void *) {
     if (s_st.enabled) do_enable(true);
@@ -166,21 +170,22 @@ static void net_task(void *) {
         if (xQueueReceive(s_q, &c, pdMS_TO_TICKS(250)) == pdTRUE) {
             switch (c.op) {
             case N_ENABLE:
-                s_st.enabled = c.flag; save(); do_enable(c.flag); break;
+                set_enabled(c.flag); do_enable(c.flag); break;
             case N_SCAN:
-                if (!s_started) { s_st.enabled = true; save(); do_enable(true); }
+                if (!s_started) { set_enabled(true); do_enable(true); }
                 if (s_started) {
                     s_scan_done = false;
                     xSemaphoreTake(s_lock, portMAX_DELAY); s_st.scanning = true; xSemaphoreGive(s_lock);
                     if (esp_wifi_scan_start(NULL, false) != ESP_OK) { xSemaphoreTake(s_lock, portMAX_DELAY); s_st.scanning = false; s_ap_n = 0; xSemaphoreGive(s_lock); }
-                }
+                    else s_scan_until = esp_timer_get_time() + 15000000;
+                } else { xSemaphoreTake(s_lock, portMAX_DELAY); s_st.scanning = false; s_ap_n = 0; xSemaphoreGive(s_lock); }
                 break;
             case N_CONNECT:
                 xSemaphoreTake(s_lock, portMAX_DELAY);
                 memcpy(s_st.ssid, c.ssid, sizeof s_st.ssid); s_st.have_creds = true;
                 xSemaphoreGive(s_lock);
                 memcpy(s_pass, c.pass, sizeof s_pass);
-                s_st.enabled = true; save();
+                set_enabled(true);
                 if (!s_started) do_enable(true); else { s_backoff_s = 2; do_connect(); }
                 break;
             case N_REJOIN:
@@ -198,6 +203,10 @@ static void net_task(void *) {
             memset(&c, 0, sizeof c);
         }
         if (s_scan_done) { s_scan_done = false; collect_scan(); }
+        else if (s_scan_until && esp_timer_get_time() > s_scan_until) {   // no SCAN_DONE (C6 link hiccup): show what we have
+            ESP_LOGW(TAG, "scan did not finish, stopping it");
+            esp_wifi_scan_stop(); collect_scan();
+        }
         if (s_need_retry) {
             s_need_retry = false;
             if (s_st.enabled && s_started && s_st.have_creds) { s_retry_at = esp_timer_get_time() + (int64_t)s_backoff_s * 1000000; if (s_backoff_s < 60) s_backoff_s *= 2; }
@@ -226,7 +235,7 @@ static void net_task(void *) {
 }
 
 // ---- API ----
-static void post(ncmd_t *c) { if (s_q) xQueueSend(s_q, c, pdMS_TO_TICKS(100)); memset(c, 0, sizeof *c); }
+static bool post(ncmd_t *c) { bool ok = s_q && xQueueSend(s_q, c, pdMS_TO_TICKS(100)) == pdTRUE; memset(c, 0, sizeof *c); return ok; }
 extern "C" void net_start(void) {
     if (s_q) return;
     s_lock = xSemaphoreCreateMutex();
@@ -235,7 +244,14 @@ extern "C" void net_start(void) {
     xTaskCreatePinnedToCore(net_task, "net", 8192, NULL, 3, NULL, 0);
 }
 extern "C" void net_set_enabled(bool on) { ncmd_t c = {}; c.op = N_ENABLE; c.flag = on; post(&c); }
-extern "C" void net_scan(void) { ncmd_t c = {}; c.op = N_SCAN; post(&c); }
+extern "C" void net_scan(void) {
+    // "scanning" from the moment it is asked for: starting Wi-Fi first can take a while, and the screen would
+    // otherwise read the old (empty) result as "no networks found"
+    if (!s_lock) return;
+    xSemaphoreTake(s_lock, portMAX_DELAY); s_st.scanning = true; xSemaphoreGive(s_lock);
+    ncmd_t c = {}; c.op = N_SCAN;
+    if (!post(&c)) { xSemaphoreTake(s_lock, portMAX_DELAY); s_st.scanning = false; xSemaphoreGive(s_lock); }
+}
 extern "C" void net_forget(void) { ncmd_t c = {}; c.op = N_FORGET; post(&c); }
 extern "C" void net_rejoin(void) { ncmd_t c = {}; c.op = N_REJOIN; post(&c); }
 extern "C" void net_connect(const char *ssid, const char *pass) {

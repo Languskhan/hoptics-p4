@@ -51,14 +51,14 @@ static const char WEB_INDEX[] = R"HX(<!doctype html>
 </body></html>
 )HX";
 
-static const char WEB_CSS[] = R"HX(body{margin:0;background:#0b0f14;color:#d8e1ea;font:15px system-ui,sans-serif}
+static const char WEB_CSS[] = R"HX([hidden]{display:none!important}td,pre,#hname{unicode-bidi:isolate}body{margin:0;background:#0b0f14;color:#d8e1ea;font:15px system-ui,sans-serif}
 header{background:#0e151d;padding:12px 16px;display:flex;gap:12px;align-items:center}header b{color:#22d3ee;font-size:20px;letter-spacing:2px}header svg{flex:none;margin-right:-4px}
-header button{margin-left:auto}#stale{color:#f2a93b;font-size:14px}main{padding:16px;max-width:1100px;margin:auto}
+header button{margin-left:auto}#hname{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#stale{color:#f2a93b;font-size:14px}main{padding:16px;max-width:1100px;margin:auto}
 .card{background:#121a24;border:1px solid #1f2c3a;border-radius:12px;padding:14px;margin-bottom:14px}
 .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:14px;margin-bottom:14px}.grid .card{margin:0}
 h2,h3{margin:0 0 8px;color:#7a8a9a;font-size:14px;letter-spacing:.05em;text-transform:uppercase}
 pre{margin:0;font:14px ui-monospace,monospace;white-space:pre-wrap;overflow-wrap:anywhere}
-table{width:100%;border-collapse:collapse;font:13px ui-monospace,monospace}th,td{text-align:left;padding:3px 6px;border-bottom:1px solid #1f2c3a}
+table{width:100%;border-collapse:collapse;font:13px ui-monospace,monospace}th,td{text-align:left;padding:3px 6px;border-bottom:1px solid #1f2c3a;overflow-wrap:anywhere}.card{overflow-x:auto}td:first-child{max-width:28ch}
 th{color:#7a8a9a}input{background:#0b0f14;color:#d8e1ea;border:1px solid #1f2c3a;border-radius:8px;padding:8px}
 button{background:#22d3ee;color:#0b0f14;border:0;border-radius:8px;padding:8px 14px;font-weight:600;cursor:pointer}
 button:disabled{opacity:.5}progress{width:100%;margin-top:8px}.msg{color:#f59e0b;min-height:1em}p.msg:empty{margin:0;min-height:0}code{color:#22d3ee}.ban{display:flex;flex-direction:column;gap:2px;border:1px solid;border-radius:10px;padding:10px 14px;margin-bottom:10px}.ban b{font-size:17px}.ban span{color:#9fb0c0;font-size:14px}.ban.ok{background:#0f2a1f;border-color:#1f7a4d}.ban.ok b{color:#46e08a}.ban.warn{background:#2a220f;border-color:#8a6a1f}.ban.warn b{color:#f2a93b}.ban.bad{background:#2a1215;border-color:#8a2f3a}.ban.bad b{color:#f87171}.ban.info{background:#0f2230;border-color:#1f5a7a}.ban.info b{color:#22d3ee}a{color:#22d3ee}.row{margin:6px 0;display:flex;gap:10px;flex-wrap:wrap;align-items:center}select{background:#0b0f14;color:#d8e1ea;border:1px solid #1f2c3a;border-radius:8px;padding:8px}
@@ -70,7 +70,7 @@ const H={'X-Hoptics':'1'};
 let timer=null,busy=false,inst=null,last=null;   // inst: an update waiting for its restart; last: previous status
 function show(logged){$('login').hidden=logged;$('dash').hidden=!logged;$('logout').hidden=!logged;
  if(logged&&!timer){tick();mload();ftload();timer=setInterval(tick,2000);} if(!logged&&timer){clearInterval(timer);timer=null;}}
-function row(tb,cells){const tr=document.createElement('tr');for(const c of cells){const td=document.createElement('td');td.textContent=c;tr.appendChild(td);}tb.appendChild(tr);}
+function row(tb,cells){const tr=document.createElement('tr');for(const c of cells){const td=document.createElement('td');td.textContent=c??'-';tr.appendChild(td);}tb.appendChild(tr);}
 function dur(s){return s<3600?Math.floor(s/60)+'m':s<172800?Math.floor(s/3600)+'h':Math.floor(s/86400)+'d';}
 function rs(x){if(!x)return'';const p=[];if(x.mv)p.push((x.mv/1000).toFixed(2)+' V');p.push('up '+dur(x.up));if(x.noise)p.push('noise '+x.noise);
  p.push(`rx ${x.rx} tx ${x.tx}`);return p.join(' \u00b7 ')+` (${ago(x.age)} ago)`;}
@@ -82,24 +82,30 @@ async function tick(){
  $('stale').textContent='';
  if(r.status===401){if(inst)$('lmsg').textContent='The device restarted (sessions end on a restart). Sign in again to see how the update went.';show(false);return;}
  if(!r.ok){$('stale').textContent='Device busy, retrying...';return;}
- let s;try{s=await r.json();}catch(e){return;}
+ let s;try{s=await r.json();}catch(e){$('stale').textContent='Unreadable answer from the device, retrying...';return;}
+ if(!s||typeof s!=='object'){$('stale').textContent='Unreadable answer from the device, retrying...';return;}
+ render(s);
+}
+function render(s){
  // a restart shows as uptime going back, a new restart count or a new version: settle a pending install
  if(last&&inst&&(s.up<last.up||(s.diag&&s.diag.boots!==last.boots)||s.ver!==last.ver))inst.done=s.ver===inst.ver?'ok':'old';
  last={up:s.up,boots:s.diag?s.diag.boots:-1,ver:s.ver};
- $('hname').textContent=s.name||'';
- $('node').textContent=`${s.name||'(unnamed)'}\nID ${s.id}\nVersion ${s.ver}\nUp ${Math.floor(s.up/3600)}h ${Math.floor(s.up/60)%60}m`;
- const R=s.radio;$('radio').textContent=`${R.ok?'SMF':'RADIO NOT FOUND'} ${R.freq} MHz / ${R.bw} kHz / SF${R.sf} / CR${R.cr}, ${R.pwr} dBm\nReceived ${R.rx}  Sent ${R.tx}  Errors ${R.err}`+(R.err?` (${R.err_weak} weak signal, ${R.err_strong} strong signal)`:``)+`\nNoise floor ${R.noise?R.noise+' dBm':'not measured yet'}\nMy airtime ${R.air.toFixed(2)}% since restart`;
- const G=s.gps;$('gps').textContent=G.fix?`Fix, ${G.sats} used of ${G.view} in view, HDOP ${G.hdop.toFixed(1)}\n${G.lat.toFixed(5)}, ${G.lon.toFixed(5)}\n${G.share?'Shared in your adverts (public)':'Not in your adverts (share GPS is off)'}`:(G.data?`Searching for a fix \u00b7 ${G.view} satellites in view`:`No GPS data (check the GPS wiring and power)`);
- $('sys').textContent=`Wi-Fi ${s.wifi.ssid} ${s.wifi.ip}${s.wifi.rssi?` (${s.wifi.rssi} dBm)`:''}\nRunning ${s.app.run}, next update to ${s.app.next}\nFree RAM ${Math.round(s.heap.int/1024)} KB (lowest ${Math.round(s.heap.int_min/1024)} KB, biggest block ${Math.round(s.heap.int_big/1024)} KB), PSRAM ${Math.round(s.heap.ps/1024)} KB`+(s.diag?`\nLast restart: ${s.diag.resets[0]||'?'} (restart #${s.diag.boots})`+(s.diag.resets.length>1?`\nBefore that: ${s.diag.resets.slice(1).join(', ')}`:'')+`\nWi-Fi drops ${s.diag.wifi_drops}, rejoins ${s.diag.rejoins}`:'');
- const pk=$('pk');pk.replaceChildren();for(const p of s.packets)row(pk,[ago(p.age),p.tx?'TX':'RX',p.type,p.hops,p.via||'-',p.tx?'':p.rssi.toFixed(0),p.tx?'':p.snr.toFixed(1),p.len]);
- const ct=$('ct');ct.replaceChildren();for(const c of s.contacts)row(ct,[c.name,c.type,c.hops===255?'flood':c.hops,ago(c.heard),rs(c.rs)]);
- ota(s);
- if(s.mqtt){const S=s.mqtt.slots,f=x=>x.on?(x.up?`Connected, ${x.sent} packets sent`:(x.note||'Connecting...')+(x.down>60?` (down ${Math.round(x.down/60)} min)`:''))+(x.drops?`, dropped ${x.drops}x since restart`:''):'Off';
-  $('m_s1').textContent='LetsMesh: '+f(S[0])+'\nCustom: '+f(S[1])+(s.mqtt.dropped?`\n${s.mqtt.dropped} packets skipped while busy`:'');}
+ let bad=0;const sec=f=>{try{f();}catch(e){bad++;}};   // one odd or missing field only blanks its own part
+ sec(()=>{$('hname').textContent=s.name||'';});
+ sec(()=>{$('node').textContent=`${s.name||'(unnamed)'}\nID ${s.id}\nVersion ${s.ver}\nUp ${Math.floor(s.up/3600)}h ${Math.floor(s.up/60)%60}m`;});
+ sec(()=>{const R=s.radio;$('radio').textContent=`${R.ok?'SMF':'RADIO NOT FOUND'} ${R.freq} MHz / ${R.bw} kHz / SF${R.sf} / CR${R.cr}, ${R.pwr} dBm\nReceived ${R.rx}  Sent ${R.tx}  Errors ${R.err}`+(R.err?` (${R.err_weak} weak signal, ${R.err_strong} strong signal)`:``)+`\nNoise floor ${R.noise?R.noise+' dBm':'not measured yet'}\nMy airtime ${R.air.toFixed(2)}% since restart`;});
+ sec(()=>{const G=s.gps;$('gps').textContent=G.fix?`Fix, ${G.sats} used of ${G.view} in view, HDOP ${G.hdop.toFixed(1)}\n${G.lat.toFixed(5)}, ${G.lon.toFixed(5)}\n${G.share?'Shared in your adverts (public)':'Not in your adverts (share GPS is off)'}`:(G.data?`Searching for a fix \u00b7 ${G.view} satellites in view`:`No GPS data (check the GPS wiring and power)`);});
+ sec(()=>{$('sys').textContent=`Wi-Fi ${s.wifi.ssid} ${s.wifi.ip}${s.wifi.rssi?` (${s.wifi.rssi} dBm)`:''}\nRunning ${s.app.run}, next update to ${s.app.next}\nFree RAM ${Math.round(s.heap.int/1024)} KB (lowest ${Math.round(s.heap.int_min/1024)} KB, biggest block ${Math.round(s.heap.int_big/1024)} KB), PSRAM ${Math.round(s.heap.ps/1024)} KB`+(s.diag?`\nLast restart: ${s.diag.resets[0]||'?'} (restart #${s.diag.boots})`+(s.diag.resets.length>1?`\nBefore that: ${s.diag.resets.slice(1).join(', ')}`:'')+`\nWi-Fi drops ${s.diag.wifi_drops}, rejoins ${s.diag.rejoins}`:'');});
+ sec(()=>{const pk=$('pk');pk.replaceChildren();for(const p of s.packets)row(pk,[ago(p.age),p.tx?'TX':'RX',p.type,p.hops,p.via||'-',p.tx?'':p.rssi.toFixed(0),p.tx?'':p.snr.toFixed(1),p.len]);});
+ sec(()=>{const ct=$('ct');ct.replaceChildren();for(const c of s.contacts)row(ct,[c.name,c.type,c.hops===255?'flood':c.hops,ago(c.heard),rs(c.rs)]);});
+ sec(()=>{ota(s);});
+ sec(()=>{if(s.mqtt){const S=s.mqtt.slots,f=x=>x.on?(x.up?`Connected, ${x.sent} packets sent`:(x.note||'Connecting...')+(x.down>60?` (down ${Math.round(x.down/60)} min)`:''))+(x.drops?`, dropped ${x.drops}x since restart`:''):'Off';
+  $('m_s1').textContent='LetsMesh: '+f(S[0])+'\nCustom: '+f(S[1])+(s.mqtt.dropped?`\n${s.mqtt.dropped} packets skipped while busy`:'');}});
+ if(bad)$('stale').textContent='Some of the device data could not be shown';
 }
-async function mload(){const r=await fetch('/api/mqtt',{cache:'no-store'});if(!r.ok)return;const c=await r.json();
- $('m_on').checked=c.on;$('m_lm').checked=c.lm_on;$('m_con').checked=c.c_on;$('m_iata').value=c.iata;$('m_url').value=c.c_url;
- $('m_auth').value=String(c.c_auth);$('m_user').value=c.c_user;$('m_pass').value='';$('m_clr').checked=false;
+async function mload(){const r=await fetch('/api/mqtt',{cache:'no-store'}).catch(()=>null);if(!r||!r.ok)return;const c=await r.json().catch(()=>null);if(!c)return;
+ $('m_on').checked=c.on;$('m_lm').checked=c.lm_on;$('m_con').checked=c.c_on;$('m_iata').value=c.iata||'';$('m_url').value=c.c_url||'';
+ $('m_auth').value=String(c.c_auth??2);$('m_user').value=c.c_user||'';$('m_pass').value='';$('m_clr').checked=false;
  $('m_pass').placeholder=c.c_pass_set?'password saved (type to change)':'password';}
 $('m_save').addEventListener('click',async()=>{
  const b={on:$('m_on').checked,lm_on:$('m_lm').checked,c_on:$('m_con').checked,iata:$('m_iata').value.trim().toUpperCase(),
