@@ -555,5 +555,6 @@ void ui_start(void) {
     lv_keyboard_set_textarea(s_kb, NULL);
     if (!st.radio_ok) toast("Radio not found: check the SX1262 module");
     lv_timer_create(refresh, 250, NULL);
+    power_init();                                      // [D] screen sleep / night dim, wake-only first touch
     lvgl_port_unlock();
 }

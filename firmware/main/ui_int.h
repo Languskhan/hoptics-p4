@@ -168,3 +168,8 @@ void ui_fleet_open_node(const uint8_t pub6[6]);
 // ==== [RS] repeater stats pop-up (ui_repstat.cpp) ====
 void ui_repstat_open(const uint8_t pub6[6], const char *name);   // guest login + status request for one repeater
 // ==== [/R] ====
+// ==== [D] screen sleep and night dim (ui_power.cpp) ====
+void power_init(void);                              // after the UI is built: wraps the touch input, starts the idle timer
+void power_open_settings(lv_event_t *e);            // Settings > Screen and sound > Display button
+void power_user_brightness(uint8_t v, bool done);   // the Brightness slider moved (done = finger lifted)
+// ==== [/D] ====

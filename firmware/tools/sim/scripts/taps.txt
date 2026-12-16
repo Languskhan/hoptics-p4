@@ -1,0 +1,45 @@
+# Tap checks (theme 0): every rail button, the Radio page buttons and the packet log. Each tap prints what it hit
+# ("CLICKED btn "Advert" ...") or "(tap x,y: no click)"; expect_* lines print PASS/FAIL and set the exit code.
+tap 48 156
+expect_page map
+tap 48 224
+expect_page fleet
+tap 48 292
+expect_page chats
+tap 48 360
+expect_page region
+tap 48 496
+expect_page alerts
+tap 48 564
+expect_page settings
+tap 48 88
+expect_page home
+tap 48 428
+expect_page radio
+# Advert: flood advert, then the 30 s rate limit message
+tap 788 181
+expect_toast Advert sent across the mesh
+wait 4000
+tap 788 181
+expect_toast Next one in
+shot 20_advert_wait
+wait 4000
+tap 876 181
+expect_toast zero hop
+wait 4000
+# pressed state of a packet log row, then its details
+press 500 471
+shot 21_log_pressed
+release
+shot 22_log_reach
+close
+tap 963 181
+shot 23_nearby_tap
+close
+# packet log rows are 44 px: tap near the top and bottom edge of row 3 (y 493..536)
+tap 300 496
+shot 24_log_row_edge
+close
+tap 860 533
+close
+expect_clicks 19

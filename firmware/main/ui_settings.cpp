@@ -35,8 +35,9 @@ static uint8_t pref_get_u8(const char *k, uint8_t def) { nvs_handle_t h; uint8_t
 extern "C" uint8_t ui_saved_brightness(void) { uint8_t b = pref_get_u8("bri", 80); return b < 5 ? 5 : b > 100 ? 100 : b; }
 static void bright_cb(lv_event_t *e) {
     lv_obj_t *sl = (lv_obj_t *)lv_event_get_target(e); uint8_t v = (uint8_t)lv_slider_get_value(sl);
-    hw_backlight(v);
-    if (lv_event_get_code(e) == LV_EVENT_RELEASED) pref_save_u8("bri", v);
+    bool done = lv_event_get_code(e) == LV_EVENT_RELEASED;
+    power_user_brightness(v, done);                      // [D] sets the backlight and the awake level
+    if (done) pref_save_u8("bri", v);
 }
 static void sound_cb(lv_event_t *e) {
     s_sound = lv_obj_has_state((lv_obj_t *)lv_event_get_target(e), LV_STATE_CHECKED); if (s_sound) hw_beep(1200, 80);
@@ -129,6 +130,8 @@ void build_settings(lv_obj_t *pg) {
 
     lv_obj_t *c3 = box(pg, 12, 126, 440, 182, C_CARD);
     hud_label(c3, 0, 0, "SCREEN AND SOUND");
+    lv_obj_t *db = button(c3, 286, -8, 128, 40, "Display " LV_SYMBOL_RIGHT, power_open_settings, NULL, false);   // [D] sleep, night dim
+    lv_obj_set_style_text_font(lv_obj_get_child(db, 0), &hx_f16, 0); lv_obj_set_ext_click_area(db, 4);
     text(c3, &hx_f16, C_TEXT, 0, 34, "Brightness");
     lv_obj_t *sl = lv_slider_create(c3); lv_obj_set_pos(sl, 120, 38); lv_obj_set_width(sl, 280);
     lv_slider_set_range(sl, 5, 100); lv_slider_set_value(sl, ui_saved_brightness(), LV_ANIM_OFF);
@@ -229,9 +232,9 @@ static void build_wifi_card(lv_obj_t *pg) {
     w_code = text(c, &hx_f16, C_ACC, 0, 80, "");
     lv_obj_add_flag(w_code, LV_OBJ_FLAG_CLICKABLE); lv_obj_set_ext_click_area(w_code, 12);
     lv_obj_add_event_cb(w_code, code_show_cb, LV_EVENT_CLICKED, NULL);
-    button(c, 0, 146, 150, 44, "Choose network", wifi_open_cb, NULL, false);
-    button(c, 160, 146, 110, 44, "Forget", wifi_forget_cb, NULL, false);
-    button(c, 280, 146, 132, 44, "New code", new_code_cb, NULL, false);
+    button(c, 0, 146, 170, 44, "Choose network", wifi_open_cb, NULL, false);   // text needs ~146 px plus padding
+    button(c, 180, 146, 104, 44, "Forget", wifi_forget_cb, NULL, false);
+    button(c, 294, 146, 118, 44, "New code", new_code_cb, NULL, false);
 }
 static void build_wifi_picker(lv_obj_t *scr) {
     s_wifi = lv_obj_create(scr);
@@ -356,7 +359,7 @@ void settings_tick(const ui_ctx_t *c) {
     if (s_page != P_SETTINGS || !(c->second || c->page_new)) return;
     const hx_status_t &st = c->st; char buf[320];
     snprintf(buf, sizeof buf, "Hoptics P4 Console %s\nBoard: CrowPanel Advanced 10.1 (ESP32-P4)\n"
-             "Node ID: %s\nRadio: SX1262  %.3f MHz  BW %.1f kHz  SF%u  CR%u  %d dBm\n"
+             "Node ID: %s\nRadio: SX1262  %.3f MHz\nBW %.1f kHz  SF%u  CR%u  TX %d dBm\n"
              "MeshCore 75b04ef running natively on ESP-IDF\nMode: companion (does not repeat)\n\nKeys stay on this device.",
              esp_app_get_description()->version, st.pub_hex, st.freq, st.bw, st.sf, st.cr, st.tx_power);
     set_text_if(s_about, buf);

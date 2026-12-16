@@ -66,17 +66,21 @@ button:disabled{opacity:.5}progress{width:100%;margin-top:8px}.msg{color:#f59e0b
 static const char WEB_JS[] = R"HX('use strict';
 const $=id=>document.getElementById(id);
 const H={'X-Hoptics':'1'};
-let timer=null,busy=false;
+let timer=null,busy=false,inst=null,last=null;   // inst: an update waiting for its restart; last: previous status
 function show(logged){$('login').hidden=logged;$('dash').hidden=!logged;$('logout').hidden=!logged;
  if(logged&&!timer){tick();mload();ftload();timer=setInterval(tick,2000);} if(!logged&&timer){clearInterval(timer);timer=null;}}
 function row(tb,cells){const tr=document.createElement('tr');for(const c of cells){const td=document.createElement('td');td.textContent=c;tr.appendChild(td);}tb.appendChild(tr);}
 function ago(s){if(s<0)return'-';if(s<90)return s+'s';if(s<5400)return Math.floor(s/60)+'m';if(s<172800)return Math.floor(s/3600)+'h';return Math.floor(s/86400)+'d';}
 async function tick(){
  if(busy)return;
- let r;try{r=await fetch('/api/status',{cache:'no-store'});}catch(e){$('stale').textContent='Connection to the device lost, retrying...';return;}
+ let r;try{r=await fetch('/api/status',{cache:'no-store'});}catch(e){$('stale').textContent='Connection to the device lost, retrying...';
+  if(inst&&!inst.done)$('omsg').textContent=`Installing ${inst.ver}: waiting for the device to restart...`;return;}
  $('stale').textContent='';
- if(r.status===401){show(false);return;}
+ if(r.status===401){if(inst&&!inst.done)$('lmsg').textContent='The device restarted to install the update. Sign in again to see the result.';show(false);return;}
  const s=await r.json();
+ // a restart shows as uptime going back, a new restart count or a new version: settle a pending install
+ if(last&&inst&&(s.up<last.up||(s.diag&&s.diag.boots!==last.boots)||s.ver!==last.ver))inst.done=s.ver===inst.ver?'ok':'old';
+ last={up:s.up,boots:s.diag?s.diag.boots:-1,ver:s.ver};
  $('hname').textContent=s.name||'';
  $('node').textContent=`${s.name||'(unnamed)'}\nID ${s.id}\nVersion ${s.ver}\nUp ${Math.floor(s.up/3600)}h ${Math.floor(s.up/60)%60}m`;
  const R=s.radio;$('radio').textContent=`${R.ok?'SMF':'RADIO NOT FOUND'} ${R.freq} MHz / ${R.bw} kHz / SF${R.sf} / CR${R.cr}, ${R.pwr} dBm\nReceived ${R.rx}  Sent ${R.tx}  Errors ${R.err}`+(R.err?` (${R.err_weak} weak signal, ${R.err_strong} strong signal)`:``)+`\nNoise floor ${R.noise?R.noise+' dBm':'not measured yet'}\nMy airtime ${R.air.toFixed(2)}% since restart`;
@@ -84,7 +88,7 @@ async function tick(){
  $('sys').textContent=`Wi-Fi ${s.wifi.ssid} ${s.wifi.ip}\nRunning ${s.app.run}, next update to ${s.app.next}\nFree RAM ${Math.round(s.heap.int/1024)} KB (lowest ${Math.round(s.heap.int_min/1024)} KB, biggest block ${Math.round(s.heap.int_big/1024)} KB), PSRAM ${Math.round(s.heap.ps/1024)} KB`+(s.diag?`\nLast restart: ${s.diag.resets[0]||'?'} (restart #${s.diag.boots})`+(s.diag.resets.length>1?`\nBefore that: ${s.diag.resets.slice(1).join(', ')}`:'')+`\nWi-Fi drops ${s.diag.wifi_drops}, rejoins ${s.diag.rejoins}`:'');
  const pk=$('pk');pk.replaceChildren();for(const p of s.packets)row(pk,[ago(p.age),p.tx?'TX':'RX',p.type,p.hops,p.via||'-',p.tx?'':p.rssi.toFixed(0),p.tx?'':p.snr.toFixed(1),p.len]);
  const ct=$('ct');ct.replaceChildren();for(const c of s.contacts)row(ct,[c.name,c.type,c.hops===255?'flood':c.hops,ago(c.heard)]);
- ota(s.ota);
+ ota(s);
  if(s.mqtt){const S=s.mqtt.slots,f=x=>x.on?(x.up?`Connected, ${x.sent} packets sent`:(x.note||'Connecting...')+(x.down>60?` (down ${Math.round(x.down/60)} min)`:''))+(x.drops?`, dropped ${x.drops}x since restart`:''):'Off';
   $('m_s1').textContent='LetsMesh: '+f(S[0])+'\nCustom: '+f(S[1])+(s.mqtt.dropped?`\n${s.mqtt.dropped} packets skipped while busy`:'');}
 }
@@ -97,12 +101,17 @@ $('m_save').addEventListener('click',async()=>{
   c_url:$('m_url').value.trim(),c_auth:Number($('m_auth').value),c_user:$('m_user').value.trim(),c_pass:$('m_pass').value,c_pass_clear:$('m_clr').checked};
  const r=await fetch('/api/mqtt',{method:'POST',headers:{'X-Hoptics':'1','Content-Type':'application/json'},body:JSON.stringify(b)});
  const j=await r.json().catch(()=>({}));$('m_msg').textContent=j.msg||('Error '+r.status);if(r.ok)mload();});
-function ota(o){const m=$('omsg'),c=$('cancel');c.hidden=true;
+function ota(s){const o=s.ota,m=$('omsg'),c=$('cancel');c.hidden=true;
  if(!o)return;
+ const pend=s.app&&s.app.pend?' (new version: kept once it has run normally for 20 s)':'';
+ if((o.state===2||o.state===3)&&!(inst&&inst.ver===o.ver&&!inst.done))inst={ver:o.ver,done:null};
  if(o.state===1){m.textContent=`Receiving... ${o.pct}%`;}
  else if(o.state===2){m.textContent=`Version ${o.ver} uploaded and checked. Tap Install on the device screen to finish.`;c.hidden=false;}
- else if(o.state===3){m.textContent=`Installing ${o.ver}: the device is restarting.`;}
- else if(o.state===4){m.textContent='Update failed: '+o.note;}
+ else if(o.state===3){m.textContent=`Installing ${o.ver}: the device is restarting...`;}
+ else if(o.state===4){inst=null;m.textContent='Update failed: '+o.note;}
+ else if(inst&&inst.done==='ok'){m.textContent=`Updated: running ${s.ver}${pend}`;}
+ else if(inst&&inst.done){m.textContent=`The device restarted and is running ${s.ver}: the update to ${inst.ver} did not stay, so the previous version is back.`;}
+ else{inst=null;m.textContent=`Running ${s.ver}${pend}`;}   // idle (also: an upload that was cancelled or timed out)
  $('up').disabled=(o.state===1||o.state===2||o.state===3);}
 $('lf').addEventListener('submit',async e=>{e.preventDefault();$('lmsg').textContent='';
  const r=await fetch('/api/login',{method:'POST',headers:H,body:$('code').value.trim()});
@@ -111,6 +120,7 @@ $('lf').addEventListener('submit',async e=>{e.preventDefault();$('lmsg').textCon
 $('logout').addEventListener('click',async()=>{await fetch('/api/logout',{method:'POST',headers:H});show(false);});
 $('cancel').addEventListener('click',()=>fetch('/api/ota/cancel',{method:'POST',headers:H}).then(tick));
 $('up').addEventListener('click',()=>{const f=$('fw').files[0];if(!f){$('omsg').textContent='Choose the .bin file first.';return;}
+ inst=null;
  const x=new XMLHttpRequest();x.open('POST','/api/ota');x.setRequestHeader('X-Hoptics','1');x.setRequestHeader('Content-Type','application/octet-stream');
  const pr=$('prog');pr.hidden=false;pr.value=0;$('up').disabled=true;busy=true;
  x.upload.onprogress=e=>{if(e.lengthComputable)pr.value=Math.round(100*e.loaded/e.total);};
