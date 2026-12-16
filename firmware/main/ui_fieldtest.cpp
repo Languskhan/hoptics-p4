@@ -604,10 +604,17 @@ static void live_tick(const ft_status_t &st, const hx_status_t &hs) {
     if (s.idx && s.trace == FT_TR_OK) {
         q1(b, sizeof b, s.up4); set_text_if(l_val[T_UP], b); text_color_if(l_val[T_UP], snr_color(s.up4 / 4.0f));
         q1(b, sizeof b, s.down4); set_text_if(l_val[T_DN], b); text_color_if(l_val[T_DN], snr_color(s.down4 / 4.0f));
+        set_text_if(l_sub[T_UP], "they hear me"); set_text_if(l_sub[T_DN], "I hear them");
+        text_color_if(l_sub[T_UP], C_DIM); text_color_if(l_sub[T_DN], C_DIM);
         char r[16] = "-"; if (s.rssi != INT16_MIN) snprintf(r, sizeof r, "%d dBm", s.rssi);
         snprintf(b, sizeof b, "RSSI %s \xC2\xB7 %u hop%s \xC2\xB7 reply %u ms", r, s.hops, s.hops == 1 ? "" : "s", s.rtt_ms);
     } else {
-        for (int i = T_UP; i <= T_DN; i++) { set_text_if(l_val[i], "-"); text_color_if(l_val[i], C_MUTE); }
+        // keep the last answered values (greyed) so a single miss doesn't blank the tiles; say this ping missed
+        for (int i = T_UP; i <= T_DN; i++) {
+            if (!s.idx) set_text_if(l_val[i], "-");
+            text_color_if(l_val[i], C_MUTE);
+            if (s.idx) { set_text_if(l_sub[i], "last ping: no reply"); text_color_if(l_sub[i], C_WARN); }
+        }
         snprintf(b, sizeof b, "%s", !s.idx ? "Waiting for the first ping" : !(s.tests & FT_T_TRACE) && s.trace != FT_TR_NOROUTE ? "No trace this ping" :
                                   s.trace == FT_TR_NOROUTE ? "Can't trace that route (too long)" : s.trace == FT_TR_NOTSENT ? "Trace didn't go out" : "No reply from the target");
     }
@@ -623,7 +630,7 @@ static void live_tick(const ft_status_t &st, const hx_status_t &hs) {
             o += (size_t)k;
         }
         set_text_if(l_heard, b);
-    } else set_text_if(l_heard, s.idx ? "Who hears me: not asked this ping (once a minute at most)" : "");
+    } else set_text_if(l_heard, s.idx ? "Who hears me: skipped (1 a minute)" : "");
     // state line
     if (o_start_ms && st.state != FT_RUN && st.state != FT_PAUSED) snprintf(b, sizeof b, "Starting...");
     else if (st.state == FT_PAUSED) snprintf(b, sizeof b, "Paused. Tap Resume to carry on.");

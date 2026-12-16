@@ -62,6 +62,7 @@ static void get_cb(lv_event_t *) {
     if (w) { char m[64]; snprintf(m, sizeof m, "Too soon: try again in %lu s", (unsigned long)(w / 1000 + 1)); toast(m); return; }
     bool rem = lv_obj_has_state(q_rem, LV_STATE_CHECKED);
     if (!repstat_request(q_pub, pw, rem, q_saved && !pw[0])) { toast("Still busy with the last request. Wait for it to finish."); return; }
+    if (rem && !pw[0] && !q_saved) toast("A blank password needs no saving: Remember only keeps a typed one");
     pw_clear();                                                      // the typed password leaves the screen now
     kb_hide();
     q_seen_seq = (uint32_t)-1;
@@ -245,7 +246,7 @@ static void draw_state(const rs_job_t *j, uint32_t now, uint32_t wait) {
                              RS_ROLE(j->perms) == 0 ? "guest" : RS_ROLE(j->perms) == 1 ? "read-only" : "a user with more rights (only stats are read)", (unsigned long)left); break;
     case RS_DONE:
         snprintf(m, sizeof m, "Got it.%s", j->saved ? " Password saved for this repeater." :
-                 j->not_saved_admin ? " Password NOT saved: it gives more than read-only access. Use a guest password here." :
+                 j->not_saved_admin ? " Nothing saved: this repeater gives this console admin rights (set on the repeater). Only stats were read." :
                  j->not_saved_full ? " Password not saved: 32 repeaters already have one saved." :
                  j->not_saved_unsure ? " Password not saved: the earlier login may have answered late. Ask again with Remember ticked to save it." : "");
         c = j->not_saved_admin || j->not_saved_unsure ? C_WARN : C_GOOD; break;

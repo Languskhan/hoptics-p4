@@ -1,9 +1,9 @@
 # Settings page, Display pop-up and Radio packet log: every control gives a visible result (REVIEW-POWERWEB).
 #@ themes 0
 page settings
-# node name / hashtag with empty fields: say what is needed
+# node name: the field opens with the current name, so Save just saves it again
 tap 388 126
-expect_toast at least 2 characters
+expect_toast Name saved
 wait 3000
 tap 930 127
 expect_toast Hashtag channels start with #

@@ -358,6 +358,9 @@ void settings_tick(const ui_ctx_t *c) {
     if (c->second) fps_apply();
     if (s_page != P_SETTINGS || !(c->second || c->page_new)) return;
     const hx_status_t &st = c->st; char buf[320];
+    // show the current node name in its field when the page opens (not while it's being edited)
+    if (c->page_new && st.named && !lv_obj_has_state(s_name_ta, LV_STATE_FOCUSED) && strcmp(lv_textarea_get_text(s_name_ta), st.name))
+        lv_textarea_set_text(s_name_ta, st.name);
     snprintf(buf, sizeof buf, "Hoptics P4 Console %s\nBoard: CrowPanel Advanced 10.1 (ESP32-P4)\n"
              "Node ID: %s\nRadio: SX1262  %.3f MHz\nBW %.1f kHz  SF%u  CR%u  TX %d dBm\n"
              "MeshCore 75b04ef running natively on ESP-IDF\nMode: companion (does not repeat)\n\nKeys stay on this device.",
