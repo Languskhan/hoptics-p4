@@ -111,9 +111,16 @@ void build_settings(lv_obj_t *pg) {
     // left column: name, screen and sound, Wi-Fi; right column: hashtag, theme, about
     lv_obj_t *c1 = box(pg, 12, 12, 440, 104, C_CARD);
     hud_label(c1, 0, 0, "NODE NAME");
-    text(c1, &hx_mono12, C_MUTE, 140, 2, "shown to the mesh");
-    s_name_ta = field(c1, 0, 26, 290, "e.g. BLUFFS CONSOLE", 31);
-    button(c1, 302, 26, 110, 48, "Save", save_name_cb, NULL, true);
+    text(c1, &hx_mono12, C_MUTE, 118, 2, "shown to the mesh");
+    s_name_ta = field(c1, 0, 26, 214, "e.g. BLUFFS CONSOLE", 31);
+    button(c1, 222, 26, 90, 48, "Save", save_name_cb, NULL, true);
+    // position in adverts: public (anyone in range, and LetsMesh's map), so it's off until the owner turns it on
+    text(c1, &hx_mono12, C_MUTE, 330, 2, "share GPS");
+    mk_switch(c1, 334, 33, hx_get_share_pos(), [](lv_event_t *e) {
+        bool on = lv_obj_has_state((lv_obj_t *)lv_event_get_target(e), LV_STATE_CHECKED);
+        hx_set_share_pos(on);
+        toast(on ? "Your GPS position will be in your next adverts (public)" : "Adverts won't include your position");
+    });
 
     lv_obj_t *c2 = box(pg, 464, 12, 440, 104, C_CARD);
     hud_label(c2, 0, 0, "ADD #HASHTAG CHANNEL");

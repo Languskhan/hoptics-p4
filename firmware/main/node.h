@@ -91,6 +91,10 @@ bool hx_node_start(void);
 
 // Commands (safe from any task). Text is copied; length is clamped.
 void hx_cmd_advert(bool flood);
+// Put our GPS position in adverts? Off by default: an advert's position is public (and LetsMesh maps it).
+// Saved in NVS ("hxnode"/"sharepos"); read by the mesh task each time it builds an advert.
+void hx_set_share_pos(bool on);
+bool hx_get_share_pos(void);
 void hx_cmd_set_name(const char *name);
 void hx_cmd_send_chan(int chan, const char *text);
 void hx_cmd_send_dm(const uint8_t pub6[6], const char *text);

@@ -767,6 +767,20 @@ extern "C" void hx_cmd_add_hashtag(const char *t) { cmd_t c = {}; c.op = C_TAG; 
 extern "C" void hx_cmd_save_now(void) { cmd_t c = {}; c.op = C_SAVE; post(c); }
 
 static volatile bool s_have_pos; static double s_lat, s_lon;
+static volatile int8_t s_share_pos = -1;                // -1 = not read from NVS yet
+bool hx_get_share_pos(void) {
+    if (s_share_pos < 0) {
+        nvs_handle_t h; uint8_t v = 0;
+        if (nvs_open("hxnode", NVS_READONLY, &h) == ESP_OK) { nvs_get_u8(h, "sharepos", &v); nvs_close(h); }
+        s_share_pos = v == 1;                           // anything but an explicit 1 means off
+    }
+    return s_share_pos == 1;
+}
+void hx_set_share_pos(bool on) {
+    s_share_pos = on;
+    nvs_handle_t h;
+    if (nvs_open("hxnode", NVS_READWRITE, &h) == ESP_OK) { nvs_set_u8(h, "sharepos", on ? 1 : 0); nvs_commit(h); nvs_close(h); }
+}
 extern "C" void hx_node_set_position(bool fix, double lat, double lon, uint8_t sats, float hdop) {
     xSemaphoreTake(s_lock, portMAX_DELAY);
     s_st.gps_fix = fix; s_st.sats = sats; s_st.hdop = hdop;
@@ -954,8 +968,12 @@ static void handle(const cmd_t &c) {
     if (c.op == C_DISCOVER) { do_discover(); return; }                                             // [B]
     switch (c.op) {
     case C_ADVERT: {                                   // the GPS task writes the position under s_lock (doubles can tear)
+        static uint32_t last_flood_ms;                 // a double tap must not flood the mesh twice
+        uint32_t now = (uint32_t)(esp_timer_get_time() / 1000);
+        if (c.flag && last_flood_ms && now - last_flood_ms < 30000) break;
+        if (c.flag) last_flood_ms = now ? now : 1;
         xSemaphoreTake(s_lock, portMAX_DELAY); bool hp = s_have_pos; double la = s_lat, lo = s_lon; xSemaphoreGive(s_lock);
-        s_mesh->advert(c.flag, hp, la, lo); break; }
+        s_mesh->advert(c.flag, hp && hx_get_share_pos(), la, lo); break; }
     case C_NAME: s_mesh->setName(text); break;
     case C_TAG: s_mesh->addHashtag(text); if (s_mesh->channels_dirty) s_mesh->saveChannels(); break;
     case C_SAVE: if (s_mesh->contacts_dirty) s_mesh->saveContacts(); if (s_mesh->channels_dirty) s_mesh->saveChannels(); break;
