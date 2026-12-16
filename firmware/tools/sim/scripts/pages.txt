@@ -41,3 +41,31 @@ page settings
 tap 470 203
 shot 15_display
 close
+# repeater stats pop-up: two readings (deltas), one reading, a login in flight
+repstat Folsom Lake
+shot 16_repstat
+close
+repstat Auburn Ridge
+shot 17_repstat_one
+close
+repstat Placerville
+shot 18_repstat_wait
+close
+# field test: live (default fake state), set-up, summary
+fieldtest
+wait 600
+shot 19_ft_live
+close
+set ft 0
+fieldtest
+wait 600
+shot 20_ft_setup
+close
+set ft 3
+fieldtest
+wait 600
+shot 21_ft_summary
+close
+set ft 1
+page map
+shot 22_map_ft

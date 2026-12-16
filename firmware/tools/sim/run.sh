@@ -8,7 +8,7 @@ SIM="$(cd "$(dirname "$0")" && pwd)"; FW="$(cd "${FW:-$SIM/../..}" && pwd)"
 OUT="${1:-/tmp/hx_sim_out}"; shift || true
 LVGL_DIR="${LVGL_DIR:-/tmp/p4b/deps/lvgl__lvgl}"; BUILD="${BUILD:-/tmp/hx_sim_build_$(echo "$FW" | md5sum | cut -c1-8)}"; THEMES="${THEMES:-0 1 2 3 4}"; JOBS="${JOBS:-2}"
 EMOJI="$FW/main/fonts/emoji20.bin"; [ -f "$EMOJI" ] || EMOJI="/tmp/p4b/main/fonts/emoji20.bin"
-[ -f "$LVGL_DIR/lvgl.h" ] || { echo "LVGL 9.1 not found at $LVGL_DIR (set LVGL_DIR)"; exit 2; }
+[ -f "$LVGL_DIR/lvgl.h" ] || { echo "LVGL 9.3 not found at $LVGL_DIR (set LVGL_DIR)"; exit 2; }
 make -s -C "$SIM" -j"$JOBS" FW="$FW" LVGL_DIR="$LVGL_DIR" BUILD="$BUILD" EMOJI="$EMOJI" || { echo "sim build failed"; exit 2; }
 mkdir -p "$OUT"; rm -f "$OUT"/t*_*.png "$OUT"/log_*.txt "$OUT"/contact_sheet*.png
 rc=0

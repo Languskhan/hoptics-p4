@@ -11,7 +11,7 @@
 #include "hw.h"
 #include "sim.h"
 
-sim_knobs_t g_knobs = { true, true, true, true, true, OTA_IDLE, 1 };
+sim_knobs_t g_knobs = { true, true, true, true, true, OTA_IDLE, 1, 1, 2 };
 static uint32_t now_unix(void) { return SIM_UNIX_AT_BOOT + (uint32_t)(g_sim_ms / 1000); }
 static uint32_t now32(void) { return (uint32_t)g_sim_ms; }
 

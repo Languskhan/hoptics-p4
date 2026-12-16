@@ -12,12 +12,14 @@
 #include <vector>
 #include <zlib.h>
 #include "lvgl.h"
+#include "src/core/lv_obj_class_private.h"   // LVGL 9.2+: the class struct (name) is private
 #include "ui.h"
 #include "hw.h"
 #include "ui_int.h"
 #include "theme.h"
 #include "nvs.h"
 #include "sim.h"
+#include "ui_fieldtest.h"
 
 #define W 1024
 #define H 600
@@ -80,7 +82,7 @@ static void describe(char *out, size_t n, lv_obj_t *o) {
     lv_area_t a; lv_obj_get_coords(o, &a);
     const char *t = first_text(o, 0);
     char tt[48] = ""; if (t) { snprintf(tt, sizeof tt, "%s", t); for (char *p = tt; *p; p++) if (*p == '\n') *p = ' '; }
-    snprintf(out, n, "%s \"%s\" at %d,%d %dx%d", o->class_p && o->class_p->name ? o->class_p->name : "obj", tt,
+    snprintf(out, n, "%s \"%s\" at %d,%d %dx%d", lv_obj_get_class(o)->name ? lv_obj_get_class(o)->name : "obj", tt,
              (int)a.x1, (int)a.y1, (int)lv_area_get_width(&a), (int)lv_area_get_height(&a));
 }
 static int s_clicks;
@@ -96,8 +98,9 @@ static void inspect_tree(lv_obj_t *o, const lv_point_t *p, int depth) {
     lv_area_t a; lv_obj_get_coords(o, &a);
     if (p->x < a.x1 || p->x > a.x2 || p->y < a.y1 || p->y > a.y2) return;
     const char *t = lv_obj_check_type(o, &lv_label_class) ? lv_label_get_text(o) : "";
-    printf("  %*s%s %d,%d %dx%d%s%s%s\n", depth * 2, "", o->class_p && o->class_p->name ? o->class_p->name : "obj", (int)a.x1, (int)a.y1,
-           (int)lv_area_get_width(&a), (int)lv_area_get_height(&a), t[0] ? " \"" : "", t, t[0] ? "\"" : "");
+    printf("  %*s%s %d,%d %dx%d%s%s%s%s\n", depth * 2, "", lv_obj_get_class(o)->name ? lv_obj_get_class(o)->name : "obj", (int)a.x1, (int)a.y1,
+           (int)lv_area_get_width(&a), (int)lv_area_get_height(&a), t[0] ? " \"" : "", t, t[0] ? "\"" : "",
+           lv_obj_has_flag(o, LV_OBJ_FLAG_SCROLLABLE) ? " [scrollable]" : "");
     for (uint32_t i = 0; i < lv_obj_get_child_count(o); i++) inspect_tree(lv_obj_get_child(o, (int32_t)i), p, depth + 1);
 }
 static void inspect_at(int x, int y) {
@@ -123,14 +126,36 @@ static void tap(int x, int y, uint32_t hold) {
 }
 // Close whatever pop-up is open: message boxes are deleted (like Cancel), other top-layer pop-ups get a tap in the
 // top-left corner, outside their card (how a user dismisses the packet details / trace / nearby views).
+static lv_obj_t *find_label(lv_obj_t *o, const char *needle) {     // first visible label containing needle
+    if (lv_obj_has_flag(o, LV_OBJ_FLAG_HIDDEN)) return NULL;
+    if (lv_obj_check_type(o, &lv_label_class) && strstr(lv_label_get_text(o), needle)) return o;
+    for (uint32_t i = 0; i < lv_obj_get_child_count(o); i++) { lv_obj_t *r = find_label(lv_obj_get_child(o, (int32_t)i), needle); if (r) return r; }
+    return NULL;
+}
+static bool full_screen_shown(lv_obj_t *o) {
+    if (!o || lv_obj_has_flag(o, LV_OBJ_FLAG_HIDDEN)) return false;
+    lv_area_t a; lv_obj_get_coords(o, &a); return a.x1 == 0 && a.y1 == 0 && lv_area_get_width(&a) == W && lv_area_get_height(&a) == H;
+}
+// Close whatever pop-up is open: message boxes are deleted (like Cancel), other pop-ups get a tap in the top-left
+// corner, outside their card (how a user dismisses the packet details / trace / nearby / repeater stats views);
+// full-screen views that swallow that tap (field test) get their Close button tapped.
 static void close_popups(void) {
     lv_obj_t *top = lv_layer_top();
     for (int i = (int)lv_obj_get_child_count(top) - 1; i >= 0; i--) {
         lv_obj_t *o = lv_obj_get_child(top, i);
         if (lv_obj_check_type(o, &lv_msgbox_backdrop_class)) { lv_obj_delete(o); continue; }
     }
-    for (uint32_t i = 0; i < lv_obj_get_child_count(top); i++)
-        if (!lv_obj_has_flag(lv_obj_get_child(top, (int32_t)i), LV_OBJ_FLAG_HIDDEN)) { tap(3, 3, 60); break; }
+    for (int pass = 0; pass < 3; pass++) {
+        lv_obj_t *open = NULL;
+        for (uint32_t i = 0; i < lv_obj_get_child_count(top); i++)
+            if (!lv_obj_has_flag(lv_obj_get_child(top, (int32_t)i), LV_OBJ_FLAG_HIDDEN)) open = lv_obj_get_child(top, (int32_t)i);
+        lv_obj_t *scr = lv_screen_active(); int n = (int)lv_obj_get_child_count(scr);
+        if (!open && n && full_screen_shown(lv_obj_get_child(scr, n - 1))) open = lv_obj_get_child(scr, n - 1);
+        if (!open) break;
+        lv_obj_t *cl = full_screen_shown(open) && lv_obj_has_flag(open, LV_OBJ_FLAG_CLICKABLE) ? find_label(open, "Close") : NULL;
+        if (cl) { lv_area_t a; lv_obj_get_coords(lv_obj_get_parent(cl), &a); tap((a.x1 + a.x2) / 2, (a.y1 + a.y2) / 2, 60); }
+        else tap(3, 3, 60);
+    }
     run_ms(100);
 }
 
@@ -162,6 +187,10 @@ static bool run_line(char *line, int ln) {
     } else if (!strcmp(cmd, "trace")) {
         int i = sim_contact_find(r.c_str()); if (i < 0) { printf("ERROR line %d: no contact '%s'\n", ln, r.c_str()); return false; }
         uint8_t pub[6]; memcpy(pub, sim_contact(i)->pub, 6); ui_trace_contact(pub); run_ms(400);
+    } else if (!strcmp(cmd, "repstat")) {
+        int i = sim_contact_find(r.c_str()); if (i < 0) { printf("ERROR line %d: no contact '%s'\n", ln, r.c_str()); return false; }
+        ui_repstat_open(sim_contact(i)->pub, sim_contact(i)->name); run_ms(400);
+    } else if (!strcmp(cmd, "fieldtest")) { ft_ui_open(); run_ms(400);
     } else if (!strcmp(cmd, "nearby")) { ui_discover_open(); run_ms(400);
     } else if (!strcmp(cmd, "confirm")) {
         confirm("Restart now?", "The console restarts to apply the new theme. Messages and contacts are kept.", "Restart", sim_confirm_yes); run_ms(400);
@@ -174,12 +203,18 @@ static bool run_line(char *line, int ln) {
         if (!strcmp(a1, "gps")) g_knobs.gps_fix = x; else if (!strcmp(a1, "clock")) g_knobs.clock_set = x;
         else if (!strcmp(a1, "wifi")) g_knobs.wifi = x; else if (!strcmp(a1, "ota")) g_knobs.ota_state = x;
         else if (!strcmp(a1, "named")) g_knobs.named = x;
+        else if (!strcmp(a1, "ft")) g_knobs.ft = x; else if (!strcmp(a1, "rs")) g_knobs.rs = x;
         else { printf("ERROR line %d: unknown knob '%s'\n", ln, a1); return false; }
         run_ms(300);
     } else if (!strcmp(cmd, "expect_toast")) {
         bool ok = toast_visible() && strstr(lv_label_get_text(s_toast), r.c_str());
         printf("  %s: toast contains \"%s\" (toast: \"%s\")\n", ok ? "PASS" : "FAIL", r.c_str(), toast_visible() ? lv_label_get_text(s_toast) : "(none)");
         if (!ok) s_fail++;
+    } else if (!strcmp(cmd, "expect_text") || !strcmp(cmd, "expect_no_text")) {
+        bool want = !strcmp(cmd, "expect_text");
+        lv_obj_t *hit = find_label(lv_layer_top(), r.c_str()); if (!hit) hit = find_label(lv_screen_active(), r.c_str());
+        bool ok = (hit != NULL) == want;
+        printf("  %s: %s \"%s\" on screen\n", ok ? "PASS" : "FAIL", hit ? "found" : "did not find", r.c_str()); if (!ok) s_fail++;
     } else if (!strcmp(cmd, "expect_page")) {
         int p = page_by_name(r.c_str()); bool ok = p == s_page;
         printf("  %s: page is %s (now %s)\n", ok ? "PASS" : "FAIL", r.c_str(), PAGES[s_page]); if (!ok) s_fail++;

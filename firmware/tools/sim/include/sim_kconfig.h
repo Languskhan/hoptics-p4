@@ -1,30 +1,39 @@
-/* LVGL configuration for the host simulator: the firmware's LVGL Kconfig values (sdkconfig), except
- * plain C malloc (the firmware routes LVGL's heap to PSRAM), no Helium assembly, no perf monitor/examples,
- * and LVGL warnings printed to stdout so layout problems show up in the sim log. */
+/* LVGL 9.3 configuration for the host simulator: the firmware's LVGL Kconfig values (generated from a 9.3 build's
+ * sdkconfig), except plain C malloc (the firmware routes LVGL's heap to PSRAM), no examples/demos, and LVGL warnings
+ * printed to stdout so layout problems show up in the sim log. The perf monitor stays on, like the firmware, so the
+ * frame-rate overlay's hide logic runs here too. */
 #pragma once
 #define CONFIG_LV_CONF_SKIP 1
 #define CONFIG_LV_COLOR_DEPTH_16 1
 #define CONFIG_LV_COLOR_DEPTH 16
-#define CONFIG_LV_USE_CLIB_MALLOC 1
 #define CONFIG_LV_USE_CLIB_STRING 1
 #define CONFIG_LV_USE_CLIB_SPRINTF 1
 #define CONFIG_LV_DEF_REFR_PERIOD 20
 #define CONFIG_LV_DPI_DEF 130
 #define CONFIG_LV_OS_NONE 1
-#define CONFIG_LV_USE_OS 0
 #define CONFIG_LV_DRAW_BUF_STRIDE_ALIGN 1
 #define CONFIG_LV_DRAW_BUF_ALIGN 4
 #define CONFIG_LV_DRAW_LAYER_SIMPLE_BUF_SIZE 24576
+#define CONFIG_LV_DRAW_LAYER_MAX_MEMORY 0
+#define CONFIG_LV_DRAW_THREAD_STACK_SIZE 8192
+#define CONFIG_LV_DRAW_THREAD_PRIO 3
 #define CONFIG_LV_USE_DRAW_SW 1
+#define CONFIG_LV_DRAW_SW_SUPPORT_RGB565 1
+#define CONFIG_LV_DRAW_SW_SUPPORT_RGB565A8 1
+#define CONFIG_LV_DRAW_SW_SUPPORT_RGB888 1
+#define CONFIG_LV_DRAW_SW_SUPPORT_XRGB8888 1
+#define CONFIG_LV_DRAW_SW_SUPPORT_ARGB8888 1
+#define CONFIG_LV_DRAW_SW_SUPPORT_L8 1
+#define CONFIG_LV_DRAW_SW_SUPPORT_AL88 1
+#define CONFIG_LV_DRAW_SW_SUPPORT_A8 1
+#define CONFIG_LV_DRAW_SW_SUPPORT_I1 1
+#define CONFIG_LV_DRAW_SW_I1_LUM_THRESHOLD 127
 #define CONFIG_LV_DRAW_SW_DRAW_UNIT_CNT 1
 #define CONFIG_LV_DRAW_SW_COMPLEX 1
 #define CONFIG_LV_DRAW_SW_SHADOW_CACHE_SIZE 0
 #define CONFIG_LV_DRAW_SW_CIRCLE_CACHE_SIZE 4
 #define CONFIG_LV_DRAW_SW_ASM_NONE 1
 #define CONFIG_LV_USE_DRAW_SW_ASM 0
-#define CONFIG_LV_USE_LOG 1
-#define CONFIG_LV_LOG_LEVEL_WARN 1
-#define CONFIG_LV_LOG_PRINTF 1
 #define CONFIG_LV_USE_ASSERT_NULL 1
 #define CONFIG_LV_USE_ASSERT_MALLOC 1
 #define CONFIG_LV_ASSERT_HANDLER_INCLUDE "assert.h"
@@ -46,6 +55,7 @@
 #define CONFIG_LV_TXT_ENC_UTF8 1
 #define CONFIG_LV_TXT_BREAK_CHARS " ,.;:-_)]}"
 #define CONFIG_LV_TXT_LINE_BREAK_LONG_LEN 0
+#define CONFIG_LV_TXT_COLOR_CMD "#"
 #define CONFIG_LV_WIDGETS_HAS_DEFAULT_VALUE 1
 #define CONFIG_LV_USE_ANIMIMG 1
 #define CONFIG_LV_USE_ARC 1
@@ -53,6 +63,13 @@
 #define CONFIG_LV_USE_BUTTON 1
 #define CONFIG_LV_USE_BUTTONMATRIX 1
 #define CONFIG_LV_USE_CALENDAR 1
+#define CONFIG_LV_MONDAY_STR "Mo"
+#define CONFIG_LV_TUESDAY_STR "Tu"
+#define CONFIG_LV_WEDNESDAY_STR "We"
+#define CONFIG_LV_THURSDAY_STR "Th"
+#define CONFIG_LV_FRIDAY_STR "Fr"
+#define CONFIG_LV_SATURDAY_STR "Sa"
+#define CONFIG_LV_SUNDAY_STR "Su"
 #define CONFIG_LV_USE_CALENDAR_HEADER_ARROW 1
 #define CONFIG_LV_USE_CALENDAR_HEADER_DROPDOWN 1
 #define CONFIG_LV_USE_CANVAS 1
@@ -71,7 +88,6 @@
 #define CONFIG_LV_USE_LIST 1
 #define CONFIG_LV_USE_MENU 1
 #define CONFIG_LV_USE_MSGBOX 1
-#define CONFIG_LV_USE_OBSERVER 1
 #define CONFIG_LV_USE_ROLLER 1
 #define CONFIG_LV_USE_SCALE 1
 #define CONFIG_LV_USE_SLIDER 1
@@ -92,5 +108,14 @@
 #define CONFIG_LV_USE_THEME_SIMPLE 1
 #define CONFIG_LV_USE_FLEX 1
 #define CONFIG_LV_USE_GRID 1
+#define CONFIG_LV_FS_DEFAULT_DRIVER_LETTER 0
 #define CONFIG_LV_USE_LODEPNG 1
+#define CONFIG_LV_USE_SYSMON 1
+#define CONFIG_LV_USE_PERF_MONITOR 1
+#define CONFIG_LV_PERF_MONITOR_ALIGN_BOTTOM_RIGHT 1
 #define CONFIG_LV_USE_IMGFONT 1
+#define CONFIG_LV_USE_OBSERVER 1
+#define CONFIG_LV_USE_CLIB_MALLOC 1
+#define CONFIG_LV_USE_LOG 1
+#define CONFIG_LV_LOG_LEVEL_WARN 1
+#define CONFIG_LV_LOG_PRINTF 1
