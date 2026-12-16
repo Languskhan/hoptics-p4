@@ -1,0 +1,72 @@
+# Field test round 3 (r3-fieldtest): the view keeps the top bar and rail (approved mock), the rail closes it, whole
+# sample rows, map labels give way to the track, Show on map from a fresh boot.
+#@ themes 0 1 2 3 4
+set ft 1
+fieldtest
+wait 400
+expect_text SNR OVER TIME
+expect_text HRD
+shot ft3_live
+# the top bar stays visible and the FT chip is in it
+expect_text FT 25
+# rail: Radio closes the view and shows the Radio page
+tap 48 428
+wait 400
+expect_page radio
+expect_no_text SNR OVER TIME
+# FT chip in the top bar opens it again over Radio
+tap 453 25
+wait 400
+expect_text SNR OVER TIME
+# the rail button of the page underneath also closes it
+tap 48 428
+wait 400
+expect_page radio
+expect_no_text SNR OVER TIME
+# live Show on map: fits the track; labels of other nodes that would sit on the track are left off
+fieldtest
+wait 400
+tap 603 556
+wait 1200
+expect_page map
+expect_text Zoom 11
+expect_no_text SNR OVER TIME
+expect_no_text Very Long Node Name
+shot ft3_map
+# legend opens the view; Map in the rail closes it again
+tap 200 160
+wait 400
+expect_text SNR OVER TIME
+tap 48 156
+wait 400
+expect_page map
+expect_no_text SNR OVER TIME
+# Stop: Cancel keeps the session
+set ft 1
+fieldtest
+wait 400
+tap 937 556
+wait 400
+shot ft3_stop_confirm
+tap 518 353
+wait 400
+expect_text SNR OVER TIME
+tap 960 82
+wait 300
+expect_no_text SNR OVER TIME
+# set-up face in the page area
+set ft 0
+fieldtest
+wait 400
+expect_text which repeaters answer
+shot ft3_setup
+tap 960 82
+wait 300
+# results face
+set ft 3
+fieldtest
+wait 400
+expect_text LINK OVER THE SESSION
+shot ft3_summary
+tap 960 82
+wait 300

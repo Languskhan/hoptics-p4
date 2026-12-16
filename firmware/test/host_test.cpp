@@ -120,6 +120,22 @@ static void fieldtest_tests(void) {
     ft_csv_text(o, sizeof o, "a\r\nb\tc"); CHECK(!strcmp(o, "\"abc\""), "controls %s", o);
     CHECK(!ft_csv_text(o, 8, "\xC3\xA9\xC3\xA9\xC3\xA9\xC3\xA9") && !strcmp(o, "\"\xC3\xA9\xC3\xA9\""), "utf8 cut %s", o);
     ft_csv_text(o, sizeof o, NULL); CHECK(!strcmp(o, "\"\""), "null");
+    ft_csv_text(o, sizeof o, "\x01=cmd|' /C calc'!A0"); CHECK(!strcmp(o, "\"'=cmd|' /C calc'!A0\""), "formula behind a control char %s", o);
+    ft_csv_text(o, sizeof o, "\t\r@SUM(1)"); CHECK(!strcmp(o, "\"'@SUM(1)\""), "formula behind tab/CR %s", o);
+    ft_csv_text(o, sizeof o, "a=b"); CHECK(!strcmp(o, "\"a=b\""), "= inside is fine %s", o);
+    CHECK(!ft_csv_text(o, 7, "\xC3\xA9\xC3\xA9\xC3\xA9") && !strcmp(o, "\"\xC3\xA9\xC3\xA9\""), "cut on a char boundary keeps it %s", o);
+    CHECK(!ft_csv_text(o, 7, "\xE2\x82\xAC\xE2\x82\xAC") && !strcmp(o, "\"\xE2\x82\xAC\""), "3-byte char cut %s", o);
+    CHECK(!ft_csv_text(o, 5, "=abc") && !strcmp(o, "\"'=\""), "prefix counted in the room %s", o);
+    { char t[16];                                                    // label trim after a cutting snprintf
+      strcpy(t, "ab\xC3"); ft_utf8_trim(t); CHECK(!strcmp(t, "ab"), "half 2-byte");
+      strcpy(t, "ab\xE2\x82"); ft_utf8_trim(t); CHECK(!strcmp(t, "ab"), "half 3-byte");
+      strcpy(t, "ab\xE2\x82\xAC"); ft_utf8_trim(t); CHECK(!strcmp(t, "ab\xE2\x82\xAC"), "whole 3-byte kept");
+      strcpy(t, "ab\xF0\x9F\x93"); ft_utf8_trim(t); CHECK(!strcmp(t, "ab"), "half 4-byte");
+      strcpy(t, "ab\x82\x82"); ft_utf8_trim(t); CHECK(!strcmp(t, "ab"), "stray continuation");
+      strcpy(t, "\x82"); ft_utf8_trim(t); CHECK(!t[0], "only a continuation byte");
+      strcpy(t, ""); ft_utf8_trim(t); CHECK(!t[0], "empty");
+      char sn[16]; snprintf(sn, sizeof sn, "%.11s", "Caf\xC3\xA9 \xC3\xA9\xC3\xA9\xC3\xA9\xC3\xA9"); ft_utf8_trim(sn);
+      CHECK(!strcmp(sn, "Caf\xC3\xA9 \xC3\xA9\xC3\xA9"), "%%.11s cut %s", sn); }
     char q[12]; ft_q4(q, sizeof q, -13); CHECK(!strcmp(q, "-3.25"), "q4 %s", q); ft_q4(q, sizeof q, 22); CHECK(!strcmp(q, "5.50"), "q4 %s", q);
     ft_q4(q, sizeof q, -2); CHECK(!strcmp(q, "-0.50"), "q4 small %s", q); ft_q4(q, sizeof q, -128); CHECK(!strcmp(q, "-32.00"), "q4 min %s", q);
     char e6[16]; ft_e6(e6, sizeof e6, -121234567); CHECK(!strcmp(e6, "-121.234567"), "e6 %s", e6); ft_e6(e6, sizeof e6, 5); CHECK(!strcmp(e6, "0.000005"), "e6 %s", e6);

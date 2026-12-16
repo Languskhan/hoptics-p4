@@ -20,7 +20,7 @@ wait 400
 expect_text SNR OVER TIME
 expect_text NO REPLY
 shot ft2_live
-tap 904 550
+tap 603 556
 wait 400
 expect_page map
 expect_text Zoom 11
@@ -33,7 +33,7 @@ wait 400
 expect_text LINK OVER THE SESSION
 expect_text WEAKER WAY
 shot ft2_summary
-tap 120 550
+tap 208 564
 wait 400
 expect_page map
 expect_text Zoom 11
@@ -43,5 +43,5 @@ fieldtest
 wait 400
 expect_no_text Option 1
 shot ft2_setup
-tap 952 38
+tap 960 82
 wait 300
