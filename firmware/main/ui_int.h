@@ -165,4 +165,6 @@ void build_region(lv_obj_t *pg);   void region_tick(const ui_ctx_t *c);
 // Opens this contact in the Fleet page's node drawer. ui_region.cpp has a weak fallback (opens the Fleet page);
 // a build with a drawer defines it for real.
 void ui_fleet_open_node(const uint8_t pub6[6]);
+// ==== [RS] repeater stats pop-up (ui_repstat.cpp) ====
+void ui_repstat_open(const uint8_t pub6[6], const char *name);   // guest login + status request for one repeater
 // ==== [/R] ====

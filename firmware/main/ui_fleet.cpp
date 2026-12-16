@@ -107,7 +107,8 @@ static void fleet_refresh(void);
 static void row_cb(lv_event_t *e) {
     const krow_t *r = (const krow_t *)lv_event_get_user_data(e);
     if (!r || r->idx < 0) return;
-    if (r->type != 1) { toast("Messages go to chat nodes. Repeater login comes in a later build."); return; }
+    if (r->type == 2) { ui_repstat_open(r->pub, r->name_s); return; }                       // [R] repeater stats
+    if (r->type != 1) { toast("Messages go to chat nodes. Tap a repeater for its stats."); return; }
     ui_open_dm(r->pub, r->name_s);
 }
 static void mine_cb(lv_event_t *e) {

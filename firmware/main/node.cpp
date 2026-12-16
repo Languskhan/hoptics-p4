@@ -36,6 +36,7 @@
 #include "board.h"
 #include "node.h"
 #include "mqtt_obs.h"
+#include "repstat.h"   // [R]
 #include <sys/time.h>
 
 static const char *TAG = "NODE";
@@ -476,7 +477,7 @@ protected:
     }
     void onChannelDataRecv(const mesh::GroupChannel &, mesh::Packet *, uint16_t, const uint8_t *, size_t) override {}
     uint8_t onContactRequest(const ContactInfo &, uint32_t, const uint8_t *, uint8_t, uint8_t *) override { return 0; }
-    void onContactResponse(const ContactInfo &, const uint8_t *, uint8_t) override {}
+    void onContactResponse(const ContactInfo &c, const uint8_t *d, uint8_t len) override { repstat_on_response(c.id.pub_key, c.type, d, len); }   // [R]
     uint32_t calcFloodTimeoutMillisFor(uint32_t air) const override { return SEND_TIMEOUT_BASE_MILLIS + (uint32_t)(FLOOD_SEND_TIMEOUT_FACTOR * air); }
     uint32_t calcDirectTimeoutMillisFor(uint32_t air, uint8_t path_len) const override {
         uint8_t hops = path_len & 63;
@@ -725,6 +726,23 @@ public:
         if (c && c->out_path_len != OUT_PATH_UNKNOWN) { resetPathTo(*c); contacts_dirty = true; bump_contacts(); }
     }
     // ==== [/B] ====
+    // ==== [R] repeater stats (repstat.cpp): a guest login and a status request, nothing else ====
+    int rsLogin(const uint8_t pub6[6], const char *pw, uint8_t &type, uint8_t &plen) {
+        ContactInfo *c = lookupContactByPubKey(pub6, 6);
+        if (!c) return -1;
+        type = c->type; plen = c->out_path_len;
+        if (c->type != ADV_TYPE_REPEATER) return -1;
+        uint32_t est;
+        return sendLogin(*c, pw, est);
+    }
+    int rsStatus(const uint8_t pub6[6], uint32_t &tag, uint8_t &plen) {
+        ContactInfo *c = lookupContactByPubKey(pub6, 6);
+        if (!c || c->type != ADV_TYPE_REPEATER) return -1;
+        plen = c->out_path_len;
+        uint32_t est;
+        return sendRequest(*c, (uint8_t)REQ_TYPE_GET_STATUS, tag, est);
+    }
+    // ==== [/R] ====
 };
 
 // ---------------- objects ----------------
@@ -830,6 +848,9 @@ static void set_time_any(uint32_t t) {
     time_t now = time(NULL);
     if (now < 1700000000 || now - (time_t)t > 2 || (time_t)t - now > 2) { struct timeval tv = { (time_t)t, 0 }; settimeofday(&tv, NULL); }
 }
+// [R] repeater stats: mesh task only (called from repstat_tick)
+extern "C" int hx_mesh_login(const uint8_t pub6[6], const char *pw, uint8_t *type, uint8_t *pl) { return s_mesh ? s_mesh->rsLogin(pub6, pw, *type, *pl) : -1; }
+extern "C" int hx_mesh_status_req(const uint8_t pub6[6], uint32_t *tag, uint8_t *pl) { return s_mesh ? s_mesh->rsStatus(pub6, *tag, *pl) : -1; }
 extern "C" void hx_node_pubkey(uint8_t out[32]) { if (s_mesh) memcpy(out, s_mesh->self_id.pub_key, 32); else memset(out, 0, 32); }
 extern "C" void hx_node_sign(const uint8_t *msg, int len, uint8_t sig[64]) { s_mesh->self_id.sign(sig, msg, len); }
 
@@ -1026,6 +1047,7 @@ static void mesh_task(void *) {
             xSemaphoreTake(s_lock, portMAX_DELAY); s_st.clock_set = true; xSemaphoreGive(s_lock);
         }
         s_mesh->loop();
+        repstat_tick();                                   // [R]
         s_rtc.tick();
         int64_t now = esp_timer_get_time();
         uint32_t chg = hx_change_counter();
