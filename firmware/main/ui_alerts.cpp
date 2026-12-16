@@ -92,6 +92,7 @@ static void tl_capture(uint64_t ms) {
 static lv_obj_t *al_list, *al_sub, *al_unmute; static uint32_t al_sig = 1;
 typedef struct { uint32_t key; int page; } act_t;
 static act_t s_act[ATTN_MAX];                                         // per card: what its buttons act on
+static lv_obj_t *al_ti[ATTN_MAX], *al_su[ATTN_MAX];                    // per card: title and detail, updated in place
 static void open_cb(lv_event_t *e) { int i = (int)(intptr_t)lv_event_get_user_data(e); if (i >= 0 && i < ATTN_MAX) show_page(s_act[i].page); }
 static void mute_cb(lv_event_t *e) {
     int i = (int)(intptr_t)lv_event_get_user_data(e);
@@ -110,7 +111,7 @@ static lv_obj_t *act_btn(lv_obj_t *p, int x, int w, const char *t, lv_color_t c,
     lv_obj_set_style_text_font(lv_obj_get_child(b, 0), &hx_f16, 0);
     return b;
 }
-static lv_obj_t *alert_card(const char *icon, lv_color_t c, const char *tag, const char *title, const char *sub) {
+static lv_obj_t *alert_card(const char *icon, lv_color_t c, const char *tag, const char *title, const char *sub, int i) {
     lv_obj_t *k = box(al_list, 0, 0, CONTENT_W - 24, 94, C_CARD);
     lv_obj_set_style_pad_all(k, 0, 0);
     lv_obj_t *bar = lv_obj_create(k);
@@ -126,15 +127,26 @@ static lv_obj_t *alert_card(const char *icon, lv_color_t c, const char *tag, con
     lv_obj_t *tg = text(k, &hx_mono12, c, 92, 14, tag); lv_obj_set_style_text_letter_space(tg, 1, 0);
     lv_obj_t *ti = text(k, &hx_ox18, C_TEXT, 92, 32, title); lv_obj_set_width(ti, 500); lv_label_set_long_mode(ti, LV_LABEL_LONG_DOT);
     lv_obj_t *su = text(k, &hx_f14, C_DIM, 92, 60, sub); lv_obj_set_width(su, 500); lv_label_set_long_mode(su, LV_LABEL_LONG_DOT);
+    if (i >= 0 && i < ATTN_MAX) { al_ti[i] = ti; al_su[i] = su; }
     return k;
 }
 static void alerts_render(void) {
     int nm = mutes_active();
-    uint32_t sig = 2166136261u;                                       // rebuild only when the list really changed
-    for (int i = 0; i < s_attn_n; i++) { const char *f[3] = { s_attn[i].tag, s_attn[i].title, s_attn[i].sub };
-        for (int k = 0; k < 3; k++) for (const char *q = f[k]; *q; q++) sig = (sig ^ (uint8_t)*q) * 16777619u; }
+    // Rebuild only when the set of alerts changes (kind, target page, count, mutes). Titles and details that tick
+    // ("3 min", "-98 dBm now") are updated in place, so the cards (and a button under a finger) are not recreated.
+    uint32_t sig = 2166136261u;
+    for (int i = 0; i < s_attn_n; i++) {
+        for (const char *q = s_attn[i].tag; *q; q++) sig = (sig ^ (uint8_t)*q) * 16777619u;
+        sig = (sig ^ (uint32_t)s_attn[i].page) * 16777619u;
+    }
     sig ^= (uint32_t)s_attn_n * 2654435761u ^ (uint32_t)nm;
-    if (sig == al_sig) return;
+    if (sig == al_sig) {
+        for (int i = 0; i < s_attn_n && i < ATTN_MAX; i++) {
+            set_text_if(al_ti[i], s_attn[i].title); set_text_if(al_su[i], s_attn[i].sub);
+            s_act[i].key = mute_key(s_attn[i].tag, s_attn[i].title);
+        }
+        return;
+    }
     al_sig = sig;
     int need = 0; for (int i = 0; i < s_attn_n; i++) if (cat_of(&s_attn[i]) & (CAT_FLEET | CAT_RADIO)) need++;
     char h[112];
@@ -145,10 +157,10 @@ static void alerts_render(void) {
     set_text_if(al_sub, h);
     if (nm) lv_obj_clear_flag(al_unmute, LV_OBJ_FLAG_HIDDEN); else lv_obj_add_flag(al_unmute, LV_OBJ_FLAG_HIDDEN);
     lv_obj_clean(al_list);
-    memset(s_act, 0, sizeof s_act);
+    memset(s_act, 0, sizeof s_act); memset(al_ti, 0, sizeof al_ti); memset(al_su, 0, sizeof al_su);
     if (!s_attn_n) {
         alert_card(LV_SYMBOL_OK, C_GOOD, "ALL CLEAR", "Everything looks good",
-                   "Your fleet, uplinks and radio need nothing right now. New problems show up here and on Home.");
+                   "Your fleet, uplinks and radio need nothing right now. New problems show up here and on Home.", -1);
         return;
     }
     const int RX = CONTENT_W - 24 - 2;                               // right edge inside the card
@@ -164,7 +176,7 @@ static void alerts_render(void) {
         case CAT_RADIO:  snprintf(tag, sizeof tag, "RADIO \xC2\xB7 HARDWARE"); break;
         default:         snprintf(tag, sizeof tag, "%s", a->tag); icon = LV_SYMBOL_EDIT; break;
         }
-        lv_obj_t *k = alert_card(icon, a->c, tag, a->title, a->sub);
+        lv_obj_t *k = alert_card(icon, a->c, tag, a->title, a->sub, i);
         s_act[i].key = mute_key(a->tag, a->title); s_act[i].page = a->page;
         const char *go = a->page == P_CONTACTS ? "Show on Fleet" : a->page == P_RADIO ? "Open Radio" : a->page == P_SETTINGS ? "Open Settings" : "Open";
         if (cat == CAT_FLEET) {

@@ -118,6 +118,9 @@ static bool decode(const uint8_t *png, int n, uint16_t *out) {
     uint32_t pw = ((uint32_t)png[16] << 24) | ((uint32_t)png[17] << 16) | ((uint32_t)png[18] << 8) | png[19];
     uint32_t ph = ((uint32_t)png[20] << 24) | ((uint32_t)png[21] << 16) | ((uint32_t)png[22] << 8) | png[23];
     if (pw != TS || ph != TS) return false;
+    // LVGL's lodepng sizes its output buffer for 8-bit RGBA (4 bytes a pixel) but unfilters the PNG's own format
+    // into it: a 16-bit image (6 or 8 bytes a pixel) would overrun the heap. Map tiles are 8-bit; refuse the rest.
+    if (n < 26 || png[24] > 8) return false;
     unsigned char *o = NULL; unsigned w = 0, h = 0;
     unsigned e = lodepng_decode32(&o, &w, &h, png, (size_t)n);
     lv_draw_buf_t *b = (lv_draw_buf_t *)o;

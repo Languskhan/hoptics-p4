@@ -238,11 +238,13 @@ static void fleet_refresh(void) {
         }
     char b[12];
     for (int i = 0; i < 5; i++) { snprintf(b, sizeof b, "%d", cnt[i]); set_text_if(k_num[i], b); }
-    int32_t h = k_vn * K_ROW_H;
-    if (lv_obj_get_height(k_spacer) != h) { lv_obj_set_height(k_spacer, h > 1 ? h : 1); lv_obj_update_layout(k_list); lv_obj_readjust_scroll(k_list, LV_ANIM_OFF); }
+    int32_t h = k_vn * K_ROW_H; if (h < 1) h = 1;
+    bool hchg = lv_obj_get_height(k_spacer) != h;
+    if (hchg) lv_obj_set_height(k_spacer, h);
     if (k_vn) lv_obj_add_flag(k_empty, LV_OBJ_FLAG_HIDDEN); else lv_obj_clear_flag(k_empty, LV_OBJ_FLAG_HIDDEN);
     set_text_if(k_empty, k_n ? "Nothing here with this filter." : "No contacts yet. They appear as nodes advertise; tap Advert on the Radio page to say hello.");
-    vl_update(true);
+    vl_update(true);                                                 // hides rows past the new end first...
+    if (hchg) { lv_obj_update_layout(k_list); lv_obj_readjust_scroll(k_list, LV_ANIM_OFF); }   // ...so a shorter list scrolls back into range
     k_dirty = false;
 }
 
@@ -357,8 +359,10 @@ void contacts_tick(const ui_ctx_t *c) {
     // new contact data: at most every 5 s; ages and the heard strips: every 30 s
     bool due = k_dirty || c->page_new || (c->contacts_v != v && c->now_ms - t >= 5000) || c->now_ms - t >= 30000;
     if (!due) return;
-    lv_indev_t *in = lv_indev_get_next(NULL);                          // never re-sort under a finger that is scrolling
-    if (!c->page_new && !k_dirty && in && lv_indev_get_scroll_obj(in) == k_list) return;
+    // never re-sort under a finger: a row (or its TRACE / ADD button) that is being pressed must still be the same
+    // contact when the finger lifts, and a list that is scrolling or still gliding must not jump
+    lv_indev_t *in = lv_indev_get_next(NULL);
+    if (!c->page_new && !k_dirty && in && (lv_indev_get_state(in) == LV_INDEV_STATE_PRESSED || lv_indev_get_scroll_obj(in) == k_list)) return;
     v = c->contacts_v; t = c->now_ms;
     fleet_refresh();
 }
