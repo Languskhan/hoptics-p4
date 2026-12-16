@@ -19,7 +19,21 @@ static bool s_pressing; static uint32_t s_press_ms;   // a finger is on a bubble
 EXT_RAM_BSS_ATTR static hx_msg_t s_buf[HX_MSG_HIST];
 static int s_n;
 static void snap(void) { s_n = hx_get_messages(s_buf, HX_MSG_HIST, 0); }
-static const hx_msg_t *msg_by_id(uint32_t id) { for (int i = s_n - 1; i >= 0; i--) if (s_buf[i].id == id) return &s_buf[i]; return NULL; }
+static hx_msg_t *msg_by_id(uint32_t id) { for (int i = s_n - 1; i >= 0; i--) if (s_buf[i].id == id) return &s_buf[i]; return NULL; }
+// heard-by counts arrive in bursts: patch them into the snapshot in place (a few bytes) instead of a full snap()
+static bool msg_in_conv(const hx_msg_t *m);
+static bool heard_patch(void) {
+    hx_heard_t h[HX_HEARD_TRACK];
+    int n = hx_get_heard(h, HX_HEARD_TRACK);
+    bool vis = false;
+    for (int i = 0; i < n; i++) {
+        hx_msg_t *m = msg_by_id(h[i].id);
+        if (!m || (m->heard == h[i].heard && m->heard_n == h[i].heard_n && !memcmp(m->heard_by, h[i].heard_by, sizeof m->heard_by))) continue;
+        m->heard = h[i].heard; m->heard_n = h[i].heard_n; memcpy(m->heard_by, h[i].heard_by, sizeof m->heard_by);
+        vis |= msg_in_conv(m);
+    }
+    return vis;                                                     // something in the open conversation changed
+}
 
 static bool msg_in_conv(const hx_msg_t *m) {
     if (c_chan >= 0) return m->kind == HX_MSG_CHAN && m->chan == c_chan;
@@ -194,7 +208,7 @@ static void bubble(const hx_msg_t *m, const hx_status_t *st, uint32_t now_ms) {
             else o += snprintf(t + o, sizeof t - o, "%s%02X%02X", i ? ", " : " (", m->heard_by[i][0], m->heard_by[i][1]);
         }
         if (nb && o > 0 && o < (int)sizeof t) snprintf(t + o, sizeof t - o, "%s)", m->heard_n > nb ? ", \xE2\x80\xA6" : "");
-        mono(r, C_GOOD, t);
+        mono(nb ? meta_row(b) : r, C_GOOD, t);                  // with names it's up to ~380 px: own line, or the bubble clips it
     }
     if (m->kind == HX_MSG_DM && m->state == HX_ST_FAILED && !m->resent) {   // offer to send it again
         lv_obj_t *br = meta_row(b);
@@ -440,8 +454,11 @@ void build_chat(lv_obj_t *pg) {
     set_placeholder();
 }
 void chat_tick(const ui_ctx_t *c) {
-    static uint32_t v_scan = (uint32_t)-1, v_msgs = (uint32_t)-1;
-    if (c->msgs_v != v_scan) { v_scan = c->msgs_v; snap(); unread_scan(); badges_update(); }
+    static uint32_t v_scan = (uint32_t)-1, v_msgs = (uint32_t)-1, v_heard = (uint32_t)-1;
+    static bool heard_dirty;
+    uint32_t hv = hx_heard_version();
+    if (c->msgs_v != v_scan) { v_scan = c->msgs_v; v_heard = hv; snap(); unread_scan(); badges_update(); }   // snap has the counts too
+    else if (hv != v_heard) { v_heard = hv; if (heard_patch()) heard_dirty = true; }
     if (s_page != P_CHAT) return;
     if (c->second || c->page_new) {                                  // name length feeds the channel byte limit
         size_t nl = strnlen(c->st.name, HX_NAME_MAX);
@@ -451,8 +468,8 @@ void chat_tick(const ui_ctx_t *c) {
     // rebuild at most once a second (heard-by updates can arrive in bursts), at once when the page opens, and only
     // the parts whose data changed: the open conversation (its messages' ids, states, heard-by) and the list (newest id)
     static uint64_t t_last; static uint32_t sig_view, sig_list;
-    if ((c->page_new || (c->msgs_v != v_msgs && c->now_ms - t_last >= 1000)) && !s_pressing) {
-        v_msgs = c->msgs_v; t_last = c->now_ms;
+    if ((c->page_new || ((c->msgs_v != v_msgs || heard_dirty) && c->now_ms - t_last >= 1000)) && !s_pressing) {
+        v_msgs = c->msgs_v; heard_dirty = false; t_last = c->now_ms;
         uint32_t sv = 2166136261u;
         for (int i = 0; i < s_n; i++) if (msg_in_conv(&s_buf[i])) {
             const hx_msg_t *m = &s_buf[i];

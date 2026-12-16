@@ -269,6 +269,8 @@ static hx_msg_t *msg_find_locked(uint32_t id) {
 }
 static hx_trace_t s_tr;                  // under s_lock
 static hx_disc_res_t s_dc;               // under s_lock
+static uint32_t s_ver_heard = 0;         // heard-by changes only (bursty): the UI patches them in place
+static inline void bump_heard(void) { __atomic_add_fetch(&s_ver_heard, 1, __ATOMIC_RELAXED); bump(); }
 // ==== [/B] ====
 
 // ---------------- the mesh ----------------
@@ -634,7 +636,7 @@ public:
             if (m) {
                 m->heard = r.heard; m->heard_n = r.n_by;
                 memcpy(m->heard_by, r.by, sizeof m->heard_by);            // by[] holds 8 >= 4 entries
-                bump_msgs();
+                bump_heard();
             }
             xSemaphoreGive(s_lock);
             return;
@@ -930,6 +932,19 @@ extern "C" void hx_get_trace(hx_trace_t *o) {
     xSemaphoreGive(s_lock);
 }
 extern "C" void hx_get_discover(hx_disc_res_t *o) { xSemaphoreTake(s_lock, portMAX_DELAY); *o = s_dc; xSemaphoreGive(s_lock); }
+extern "C" uint32_t hx_heard_version(void) { return __atomic_load_n(&s_ver_heard, __ATOMIC_RELAXED); }
+extern "C" int hx_get_heard(hx_heard_t *out, int max) {
+    int n = 0;
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    for (int k = 0; k < s_msg_count && n < max; k++) {               // newest first; reads a few fields, copies ~16 B each
+        const hx_msg_t *m = &s_msgs[(s_msg_head - 1 - k + HX_MSG_HIST) % HX_MSG_HIST];
+        if (!m->outgoing || !m->heard) continue;
+        hx_heard_t *h = &out[n++];
+        h->id = m->id; h->heard = m->heard; h->heard_n = m->heard_n; memcpy(h->heard_by, m->heard_by, sizeof h->heard_by);
+    }
+    xSemaphoreGive(s_lock);
+    return n;
+}
 // ==== [/B] ====
 
 static void handle(const cmd_t &c) {
