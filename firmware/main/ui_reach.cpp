@@ -80,7 +80,7 @@ static lv_obj_t *plain(lv_obj_t *p, int x, int y, int w, int h) {    // transpar
     lv_obj_set_pos(o, x, y); lv_obj_set_size(o, w, h);
     lv_obj_set_style_bg_opa(o, LV_OPA_TRANSP, 0); lv_obj_set_style_border_width(o, 0, 0);
     lv_obj_set_style_pad_all(o, 0, 0); lv_obj_set_style_radius(o, 0, 0);
-    lv_obj_clear_flag(o, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_remove_flag(o, LV_OBJ_FLAG_SCROLLABLE);
     return o;
 }
 static lv_obj_t *chain_box(lv_obj_t *p, int y) {                    // chips, scrolls sideways when long
@@ -100,7 +100,7 @@ static void build(void) {
     lv_obj_set_pos(r_ov, 0, 0); lv_obj_set_size(r_ov, 1024, 600);
     lv_obj_set_style_bg_color(r_ov, lv_color_black(), 0); lv_obj_set_style_bg_opa(r_ov, LV_OPA_70, 0);
     lv_obj_set_style_border_width(r_ov, 0, 0); lv_obj_set_style_radius(r_ov, 0, 0); lv_obj_set_style_pad_all(r_ov, 0, 0);
-    lv_obj_clear_flag(r_ov, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_remove_flag(r_ov, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_add_event_cb(r_ov, close_cb, LV_EVENT_CLICKED, NULL);            // tap outside the card closes
 
     r_card = box(r_ov, 0, 0, 840, 520, C_CARD);
@@ -109,7 +109,7 @@ static void build(void) {
     hx_hud_corners(r_card);
     r_title = text(r_card, &hx_ox24, C_TEXT, 0, 0, "");
     r_sub = text(r_card, &hx_f14, C_DIM, 0, 34, "");
-    lv_obj_set_width(r_sub, 720); lv_label_set_long_mode(r_sub, LV_LABEL_LONG_DOT);
+    lv_obj_set_width(r_sub, 720); lv_label_set_long_mode(r_sub, LV_LABEL_LONG_MODE_DOTS);
     lv_obj_t *x = button(r_card, 0, 0, 48, 48, LV_SYMBOL_CLOSE, close_cb, NULL, false);
     lv_obj_align(x, LV_ALIGN_TOP_RIGHT, 8, -8);
 
@@ -121,27 +121,27 @@ static void build(void) {
         lv_obj_t *cl = text(r_info, &hx_ox14, C_DIM, cx, cy, cap[i]);
         lv_obj_set_style_text_letter_space(cl, 2, 0);
         r_val[i] = text(r_info, &hx_mono16, C_TEXT, cx, cy + 22, "");
-        lv_obj_set_width(r_val[i], 196); lv_label_set_long_mode(r_val[i], LV_LABEL_LONG_DOT);
+        lv_obj_set_width(r_val[i], 196); lv_label_set_long_mode(r_val[i], LV_LABEL_LONG_MODE_DOTS);
     }
     r_ptitle = text(r_info, &hx_ox14, C_ACC, 0, 144, "PATH");
     lv_obj_set_style_text_letter_space(r_ptitle, 2, 0);
     r_pnote = text(r_info, &hx_f14, C_DIM, 110, 144, "");
-    lv_obj_set_width(r_pnote, 690); lv_label_set_long_mode(r_pnote, LV_LABEL_LONG_DOT);
+    lv_obj_set_width(r_pnote, 690); lv_label_set_long_mode(r_pnote, LV_LABEL_LONG_MODE_DOTS);
     r_chain = chain_box(r_info, 170);
     r_foot = text(r_info, &hx_f16, C_TEXT, 0, 296, "");
-    lv_obj_set_width(r_foot, 560); lv_label_set_long_mode(r_foot, LV_LABEL_LONG_WRAP);
+    lv_obj_set_width(r_foot, 560); lv_label_set_long_mode(r_foot, LV_LABEL_LONG_MODE_WRAP);
     r_trbtn = button(r_info, 800 - 220, 360, 220, 52, LV_SYMBOL_SHUFFLE "  Trace this path", trace_pkt_cb, NULL, true);
 
     // trace / discover mode
     r_tool = plain(r_card, 0, 60, 800, 420);
     t_note = text(r_tool, &hx_f16, C_TEXT, 0, 4, "");
-    lv_obj_set_width(t_note, 800); lv_label_set_long_mode(t_note, LV_LABEL_LONG_WRAP);
+    lv_obj_set_width(t_note, 800); lv_label_set_long_mode(t_note, LV_LABEL_LONG_MODE_WRAP);
     t_chain = chain_box(r_tool, 64);
     t_list = plain(r_tool, 0, 56, 800, 290);
     lv_obj_add_flag(t_list, LV_OBJ_FLAG_SCROLLABLE); lv_obj_set_scroll_dir(t_list, LV_DIR_VER);
     lv_obj_set_flex_flow(t_list, LV_FLEX_FLOW_COLUMN); lv_obj_set_style_pad_row(t_list, 6, 0);
     t_foot = text(r_tool, &hx_f16, C_DIM, 0, 300, "");
-    lv_obj_set_width(t_foot, 560); lv_label_set_long_mode(t_foot, LV_LABEL_LONG_WRAP);
+    lv_obj_set_width(t_foot, 560); lv_label_set_long_mode(t_foot, LV_LABEL_LONG_MODE_WRAP);
     t_btn = button(r_tool, 800 - 220, 360, 220, 52, "", tool_btn_cb, NULL, true);
     lv_obj_add_flag(r_tool, LV_OBJ_FLAG_HIDDEN);
 
@@ -158,9 +158,9 @@ static void chip(lv_obj_t *p, const char *code, const char *name, bool end, bool
     lv_obj_set_style_border_width(c, 1, 0); lv_obj_set_style_border_color(c, warn ? C_WARN : end ? C_ACC : C_LINE, 0);
     no_click(c);
     lv_obj_t *a = text(c, &hx_mono14, warn ? C_WARN : end ? C_TEXT : C_ACC, 0, 0, code);
-    lv_obj_set_width(a, 100); lv_label_set_long_mode(a, LV_LABEL_LONG_DOT);
+    lv_obj_set_width(a, 100); lv_label_set_long_mode(a, LV_LABEL_LONG_MODE_DOTS);
     lv_obj_t *b = text(c, &hx_f14, warn ? C_WARN : name[0] == '?' ? C_MUTE : C_TEXT, 0, 20, name);
-    lv_obj_set_size(b, 100, 36); lv_label_set_long_mode(b, LV_LABEL_LONG_DOT);
+    lv_obj_set_size(b, 100, 36); lv_label_set_long_mode(b, LV_LABEL_LONG_MODE_DOTS);
 }
 // The contact a hop code points at, if exactly one known contact has it (1-byte codes match too many to say).
 static const hx_contact_t *hop_contact(const uint8_t *h, int hs) { return hs >= 2 && ui_prefix_users(h, hs) == 1 ? uniq(h, hs) : NULL; }
@@ -253,9 +253,9 @@ static void fill_common(const hx_pkt_t *p, const hx_status_t *st, uint32_t when_
 static void show(int mode) {
     kb_hide();
     r_mode = mode;
-    if (mode == M_INFO) { lv_obj_clear_flag(r_info, LV_OBJ_FLAG_HIDDEN); lv_obj_add_flag(r_tool, LV_OBJ_FLAG_HIDDEN); lv_timer_pause(r_tm); }
-    else { lv_obj_add_flag(r_info, LV_OBJ_FLAG_HIDDEN); lv_obj_clear_flag(r_tool, LV_OBJ_FLAG_HIDDEN); lv_timer_resume(r_tm); }
-    lv_obj_clear_flag(r_ov, LV_OBJ_FLAG_HIDDEN);
+    if (mode == M_INFO) { lv_obj_remove_flag(r_info, LV_OBJ_FLAG_HIDDEN); lv_obj_add_flag(r_tool, LV_OBJ_FLAG_HIDDEN); lv_timer_pause(r_tm); }
+    else { lv_obj_add_flag(r_info, LV_OBJ_FLAG_HIDDEN); lv_obj_remove_flag(r_tool, LV_OBJ_FLAG_HIDDEN); lv_timer_resume(r_tm); }
+    lv_obj_remove_flag(r_ov, LV_OBJ_FLAG_HIDDEN);
     lv_obj_scroll_to_x(r_chain, 0, LV_ANIM_OFF);
 }
 
@@ -283,7 +283,7 @@ static void trace_start(const char *sub) {
     set_text_if(r_title, "TRACE");
     set_text_if(r_sub, sub);
     lv_obj_clean(t_chain); lv_obj_clean(t_list); s_rows = 0;
-    lv_obj_clear_flag(t_chain, LV_OBJ_FLAG_HIDDEN); lv_obj_add_flag(t_list, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_remove_flag(t_chain, LV_OBJ_FLAG_HIDDEN); lv_obj_add_flag(t_list, LV_OBJ_FLAG_HIDDEN);
     lv_label_set_text(lv_obj_get_child(t_btn, 0), LV_SYMBOL_REFRESH "  Trace again");
     set_text_if(t_foot, "");
     s_tq.posted = false;
@@ -378,7 +378,7 @@ void ui_discover_open(void) {
     set_text_if(r_title, "NEARBY \xC2\xB7 WHO HEARS ME");
     set_text_if(r_sub, "Repeaters in direct range answer with how well they hear this console");
     lv_obj_clean(t_chain); lv_obj_clean(t_list); s_rows = 0;
-    lv_obj_add_flag(t_chain, LV_OBJ_FLAG_HIDDEN); lv_obj_clear_flag(t_list, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(t_chain, LV_OBJ_FLAG_HIDDEN); lv_obj_remove_flag(t_list, LV_OBJ_FLAG_HIDDEN);
     lv_label_set_text(lv_obj_get_child(t_btn, 0), LV_SYMBOL_REFRESH "  Ask again");
     set_text_if(t_note, "");
     set_text_if(t_foot, "Answers aren't signed: the code is what each repeater says about itself.");
@@ -397,7 +397,7 @@ static lv_obj_t *disc_row(const hx_disc_t *r, const hx_status_t *st, uint32_t no
     const hx_contact_t *c = NULL;
     for (int i = 0; i < s_oc_n; i++) if (!memcmp(s_oc[i].pub, r->pre, 6)) { c = &s_oc[i]; break; }
     lv_obj_t *n = text(o, &hx_f16, c ? C_TEXT : C_MUTE, 12, 28, c && c->name[0] ? c->name : "not in your contacts");
-    lv_obj_set_width(n, 300); lv_label_set_long_mode(n, LV_LABEL_LONG_DOT);
+    lv_obj_set_width(n, 300); lv_label_set_long_mode(n, LV_LABEL_LONG_MODE_DOTS);
     float th = r->their4 / 4.0f, us = r->our4 / 4.0f;
     const char *w1 = hx_snr_word(th, st->sf), *w2 = hx_snr_word(us, st->sf);
     snprintf(t, sizeof t, "hears you  %.1f dB %s", th, w1); text(o, &hx_mono12, snr_col(w1), 340, 8, t);
@@ -455,7 +455,7 @@ static void trace_btn_for(const hx_pkt_t *p, bool ok) {
     s_cur = *p;
     s_cur_ok = ok && !p->tx && p->len && p->route <= 1 && p->ptype != 9 && (hs == 1 || hs == 2) && p->hops >= 1 &&
                p->path_len == p->hops * hs && p->path_len <= sizeof p->path && 2 * p->hops - 1 <= HX_TRACE_MAX;
-    if (s_cur_ok) lv_obj_clear_flag(r_trbtn, LV_OBJ_FLAG_HIDDEN); else lv_obj_add_flag(r_trbtn, LV_OBJ_FLAG_HIDDEN);
+    if (s_cur_ok) lv_obj_remove_flag(r_trbtn, LV_OBJ_FLAG_HIDDEN); else lv_obj_add_flag(r_trbtn, LV_OBJ_FLAG_HIDDEN);
 }
 void ui_reach_open_pkt(const hx_pkt_t *pin) {
     if (!pin) return;

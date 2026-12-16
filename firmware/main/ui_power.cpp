@@ -168,7 +168,7 @@ static void build_popup(void) {
     lv_obj_set_pos(d_ov, 0, 0); lv_obj_set_size(d_ov, 1024, 600);
     lv_obj_set_style_bg_color(d_ov, lv_color_black(), 0); lv_obj_set_style_bg_opa(d_ov, LV_OPA_70, 0);
     lv_obj_set_style_border_width(d_ov, 0, 0); lv_obj_set_style_radius(d_ov, 0, 0); lv_obj_set_style_pad_all(d_ov, 0, 0);
-    lv_obj_clear_flag(d_ov, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_remove_flag(d_ov, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_add_event_cb(d_ov, close_cb, LV_EVENT_CLICKED, NULL);              // tap outside the card closes
 
     d_card = box(d_ov, 0, 0, 840, 520, C_CARD);
@@ -206,7 +206,7 @@ static void build_popup(void) {
     }
     hour_txt(d_from, p_ngt_from); hour_txt(d_to, p_ngt_to);
     lv_obj_t *nn = text(d_card, &hx_f14, C_DIM, 0, 306, "Between these hours the screen stays at the dim level, even while you use it.");
-    lv_obj_set_width(nn, 798); lv_label_set_long_mode(nn, LV_LABEL_LONG_WRAP);
+    lv_obj_set_width(nn, 798); lv_label_set_long_mode(nn, LV_LABEL_LONG_MODE_WRAP);
 
     lv_obj_t *sb = lv_obj_create(d_card);                                 // live state, in a quiet panel
     lv_obj_set_pos(sb, 0, 340); lv_obj_set_size(sb, 798, 76);
@@ -214,15 +214,15 @@ static void build_popup(void) {
     lv_obj_set_style_border_width(sb, 1, 0); lv_obj_set_style_border_color(sb, C_LINE, 0); lv_obj_set_style_pad_hor(sb, 12, 0); lv_obj_set_style_pad_ver(sb, 8, 0);
     no_click(sb);
     d_state = text(sb, &hx_f16, C_TEXT, 0, 0, "");
-    lv_obj_set_width(d_state, 770); lv_label_set_long_mode(d_state, LV_LABEL_LONG_WRAP);
+    lv_obj_set_width(d_state, 770); lv_label_set_long_mode(d_state, LV_LABEL_LONG_MODE_WRAP);
     lv_obj_t *h = text(d_card, &hx_f14, C_MUTE, 0, 430, "A touch on a dim or dark screen only wakes it, it never presses a button. "
                                                      "Direct messages, new alerts and update prompts wake it too.");
-    lv_obj_set_width(h, 798); lv_label_set_long_mode(h, LV_LABEL_LONG_WRAP);
+    lv_obj_set_width(h, 798); lv_label_set_long_mode(h, LV_LABEL_LONG_MODE_WRAP);
     chip_marks();
 }
 void power_open_settings(lv_event_t *) {
     if (!d_ov) build_popup();
-    lv_obj_clear_flag(d_ov, LV_OBJ_FLAG_HIDDEN); lv_obj_move_foreground(d_ov);
+    lv_obj_remove_flag(d_ov, LV_OBJ_FLAG_HIDDEN); lv_obj_move_to_index(d_ov, -1);
     state_text();
 }
 

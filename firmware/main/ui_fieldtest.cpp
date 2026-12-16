@@ -126,7 +126,7 @@ static void close_cb(lv_event_t *) { lv_obj_add_flag(o_ov, LV_OBJ_FLAG_HIDDEN); 
 static lv_obj_t *plain(lv_obj_t *p, int x, int y, int w, int h) {
     lv_obj_t *o = lv_obj_create(p);
     lv_obj_remove_style_all(o); lv_obj_set_pos(o, x, y); lv_obj_set_size(o, w, h);
-    lv_obj_clear_flag(o, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_remove_flag(o, LV_OBJ_FLAG_SCROLLABLE);
     return o;
 }
 static lv_obj_t *sw_row(lv_obj_t *p, int y, const char *t, bool on) {
@@ -134,7 +134,7 @@ static lv_obj_t *sw_row(lv_obj_t *p, int y, const char *t, bool on) {
     if (on) lv_obj_add_state(sw, LV_STATE_CHECKED);
     lv_obj_set_ext_click_area(sw, 6);
     lv_obj_t *l = text(p, &hx_f16, C_TEXT, 80, y + 6, t);
-    lv_obj_set_width(l, 490); lv_label_set_long_mode(l, LV_LABEL_LONG_DOT);
+    lv_obj_set_width(l, 490); lv_label_set_long_mode(l, LV_LABEL_LONG_MODE_DOTS);
     return sw;
 }
 static bool sw_on(lv_obj_t *sw) { return lv_obj_has_state(sw, LV_STATE_CHECKED); }
@@ -202,7 +202,7 @@ static void setup_check(void) {
     else if (!tr && !hb) why = "Turn on at least one test.";
     else if (tr && ti < 0) why = "Trace needs a target repeater.";
     else if (o_start_ms) why = "Starting...";
-    if (why) lv_obj_add_state(s_start, LV_STATE_DISABLED); else lv_obj_clear_state(s_start, LV_STATE_DISABLED);
+    if (why) lv_obj_add_state(s_start, LV_STATE_DISABLED); else lv_obj_remove_state(s_start, LV_STATE_DISABLED);
     text_color_if(lv_obj_get_child(s_start, 0), why ? C_DIM : C_ON_ACC);
     if (!why && sw_on(s_sw_gps) && !st.gps_fix) why = st.gps_data ? "GPS has no fix yet: pings wait until it does." : "No GPS data: pings wait for a fix (or turn off the GPS pause).";
     set_text_if(s_why, why ? why : "");
@@ -230,7 +230,7 @@ static void build_setup(lv_obj_t *p) {
     s_dd = lv_dropdown_create(a); lv_obj_set_pos(s_dd, 0, 26); lv_obj_set_size(s_dd, 576, 48);
     lv_obj_set_style_text_font(s_dd, &hx_f18, 0);
     lv_obj_add_event_cb(s_dd, setup_changed_cb, LV_EVENT_VALUE_CHANGED, NULL);
-    s_route = text(a, &hx_f14, C_DIM, 0, 82, ""); lv_obj_set_width(s_route, 576); lv_label_set_long_mode(s_route, LV_LABEL_LONG_WRAP);
+    s_route = text(a, &hx_f14, C_DIM, 0, 82, ""); lv_obj_set_width(s_route, 576); lv_label_set_long_mode(s_route, LV_LABEL_LONG_MODE_WRAP);
     hud_label(a, 0, 126, "TESTS");
     s_sw_tr = sw_row(a, 152, "Trace to the target: SNR both ways, hops, reply time", true);
     s_sw_hb = sw_row(a, 196, "Who hears me: repeaters answer (max once a minute)", false);   // off by default: trace every 60 s stays under 1 %
@@ -239,7 +239,7 @@ static void build_setup(lv_obj_t *p) {
     for (int i = 0; i < 3; i++) lv_obj_add_event_cb(sws[i], setup_changed_cb, LV_EVENT_VALUE_CHANGED, NULL);
     lv_obj_t *pv = text(a, &hx_f14, C_DIM, 0, 300, "Privacy: GPS positions from a test stay on this device (screen, SD card). They only leave it if you "
                                                   "download the CSV from the signed-in web dashboard. Nothing about the test is put in your adverts.");
-    lv_obj_set_width(pv, 576); lv_label_set_long_mode(pv, LV_LABEL_LONG_WRAP);
+    lv_obj_set_width(pv, 576); lv_label_set_long_mode(pv, LV_LABEL_LONG_MODE_WRAP);
 
     lv_obj_t *b = hud_card(p, 620, 0, 364, 430, "SCHEDULE", true);
     hud_label(b, 0, 28, "PING EVERY");
@@ -252,10 +252,10 @@ static void build_setup(lv_obj_t *p) {
         lv_obj_set_style_text_font(lv_obj_get_child(s_du[i], 0), &hx_f16, 0);
     }
     seg_set(s_iv, 4, s_ivs); seg_set(s_du, 5, s_dus);
-    s_est = text(b, &hx_f14, C_TEXT, 0, 214, ""); lv_obj_set_width(s_est, 344); lv_label_set_long_mode(s_est, LV_LABEL_LONG_WRAP);
-    s_sd = text(b, &hx_f14, C_DIM, 0, 300, ""); lv_obj_set_width(s_sd, 344); lv_label_set_long_mode(s_sd, LV_LABEL_LONG_WRAP);
+    s_est = text(b, &hx_f14, C_TEXT, 0, 214, ""); lv_obj_set_width(s_est, 344); lv_label_set_long_mode(s_est, LV_LABEL_LONG_MODE_WRAP);
+    s_sd = text(b, &hx_f14, C_DIM, 0, 300, ""); lv_obj_set_width(s_sd, 344); lv_label_set_long_mode(s_sd, LV_LABEL_LONG_MODE_WRAP);
 
-    s_why = text(p, &hx_f16, C_WARN, 0, 456, ""); lv_obj_set_width(s_why, 740); lv_label_set_long_mode(s_why, LV_LABEL_LONG_WRAP);
+    s_why = text(p, &hx_f16, C_WARN, 0, 456, ""); lv_obj_set_width(s_why, 740); lv_label_set_long_mode(s_why, LV_LABEL_LONG_MODE_WRAP);
     s_start = button(p, 784, 440, 200, 60, LV_SYMBOL_PLAY "  Start test", start_cb, NULL, true);
     lv_obj_set_style_bg_color(s_start, C_LINE, LV_STATE_DISABLED);           // label colour follows in setup_check
 }
@@ -282,14 +282,14 @@ static void build_live(lv_obj_t *p) {
     lv_obj_t *c2 = text(a, &hx_ox14, C_DIM, 230, 26, "DOWN \xC2\xB7 I HEAR THEM"); lv_obj_set_style_text_letter_space(c2, 2, 0);
     l_up = text(a, &hx_ox32, C_MUTE, 0, 46, "-"); l_dn = text(a, &hx_ox32, C_MUTE, 230, 46, "-");
     text(a, &hx_f14, C_DIM, 0, 86, "dB SNR"); text(a, &hx_f14, C_DIM, 230, 86, "dB SNR");
-    l_line = text(a, &hx_mono14, C_TEXT, 0, 112, ""); lv_obj_set_width(l_line, 456); lv_label_set_long_mode(l_line, LV_LABEL_LONG_DOT);
-    l_heard = text(a, &hx_f14, C_DIM, 0, 136, ""); lv_obj_set_width(l_heard, 456); lv_label_set_long_mode(l_heard, LV_LABEL_LONG_DOT);
-    l_state = text(a, &hx_f16, C_ACC, 0, 166, ""); lv_obj_set_width(l_state, 456); lv_label_set_long_mode(l_state, LV_LABEL_LONG_DOT);
+    l_line = text(a, &hx_mono14, C_TEXT, 0, 112, ""); lv_obj_set_width(l_line, 456); lv_label_set_long_mode(l_line, LV_LABEL_LONG_MODE_DOTS);
+    l_heard = text(a, &hx_f14, C_DIM, 0, 136, ""); lv_obj_set_width(l_heard, 456); lv_label_set_long_mode(l_heard, LV_LABEL_LONG_MODE_DOTS);
+    l_state = text(a, &hx_f16, C_ACC, 0, 166, ""); lv_obj_set_width(l_state, 456); lv_label_set_long_mode(l_state, LV_LABEL_LONG_MODE_DOTS);
 
     lv_obj_t *s = hud_card(p, 0, 230, 480, 150, NULL, true);
     static const char *cap[6] = {"SUCCESS", "SAMPLES", "ELAPSED", "DISTANCE", "NEXT PING", "AIR 10 MIN"};
     for (int i = 0; i < 6; i++) l_val[i] = cell(s, (i % 3) * 153, (i / 3) * 66, cap[i], &hx_ox24);
-    l_csv = text(p, &hx_f14, C_DIM, 0, 392, ""); lv_obj_set_width(l_csv, 480); lv_label_set_long_mode(l_csv, LV_LABEL_LONG_WRAP);
+    l_csv = text(p, &hx_f14, C_DIM, 0, 392, ""); lv_obj_set_width(l_csv, 480); lv_label_set_long_mode(l_csv, LV_LABEL_LONG_MODE_WRAP);
 
     lv_obj_t *ch = hud_card(p, 500, 0, 484, 200, "SNR OVER TIME", true);
     text(ch, &hx_ox14, C_ACC, 330, 0, "UP"); text(ch, &hx_ox14, C_MINE, 380, 0, "DOWN");   // legend in the series colours
@@ -297,7 +297,7 @@ static void build_live(lv_obj_t *p) {
     lv_obj_set_pos(l_chart, 34, 24); lv_obj_set_size(l_chart, 430, 150);
     lv_chart_set_type(l_chart, LV_CHART_TYPE_LINE); lv_chart_set_point_count(l_chart, CHART_N);
     lv_chart_set_update_mode(l_chart, LV_CHART_UPDATE_MODE_SHIFT);
-    lv_chart_set_range(l_chart, LV_CHART_AXIS_PRIMARY_Y, -80, 60);          // dB x4: -20 .. +15
+    lv_chart_set_axis_range(l_chart, LV_CHART_AXIS_PRIMARY_Y, -80, 60);          // dB x4: -20 .. +15
     lv_chart_set_div_line_count(l_chart, 8, 0);
     lv_obj_set_style_bg_opa(l_chart, LV_OPA_TRANSP, 0); lv_obj_set_style_border_width(l_chart, 0, 0); lv_obj_set_style_pad_all(l_chart, 0, 0);
     lv_obj_set_style_line_color(l_chart, C_LINE, LV_PART_MAIN); lv_obj_set_style_line_width(l_chart, 1, LV_PART_MAIN);
@@ -305,7 +305,7 @@ static void build_live(lv_obj_t *p) {
     no_click(l_chart);
     l_s_up = lv_chart_add_series(l_chart, C_ACC, LV_CHART_AXIS_PRIMARY_Y);
     l_s_dn = lv_chart_add_series(l_chart, C_MINE, LV_CHART_AXIS_PRIMARY_Y);
-    lv_chart_set_all_value(l_chart, l_s_up, LV_CHART_POINT_NONE); lv_chart_set_all_value(l_chart, l_s_dn, LV_CHART_POINT_NONE);
+    lv_chart_set_all_values(l_chart, l_s_up, LV_CHART_POINT_NONE); lv_chart_set_all_values(l_chart, l_s_dn, LV_CHART_POINT_NONE);
     static const struct { int db; const char *t; } yl[4] = {{15, "+15"}, {0, "0"}, {-7, "-7"}, {-20, "-20"}};
     for (int i = 0; i < 4; i++) text(ch, &hx_mono12, yl[i].db == -7 ? C_BAD : C_MUTE, 0, 24 + (15 - yl[i].db) * 150 / 35 - 7, yl[i].t);
 
@@ -315,7 +315,7 @@ static void build_live(lv_obj_t *p) {
     lv_obj_set_flex_flow(l_list, LV_FLEX_FLOW_COLUMN); lv_obj_set_style_pad_row(l_list, 2, 0);
     lv_obj_set_scroll_dir(l_list, LV_DIR_VER); lv_obj_add_flag(l_list, LV_OBJ_FLAG_SCROLLABLE);
     l_empty = text(lc, &hx_f14, C_DIM, 0, 30, "No samples yet. The first ping goes out right away (or when GPS has a fix).");
-    lv_obj_set_width(l_empty, 464); lv_label_set_long_mode(l_empty, LV_LABEL_LONG_WRAP);
+    lv_obj_set_width(l_empty, 464); lv_label_set_long_mode(l_empty, LV_LABEL_LONG_MODE_WRAP);
 
     b_pause = button(p, 0, 440, 180, 60, LV_SYMBOL_PAUSE "  Pause", pause_cb, NULL, false);
     lv_obj_t *bs = button(p, 196, 440, 180, 60, LV_SYMBOL_STOP "  Stop", stop_cb, NULL, false);
@@ -357,7 +357,7 @@ static void live_samples(const ft_status_t &st) {
     if (!b) return;
     if (st.n < l_last || l_last == UINT32_MAX) {               // new session (or first open): start over
         lv_obj_clean(l_list);
-        lv_chart_set_all_value(l_chart, l_s_up, LV_CHART_POINT_NONE); lv_chart_set_all_value(l_chart, l_s_dn, LV_CHART_POINT_NONE);
+        lv_chart_set_all_values(l_chart, l_s_up, LV_CHART_POINT_NONE); lv_chart_set_all_values(l_chart, l_s_dn, LV_CHART_POINT_NONE);
         l_last = 0;
     }
     show_if(l_empty, st.n == 0);
@@ -435,9 +435,9 @@ static void build_sum(lv_obj_t *p) {
     for (int i = 0; i < 8; i++) {
         int x = (i % 4) * 240, y = 30 + (i / 4) * 120;
         u_val[i] = cell(c, x, y, cap[i], &hx_ox32);
-        u_sub[i] = text(c, &hx_f14, C_DIM, x, y + 62, ""); lv_obj_set_width(u_sub[i], 228); lv_label_set_long_mode(u_sub[i], LV_LABEL_LONG_WRAP);
+        u_sub[i] = text(c, &hx_f14, C_DIM, x, y + 62, ""); lv_obj_set_width(u_sub[i], 228); lv_label_set_long_mode(u_sub[i], LV_LABEL_LONG_MODE_WRAP);
     }
-    u_note = text(c, &hx_f16, C_TEXT, 0, 290, ""); lv_obj_set_width(u_note, 960); lv_label_set_long_mode(u_note, LV_LABEL_LONG_WRAP);
+    u_note = text(c, &hx_f16, C_TEXT, 0, 290, ""); lv_obj_set_width(u_note, 960); lv_label_set_long_mode(u_note, LV_LABEL_LONG_MODE_WRAP);
     button(p, 0, 440, 200, 60, LV_SYMBOL_GPS "  Show on map", map_cb, NULL, false);
     button(p, 784, 440, 200, 60, LV_SYMBOL_PLUS "  New test", new_cb, NULL, true);
 }
@@ -516,10 +516,10 @@ static void build(void) {
     lv_obj_set_pos(o_ov, 0, 0); lv_obj_set_size(o_ov, 1024, 600);
     lv_obj_set_style_bg_color(o_ov, C_BG, 0); lv_obj_set_style_bg_opa(o_ov, LV_OPA_COVER, 0);
     lv_obj_add_flag(o_ov, LV_OBJ_FLAG_CLICKABLE);                   // swallow taps: nothing under it reacts
-    lv_obj_clear_flag(o_ov, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_remove_flag(o_ov, LV_OBJ_FLAG_SCROLLABLE);
     o_title = text(o_ov, &hx_ox24, C_TEXT, 20, 14, "FIELD TEST");
     lv_obj_set_style_text_letter_space(o_title, 2, 0);
-    o_sub = text(o_ov, &hx_f14, C_DIM, 20, 46, ""); lv_obj_set_width(o_sub, 860); lv_label_set_long_mode(o_sub, LV_LABEL_LONG_DOT);
+    o_sub = text(o_ov, &hx_f14, C_DIM, 20, 46, ""); lv_obj_set_width(o_sub, 860); lv_label_set_long_mode(o_sub, LV_LABEL_LONG_MODE_DOTS);
     lv_obj_t *x = button(o_ov, 900, 12, 104, 52, LV_SYMBOL_CLOSE "  Close", close_cb, NULL, false);
     lv_obj_set_style_text_font(lv_obj_get_child(x, 0), &hx_f16, 0);
     v_setup = plain(o_ov, 20, 80, 984, 510); build_setup(v_setup);
@@ -533,7 +533,7 @@ extern "C" void ft_ui_open(void) {
     ft_status_t st; ft_get_status(&st);
     if (st.state != FT_RUN && st.state != FT_PAUSED) { setup_targets(); setup_check(); }
     l_seq = u_seq = UINT32_MAX;                                    // redraw everything once
-    lv_obj_clear_flag(o_ov, LV_OBJ_FLAG_HIDDEN); lv_obj_move_foreground(o_ov);
+    lv_obj_remove_flag(o_ov, LV_OBJ_FLAG_HIDDEN); lv_obj_move_to_index(o_ov, -1);
     lv_timer_resume(o_tm); tick_cb(o_tm);
 }
 extern "C" void ft_ui_tick(void) {

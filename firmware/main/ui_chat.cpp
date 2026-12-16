@@ -94,15 +94,15 @@ static void menu_build(void) {
     mn_ov = lv_obj_create(lv_layer_top());
     lv_obj_set_pos(mn_ov, 0, 0); lv_obj_set_size(mn_ov, 1024, 600);
     lv_obj_set_style_bg_opa(mn_ov, LV_OPA_TRANSP, 0); lv_obj_set_style_border_width(mn_ov, 0, 0); lv_obj_set_style_pad_all(mn_ov, 0, 0);
-    lv_obj_clear_flag(mn_ov, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_remove_flag(mn_ov, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_add_event_cb(mn_ov, menu_bg_cb, LV_EVENT_CLICKED, NULL);   // tap anywhere else closes
     mn_card = lv_obj_create(mn_ov);
     lv_obj_set_size(mn_card, 260, LV_SIZE_CONTENT);
     lv_obj_set_style_bg_color(mn_card, C_CARD, 0); lv_obj_set_style_border_color(mn_card, C_ACC, 0); lv_obj_set_style_border_width(mn_card, 1, 0);
     lv_obj_set_style_radius(mn_card, 8, 0); lv_obj_set_style_pad_all(mn_card, 8, 0); lv_obj_set_style_pad_row(mn_card, 6, 0);
-    lv_obj_set_flex_flow(mn_card, LV_FLEX_FLOW_COLUMN); lv_obj_clear_flag(mn_card, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_flex_flow(mn_card, LV_FLEX_FLOW_COLUMN); lv_obj_remove_flag(mn_card, LV_OBJ_FLAG_SCROLLABLE);
     mn_info = text(mn_card, &hx_f14, C_DIM, 0, 0, "Channel names aren't checked: anyone with the channel key can type any name.");
-    lv_obj_set_width(mn_info, 244); lv_label_set_long_mode(mn_info, LV_LABEL_LONG_WRAP);
+    lv_obj_set_width(mn_info, 244); lv_label_set_long_mode(mn_info, LV_LABEL_LONG_MODE_WRAP);
     static const char *lab[3] = {LV_SYMBOL_REFRESH "  Resend", LV_SYMBOL_EDIT "  Copy to input box", LV_SYMBOL_LIST "  Packet details"};
     for (int i = 0; i < 3; i++) {
         lv_obj_t *b = button(mn_card, 0, 0, 244, 48, lab[i], menu_cb, (void *)(intptr_t)i, false);
@@ -120,9 +120,9 @@ static void bubble_cb(lv_event_t *e) {
     if (!m) return;
     if (!mn_ov) menu_build();
     s_menu_id = m->id;
-    if (m->outgoing) lv_obj_clear_flag(mn_resend, LV_OBJ_FLAG_HIDDEN); else lv_obj_add_flag(mn_resend, LV_OBJ_FLAG_HIDDEN);
+    if (m->outgoing) lv_obj_remove_flag(mn_resend, LV_OBJ_FLAG_HIDDEN); else lv_obj_add_flag(mn_resend, LV_OBJ_FLAG_HIDDEN);
     bool unv = !m->outgoing && m->kind == HX_MSG_CHAN;                      // explain the "unverified" tag
-    if (unv) lv_obj_clear_flag(mn_info, LV_OBJ_FLAG_HIDDEN); else lv_obj_add_flag(mn_info, LV_OBJ_FLAG_HIDDEN);
+    if (unv) lv_obj_remove_flag(mn_info, LV_OBJ_FLAG_HIDDEN); else lv_obj_add_flag(mn_info, LV_OBJ_FLAG_HIDDEN);
     lv_point_t pt = {512, 300};
     lv_indev_t *in = lv_indev_active(); if (in) lv_indev_get_point(in, &pt);
     int h = (m->outgoing ? 180 : 126) + (unv ? 60 : 0);
@@ -132,7 +132,7 @@ static void bubble_cb(lv_event_t *e) {
     if (y < 8) y = 8;
     if (y > 600 - h - 8) y = 600 - h - 8;
     lv_obj_set_pos(mn_card, x, y);
-    lv_obj_clear_flag(mn_ov, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_remove_flag(mn_ov, LV_OBJ_FLAG_HIDDEN);
 }
 static void resend_btn_cb(lv_event_t *e) {
     uintptr_t v = (uintptr_t)lv_event_get_user_data(e);
@@ -167,7 +167,7 @@ static void bubble(const hx_msg_t *m, const hx_status_t *st, uint32_t now_ms) {
     lv_obj_set_style_pad_hor(b, 12, 0); lv_obj_set_style_pad_ver(b, 8, 0); lv_obj_set_style_pad_row(b, 3, 0);
     lv_obj_set_flex_flow(b, LV_FLEX_FLOW_COLUMN);
     if (m->outgoing) lv_obj_set_flex_align(b, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_END);
-    lv_obj_clear_flag(b, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_remove_flag(b, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_add_event_cb(b, bubble_cb, LV_EVENT_ALL, (void *)(uintptr_t)m->id);
 
     if (!m->outgoing) {
@@ -178,7 +178,7 @@ static void bubble(const hx_msg_t *m, const hx_status_t *st, uint32_t now_ms) {
         if (m->kind == HX_MSG_CHAN) { lv_obj_t *u = mono(nr, C_FAINT, "unverified"); lv_obj_set_style_pad_top(u, 2, 0); }
     }
     lv_obj_t *l = lv_label_create(b);
-    lv_label_set_text(l, m->text); lv_label_set_long_mode(l, LV_LABEL_LONG_WRAP);
+    lv_label_set_text(l, m->text); lv_label_set_long_mode(l, LV_LABEL_LONG_MODE_WRAP);
     lv_obj_set_style_max_width(l, BUBBLE_MAX - 26, 0);
     lv_obj_set_style_text_font(l, &hx_f18, 0); lv_obj_set_style_text_color(l, C_TEXT, 0);
 
@@ -249,7 +249,7 @@ static void chat_render(void) {
         lv_obj_t *e = text(c_view, &hx_f16, C_MUTE, 0, 0, c_chan >= 0
             ? "No messages here yet. Type below to post to everyone on this channel.\n\nLong-press any message for Resend, Copy and Packet details."
             : "No messages yet. Type below to send a direct message.\n\nLong-press any message for Resend, Copy and Packet details.");
-        lv_obj_set_width(e, LV_PCT(100)); lv_label_set_long_mode(e, LV_LABEL_LONG_WRAP);
+        lv_obj_set_width(e, LV_PCT(100)); lv_label_set_long_mode(e, LV_LABEL_LONG_MODE_WRAP);
     }
     char st[64] = "";
     if (heard) snprintf(st, sizeof st, "%d heard %s \xC2\xB7 avg %.1f hops", heard, cst.clock_set ? "today" : "since start", (double)hops / heard);
@@ -314,13 +314,13 @@ static void row(const char *icon, const char *name, const char *preview, int unr
     lv_obj_set_style_bg_color(b, C_LINE, 0); lv_obj_set_style_bg_opa(b, cur ? LV_OPA_60 : LV_OPA_TRANSP, 0);
     lv_obj_set_style_bg_opa(b, LV_OPA_COVER, LV_STATE_PRESSED);
     lv_obj_set_style_border_width(b, 0, 0); lv_obj_set_style_radius(b, 6, 0); lv_obj_set_style_pad_all(b, 0, 0);
-    lv_obj_clear_flag(b, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_remove_flag(b, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, (void *)ud);
     if (cur) { lv_obj_t *bar = box(b, 0, 9, 3, 40, C_ACC); lv_obj_set_style_border_width(bar, 0, 0); lv_obj_set_style_radius(bar, 0, 0); no_click(bar); }
     lv_obj_t *ic = box(b, 10, 13, 32, 32, C_BG); lv_obj_set_style_radius(ic, 4, 0); lv_obj_set_style_pad_all(ic, 0, 0); no_click(ic);
     lv_obj_t *il = text(ic, &hx_ox18, C_ACC, 0, 0, icon); lv_obj_center(il);
-    lv_obj_t *n = text(b, &hx_f16, C_TEXT, 52, 8, name); lv_obj_set_width(n, unread ? 120 : 160); lv_label_set_long_mode(n, LV_LABEL_LONG_DOT);
-    lv_obj_t *p = text(b, &hx_mono12, C_MUTE, 52, 32, preview); lv_obj_set_width(p, unread ? 120 : 160); lv_label_set_long_mode(p, LV_LABEL_LONG_DOT);
+    lv_obj_t *n = text(b, &hx_f16, C_TEXT, 52, 8, name); lv_obj_set_width(n, unread ? 120 : 160); lv_label_set_long_mode(n, LV_LABEL_LONG_MODE_DOTS);
+    lv_obj_t *p = text(b, &hx_mono12, C_MUTE, 52, 32, preview); lv_obj_set_width(p, unread ? 120 : 160); lv_label_set_long_mode(p, LV_LABEL_LONG_MODE_DOTS);
     if (unread) {
         char u[12]; snprintf(u, sizeof u, "%d", unread > 99 ? 99 : unread);
         lv_obj_t *c = box(b, 0, 0, 26, 22, C_ACC); lv_obj_set_style_radius(c, 11, 0); lv_obj_set_style_border_width(c, 0, 0); lv_obj_set_style_pad_all(c, 0, 0);
@@ -435,7 +435,7 @@ void build_chat(lv_obj_t *pg) {
     lv_obj_set_style_radius(right, 8, 0); lv_obj_set_style_pad_all(right, 14, 0);
     hx_hud_corners(right);
     c_head = text(right, &hx_ox24, C_TEXT, 0, 0, c_title);
-    lv_obj_set_width(c_head, IW - 300); lv_label_set_long_mode(c_head, LV_LABEL_LONG_DOT);
+    lv_obj_set_width(c_head, IW - 300); lv_label_set_long_mode(c_head, LV_LABEL_LONG_MODE_DOTS);
     c_stats = text(right, &hx_mono12, C_MUTE, 0, 10, "");
     lv_obj_align(c_stats, LV_ALIGN_TOP_RIGHT, 0, 10);
     lv_obj_t *sep = box(right, 0, 40, IW, 1, C_LINE); lv_obj_set_style_border_width(sep, 0, 0); lv_obj_set_style_radius(sep, 0, 0); no_click(sep);

@@ -22,7 +22,7 @@ int s_page = P_HOME;
 // Only touch a label when its text really changed: LVGL redraws the area on every set, even with the same text
 void set_text_if(lv_obj_t *l, const char *t) { if (l && strcmp(lv_label_get_text(l), t)) lv_label_set_text(l, t); }
 void show_if(lv_obj_t *o, bool show) {
-    if (o && show == lv_obj_has_flag(o, LV_OBJ_FLAG_HIDDEN)) { if (show) lv_obj_clear_flag(o, LV_OBJ_FLAG_HIDDEN); else lv_obj_add_flag(o, LV_OBJ_FLAG_HIDDEN); }
+    if (o && show == lv_obj_has_flag(o, LV_OBJ_FLAG_HIDDEN)) { if (show) lv_obj_remove_flag(o, LV_OBJ_FLAG_HIDDEN); else lv_obj_add_flag(o, LV_OBJ_FLAG_HIDDEN); }
 }
 void text_color_if(lv_obj_t *o, lv_color_t c) { if (!lv_color_eq(lv_obj_get_style_text_color(o, 0), c)) lv_obj_set_style_text_color(o, c, 0); }
 void bg_color_if(lv_obj_t *o, lv_color_t c) { if (!lv_color_eq(lv_obj_get_style_bg_color(o, 0), c)) lv_obj_set_style_bg_color(o, c, 0); }
@@ -38,7 +38,7 @@ lv_obj_t *box(lv_obj_t *p, int x, int y, int w, int h, lv_color_t bg) {
     lv_obj_set_style_bg_opa(o, lv_color_eq(bg, C_CARD) ? hx_th()->card_opa : (lv_opa_t)LV_OPA_COVER, 0);
     lv_obj_set_style_border_width(o, 1, 0); lv_obj_set_style_border_color(o, C_LINE, 0);
     lv_obj_set_style_radius(o, 6, 0); lv_obj_set_style_pad_all(o, 12, 0); lv_obj_set_style_shadow_width(o, 0, 0);
-    lv_obj_clear_flag(o, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_remove_flag(o, LV_OBJ_FLAG_SCROLLABLE);
     hx_hud_corners(o);
     return o;
 }
@@ -69,8 +69,8 @@ lv_obj_t *button(lv_obj_t *p, int x, int y, int w, int h, const char *t, lv_even
 
 void toast(const char *msg) {
     lv_label_set_text(s_toast, msg);
-    lv_obj_clear_flag(s_toast, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_move_foreground(s_toast);
+    lv_obj_remove_flag(s_toast, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_move_to_index(s_toast, -1);
     lv_obj_set_user_data(s_toast, (void *)(uintptr_t)(esp_timer_get_time() / 1000 + 3500));
 }
 // Two-button confirmation for actions that can't be undone with one tap
@@ -145,7 +145,7 @@ static void ta_focus(lv_event_t *e) {
     lv_obj_t *ta = (lv_obj_t *)lv_event_get_target(e);
     if (s_kb_lifted) { lv_obj_set_style_translate_y(s_kb_lifted, 0, 0); s_kb_lifted = NULL; }
     lv_keyboard_set_textarea(s_kb, ta);
-    lv_obj_clear_flag(s_kb, LV_OBJ_FLAG_HIDDEN); lv_obj_move_foreground(s_kb);
+    lv_obj_remove_flag(s_kb, LV_OBJ_FLAG_HIDDEN); lv_obj_move_to_index(s_kb, -1);
     lv_obj_update_layout(ta);
     lv_area_t a; lv_obj_get_coords(ta, &a);
     int32_t need = a.y2 + 10 - (600 - KB_H);
@@ -181,7 +181,7 @@ void show_page(int p) {
     s_page = p; kb_hide();
     map_show(p == P_MAP);
     for (int i = 0; i < P_COUNT; i++)
-        if (i == p) lv_obj_clear_flag(s_pages[i], LV_OBJ_FLAG_HIDDEN); else lv_obj_add_flag(s_pages[i], LV_OBJ_FLAG_HIDDEN);
+        if (i == p) lv_obj_remove_flag(s_pages[i], LV_OBJ_FLAG_HIDDEN); else lv_obj_add_flag(s_pages[i], LV_OBJ_FLAG_HIDDEN);
     chrome_page(p);
 }
 
@@ -352,7 +352,7 @@ lv_obj_t *panel(lv_obj_t *p, int x, int y, int w, int h) {
     lv_obj_set_style_pad_all(o, 10, 0);
     return o;
 }
-void no_click(lv_obj_t *o) { lv_obj_clear_flag(o, (lv_obj_flag_t)(LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE)); }
+void no_click(lv_obj_t *o) { lv_obj_remove_flag(o, (lv_obj_flag_t)(LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE)); }
 static void diamond(lv_obj_t *p, int x, int y) {
     static const lv_point_precise_t pts[5] = {{4, 1}, {7, 4}, {4, 7}, {1, 4}, {4, 1}};
     lv_obj_t *l = lv_line_create(p);
@@ -381,8 +381,8 @@ void frows_build(lv_obj_t *p, frow_t *r, int n, int y, int w) {
         lv_obj_set_style_bg_opa(o, LV_OPA_TRANSP, 0); lv_obj_set_style_border_width(o, 0, 0); lv_obj_set_style_pad_all(o, 0, 0);
         no_click(o);
         r[i].row = o;
-        r[i].name = text(o, &hx_f16, C_TEXT, 0, 0, ""); lv_obj_set_width(r[i].name, w - 100); lv_label_set_long_mode(r[i].name, LV_LABEL_LONG_DOT);
-        r[i].sub = text(o, &hx_mono12, C_MUTE, 0, 23, ""); lv_obj_set_width(r[i].sub, w - 4); lv_label_set_long_mode(r[i].sub, LV_LABEL_LONG_DOT);
+        r[i].name = text(o, &hx_f16, C_TEXT, 0, 0, ""); lv_obj_set_width(r[i].name, w - 100); lv_label_set_long_mode(r[i].name, LV_LABEL_LONG_MODE_DOTS);
+        r[i].sub = text(o, &hx_mono12, C_MUTE, 0, 23, ""); lv_obj_set_width(r[i].sub, w - 4); lv_label_set_long_mode(r[i].sub, LV_LABEL_LONG_MODE_DOTS);
         r[i].st = text(o, &hx_ox14, C_DIM, 0, 2, ""); lv_obj_align(r[i].st, LV_ALIGN_TOP_RIGHT, 0, 2);
         lv_obj_set_style_text_letter_space(r[i].st, 1, 0);
         lv_obj_add_flag(o, LV_OBJ_FLAG_HIDDEN);
@@ -429,7 +429,7 @@ void build_note(lv_obj_t *pg, const char *title, const char *body) {
     lv_obj_t *c = panel(pg, 12, 12, CONTENT_W - 24, 200);
     text(c, &hx_ox24, C_TEXT, 0, 0, title);
     lv_obj_t *l = text(c, &hx_f16, C_DIM, 0, 44, body);
-    lv_obj_set_width(l, CONTENT_W - 60); lv_label_set_long_mode(l, LV_LABEL_LONG_WRAP);
+    lv_obj_set_width(l, CONTENT_W - 60); lv_label_set_long_mode(l, LV_LABEL_LONG_MODE_WRAP);
 }
 
 // ==== [C] HUD section label ====
@@ -512,7 +512,7 @@ void ui_start(void) {
     hx_theme_lvgl(&hx_f14, &hx_f20);                   // keyboard, message boxes, switches, sliders, lists, fields
     // ==== [/C] ====
     lv_obj_t *scr = lv_screen_active();
-    lv_obj_clear_flag(scr, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_remove_flag(scr, LV_OBJ_FLAG_SCROLLABLE);
     hx_theme_paint_bg(scr);
 
     build_chrome(scr);                                 // top bar + rail (creates s_nav, s_badge)
@@ -520,7 +520,7 @@ void ui_start(void) {
         lv_obj_t *pg = lv_obj_create(scr);
         lv_obj_set_pos(pg, RAIL_W, TOP_H); lv_obj_set_size(pg, CONTENT_W, CONTENT_H);
         lv_obj_set_style_bg_opa(pg, LV_OPA_TRANSP, 0); lv_obj_set_style_border_width(pg, 0, 0);
-        lv_obj_set_style_pad_all(pg, 0, 0); lv_obj_clear_flag(pg, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_set_style_pad_all(pg, 0, 0); lv_obj_remove_flag(pg, LV_OBJ_FLAG_SCROLLABLE);
         s_pages[i] = pg;
     }
     mine_load();

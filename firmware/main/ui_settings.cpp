@@ -80,7 +80,7 @@ static void fps_cb(lv_event_t *e) {
 #if LV_USE_PERF_MONITOR
     s_fps = lv_obj_has_state((lv_obj_t *)lv_event_get_target(e), LV_STATE_CHECKED);
 #else
-    lv_obj_clear_state((lv_obj_t *)lv_event_get_target(e), LV_STATE_CHECKED);
+    lv_obj_remove_state((lv_obj_t *)lv_event_get_target(e), LV_STATE_CHECKED);
     toast("This build has no frame rate monitor");
 #endif
 }
@@ -97,7 +97,7 @@ static void fps_apply(void) {
         lv_obj_set_style_text_color(lbl, C_TEXT, 0); lv_obj_set_style_text_font(lbl, &hx_mono12, 0);
         lv_obj_set_style_bg_color(lbl, lv_color_black(), 0); lv_obj_set_style_bg_opa(lbl, LV_OPA_70, 0);
     }
-    if (s_fps == lv_obj_has_flag(lbl, LV_OBJ_FLAG_HIDDEN)) { if (s_fps) lv_obj_clear_flag(lbl, LV_OBJ_FLAG_HIDDEN); else lv_obj_add_flag(lbl, LV_OBJ_FLAG_HIDDEN); }
+    if (s_fps == lv_obj_has_flag(lbl, LV_OBJ_FLAG_HIDDEN)) { if (s_fps) lv_obj_remove_flag(lbl, LV_OBJ_FLAG_HIDDEN); else lv_obj_add_flag(lbl, LV_OBJ_FLAG_HIDDEN); }
 #endif
 }
 
@@ -165,13 +165,13 @@ void build_settings(lv_obj_t *pg) {
         s_th_chip[i] = b;
     }
     s_th_note = text(c5, &hx_f14, C_MUTE, 0, 134, "");
-    lv_obj_set_width(s_th_note, 412); lv_label_set_long_mode(s_th_note, LV_LABEL_LONG_DOT);
+    lv_obj_set_width(s_th_note, 412); lv_label_set_long_mode(s_th_note, LV_LABEL_LONG_MODE_DOTS);
     theme_marks();
 
     lv_obj_t *c4 = box(pg, 464, 318, 440, 218, C_CARD);
     hud_label(c4, 0, 0, "ABOUT");
     s_about = text(c4, &hx_f14, C_TEXT, 0, 24, "");
-    lv_obj_set_width(s_about, 412); lv_label_set_long_mode(s_about, LV_LABEL_LONG_WRAP);
+    lv_obj_set_width(s_about, 412); lv_label_set_long_mode(s_about, LV_LABEL_LONG_MODE_WRAP);
 }
 
 
@@ -196,7 +196,7 @@ static void wifi_scan_start(void) {
 static void wifi_open_cb(lv_event_t *) {
     w_ssid[0] = 0; lv_label_set_text(w_sel, "Tap a network on the left");
     lv_textarea_set_text(w_pass, "");
-    lv_obj_clear_flag(s_wifi, LV_OBJ_FLAG_HIDDEN); lv_obj_move_foreground(s_wifi);
+    lv_obj_remove_flag(s_wifi, LV_OBJ_FLAG_HIDDEN); lv_obj_move_to_index(s_wifi, -1);
     lv_obj_add_state(w_switch, LV_STATE_CHECKED);
     wifi_scan_start();
 }
@@ -228,7 +228,7 @@ static void build_wifi_card(lv_obj_t *pg) {
     w_switch = lv_switch_create(c); lv_obj_set_pos(w_switch, 348, -6); lv_obj_set_size(w_switch, 64, 34); lv_obj_set_ext_click_area(w_switch, 6);
     lv_obj_add_event_cb(w_switch, wifi_switch_cb, LV_EVENT_VALUE_CHANGED, NULL);
     w_status = text(c, &hx_f16, C_TEXT, 0, 34, "");
-    lv_obj_set_width(w_status, 412); lv_label_set_long_mode(w_status, LV_LABEL_LONG_WRAP);
+    lv_obj_set_width(w_status, 412); lv_label_set_long_mode(w_status, LV_LABEL_LONG_MODE_WRAP);
     w_code = text(c, &hx_f16, C_ACC, 0, 80, "");
     lv_obj_add_flag(w_code, LV_OBJ_FLAG_CLICKABLE); lv_obj_set_ext_click_area(w_code, 12);
     lv_obj_add_event_cb(w_code, code_show_cb, LV_EVENT_CLICKED, NULL);
@@ -240,14 +240,14 @@ static void build_wifi_picker(lv_obj_t *scr) {
     s_wifi = lv_obj_create(scr);
     lv_obj_set_size(s_wifi, 1024, 600); lv_obj_set_pos(s_wifi, 0, 0);
     lv_obj_set_style_bg_color(s_wifi, C_BG, 0); lv_obj_set_style_border_width(s_wifi, 0, 0); lv_obj_set_style_radius(s_wifi, 0, 0);
-    lv_obj_clear_flag(s_wifi, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_remove_flag(s_wifi, LV_OBJ_FLAG_SCROLLABLE);
     text(s_wifi, &hx_ox24, C_ACC, 20, 14, "Choose a Wi-Fi network");
     w_scanlbl = text(s_wifi, &hx_f16, C_DIM, 20, 50, "");
     w_list = lv_list_create(s_wifi);
     lv_obj_set_pos(w_list, 20, 80); lv_obj_set_size(w_list, 480, 500);
     lv_obj_set_style_bg_color(w_list, C_CARD, 0); lv_obj_set_style_border_color(w_list, C_LINE, 0); lv_obj_set_style_radius(w_list, 6, 0);
     w_sel = text(s_wifi, &hx_f18, C_TEXT, 520, 84, "");
-    lv_obj_set_width(w_sel, 480); lv_label_set_long_mode(w_sel, LV_LABEL_LONG_DOT);
+    lv_obj_set_width(w_sel, 480); lv_label_set_long_mode(w_sel, LV_LABEL_LONG_MODE_DOTS);
     w_pass = field(s_wifi, 520, 120, 330, "Wi-Fi password", 63);
     lv_textarea_set_password_mode(w_pass, true);
     lv_obj_add_event_cb(w_pass, wifi_join_cb, LV_EVENT_READY, NULL);
@@ -278,12 +278,12 @@ static void build_ota_prompt(lv_obj_t *scr) {
     s_ota = lv_obj_create(scr);
     lv_obj_set_size(s_ota, 1024, 600); lv_obj_set_pos(s_ota, 0, 0);
     lv_obj_set_style_bg_color(s_ota, lv_color_hex(0x000000), 0); lv_obj_set_style_bg_opa(s_ota, LV_OPA_80, 0);
-    lv_obj_set_style_border_width(s_ota, 0, 0); lv_obj_set_style_radius(s_ota, 0, 0); lv_obj_clear_flag(s_ota, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_style_border_width(s_ota, 0, 0); lv_obj_set_style_radius(s_ota, 0, 0); lv_obj_remove_flag(s_ota, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_t *c = box(s_ota, 212, 150, 600, 300, C_CARD);
     lv_obj_set_style_border_color(c, C_WARN, 0); lv_obj_set_style_border_width(c, 2, 0);
     text(c, &hx_ox24, C_WARN, 0, 0, "Install firmware update?");
     o_text = text(c, &hx_f18, C_TEXT, 0, 44, "");
-    lv_obj_set_width(o_text, 570); lv_label_set_long_mode(o_text, LV_LABEL_LONG_WRAP);
+    lv_obj_set_width(o_text, 570); lv_label_set_long_mode(o_text, LV_LABEL_LONG_MODE_WRAP);
     o_btns = lv_obj_create(c); lv_obj_set_pos(o_btns, 0, 196); lv_obj_set_size(o_btns, 572, 60);
     lv_obj_set_style_bg_opa(o_btns, LV_OPA_TRANSP, 0); lv_obj_set_style_border_width(o_btns, 0, 0); lv_obj_set_style_pad_all(o_btns, 0, 0);
     button(o_btns, 0, 0, 270, 56, "Cancel", ota_btn_cb, NULL, false);
@@ -308,13 +308,13 @@ static void wifi_refresh(uint64_t now_ms) {
             show_if(o_btns, false);
         }
         if (strcmp(lv_label_get_text(o_text), b)) lv_label_set_text(o_text, b);
-        if (lv_obj_has_flag(s_ota, LV_OBJ_FLAG_HIDDEN)) { kb_hide(); lv_obj_clear_flag(s_ota, LV_OBJ_FLAG_HIDDEN); lv_obj_move_foreground(s_ota); hw_beep(880, 120); }
+        if (lv_obj_has_flag(s_ota, LV_OBJ_FLAG_HIDDEN)) { kb_hide(); lv_obj_remove_flag(s_ota, LV_OBJ_FLAG_HIDDEN); lv_obj_move_to_index(s_ota, -1); hw_beep(880, 120); }
     } else if (!lv_obj_has_flag(s_ota, LV_OBJ_FLAG_HIDDEN)) lv_obj_add_flag(s_ota, LV_OBJ_FLAG_HIDDEN);
 
     if (now_ms - last < 1000) return;
     last = now_ms;
     net_status_t ns; net_get_status(&ns);
-    if (ns.enabled != lv_obj_has_state(w_switch, LV_STATE_CHECKED)) { if (ns.enabled) lv_obj_add_state(w_switch, LV_STATE_CHECKED); else lv_obj_clear_state(w_switch, LV_STATE_CHECKED); }
+    if (ns.enabled != lv_obj_has_state(w_switch, LV_STATE_CHECKED)) { if (ns.enabled) lv_obj_add_state(w_switch, LV_STATE_CHECKED); else lv_obj_remove_state(w_switch, LV_STATE_CHECKED); }
     char b[160], code[12];
     if (!ns.enabled) snprintf(b, sizeof b, "Wi-Fi is off.");
     else if (ns.connected) snprintf(b, sizeof b, "Connected to %s\nDashboard: https://%s", ns.ssid, ns.ip);
@@ -343,7 +343,7 @@ static void build_setup(lv_obj_t *scr) {
     s_setup = lv_obj_create(scr);
     lv_obj_set_size(s_setup, 1024, 600); lv_obj_set_pos(s_setup, 0, 0);
     lv_obj_set_style_bg_color(s_setup, C_BG, 0); lv_obj_set_style_border_width(s_setup, 0, 0); lv_obj_set_style_radius(s_setup, 0, 0);
-    lv_obj_clear_flag(s_setup, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_remove_flag(s_setup, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_t *lg = text(s_setup, &hx_ox32, C_ACC, 300, 40, "HOPTICS"); lv_obj_set_style_text_letter_space(lg, 4, 0);
     text(s_setup, &hx_f20, C_TEXT, 300, 96, "Name this node to join the mesh");
     text(s_setup, &hx_f14, C_DIM, 300, 128, "Others will see this name. Nothing is transmitted until you send an advert.");

@@ -220,7 +220,7 @@ static void fleet_refresh(void) {
         char d[96];
         if (k_dup_nodes) {
             snprintf(d, sizeof d, LV_SYMBOL_WARNING " %d nodes share a path code (routes can get mixed up)", k_dup_nodes);
-            set_text_if(k_dupnote, d); lv_obj_clear_flag(k_dupnote, LV_OBJ_FLAG_HIDDEN);
+            set_text_if(k_dupnote, d); lv_obj_remove_flag(k_dupnote, LV_OBJ_FLAG_HIDDEN);
         } else lv_obj_add_flag(k_dupnote, LV_OBJ_FLAG_HIDDEN);
     }
     int cnt[5] = {0};                                                // mine, online, quiet, down, heard in 24 h
@@ -294,7 +294,7 @@ void build_contacts(lv_obj_t *pg) {
     lv_obj_set_style_bg_opa(k_spacer, LV_OPA_TRANSP, 0); lv_obj_set_style_border_width(k_spacer, 0, 0);
     no_click(k_spacer);
     k_empty = text(k_list, &hx_f16, C_DIM, 16, 16, "");
-    lv_obj_set_width(k_empty, CONTENT_W - 80); lv_label_set_long_mode(k_empty, LV_LABEL_LONG_WRAP);
+    lv_obj_set_width(k_empty, CONTENT_W - 80); lv_label_set_long_mode(k_empty, LV_LABEL_LONG_MODE_WRAP);
     const int RW = CONTENT_W - 24 - 2 - 8 - 10;                      // card border + padding + scrollbar room
     for (int i = 0; i < K_POOL; i++) {
         krow_t *r = &k_rows[i];
@@ -305,7 +305,7 @@ void build_contacts(lv_obj_t *pg) {
         lv_obj_set_style_bg_opa(o, LV_OPA_COVER, LV_STATE_PRESSED);
         lv_obj_set_style_border_width(o, 1, 0); lv_obj_set_style_border_side(o, LV_BORDER_SIDE_BOTTOM, 0); lv_obj_set_style_border_color(o, C_LINE, 0);
         lv_obj_set_style_radius(o, 0, 0); lv_obj_set_style_pad_all(o, 0, 0);
-        lv_obj_clear_flag(o, LV_OBJ_FLAG_SCROLLABLE); lv_obj_add_flag(o, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_remove_flag(o, LV_OBJ_FLAG_SCROLLABLE); lv_obj_add_flag(o, LV_OBJ_FLAG_HIDDEN);
         lv_obj_add_event_cb(o, row_cb, LV_EVENT_CLICKED, r);
         r->dot = lv_obj_create(o);
         lv_obj_set_pos(r->dot, 12, 21); lv_obj_set_size(r->dot, 10, 10); lv_obj_set_style_radius(r->dot, LV_RADIUS_CIRCLE, 0);
@@ -319,7 +319,7 @@ void build_contacts(lv_obj_t *pg) {
         no_click(nr);
         r->name = lv_label_create(nr);
         lv_obj_set_style_text_font(r->name, &hx_f18, 0); lv_obj_set_style_text_color(r->name, C_TEXT, 0);
-        lv_obj_set_style_max_width(r->name, 150, 0); lv_label_set_long_mode(r->name, LV_LABEL_LONG_DOT); lv_label_set_text(r->name, "");
+        lv_obj_set_style_max_width(r->name, 150, 0); lv_label_set_long_mode(r->name, LV_LABEL_LONG_MODE_DOTS); lv_label_set_text(r->name, "");
         r->tag = lv_label_create(nr);
         lv_obj_set_style_text_font(r->tag, &hx_mono12, 0); lv_obj_set_style_text_color(r->tag, C_ACC, 0);
         lv_obj_set_style_border_width(r->tag, 1, 0); lv_obj_set_style_border_color(r->tag, C_ACC, 0); lv_obj_set_style_radius(r->tag, 3, 0);
@@ -328,7 +328,7 @@ void build_contacts(lv_obj_t *pg) {
         r->dup = text(nr, &hx_mono12, C_WARN, 0, 0, LV_SYMBOL_WARNING " CODE");   // shares its path code with another node
         lv_obj_add_flag(r->dup, LV_OBJ_FLAG_HIDDEN);
         r->sub = text(o, &hx_mono12, C_MUTE, 32, 31, "");
-        lv_obj_set_width(r->sub, 236); lv_label_set_long_mode(r->sub, LV_LABEL_LONG_DOT);
+        lv_obj_set_width(r->sub, 236); lv_label_set_long_mode(r->sub, LV_LABEL_LONG_MODE_DOTS);
         r->hist = lv_obj_create(o);
         lv_obj_set_pos(r->hist, 280, 9); lv_obj_set_size(r->hist, K_HIST_W, 18);
         lv_obj_set_style_bg_opa(r->hist, LV_OPA_TRANSP, 0); lv_obj_set_style_border_width(r->hist, 0, 0); lv_obj_set_style_pad_all(r->hist, 0, 0);
@@ -337,7 +337,7 @@ void build_contacts(lv_obj_t *pg) {
         r->cap = text(o, &hx_mono12, C_FAINT, 280, 31, "");
         r->dist = text(o, &hx_mono14, C_TEXT, 482, 16, "");
         r->ago = text(o, &hx_mono12, C_DIM, 552, 18, "");
-        lv_obj_set_width(r->ago, 124); lv_label_set_long_mode(r->ago, LV_LABEL_LONG_DOT);
+        lv_obj_set_width(r->ago, 124); lv_label_set_long_mode(r->ago, LV_LABEL_LONG_MODE_DOTS);
         r->st = text(o, &hx_ox14, C_MUTE, 680, 17, "");
         lv_obj_set_style_text_letter_space(r->st, 1, 0);
         lv_obj_t *tb = button(o, 0, 0, 64, 40, "TRACE", trace_cb, r, false);     // trace route to this node

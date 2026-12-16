@@ -29,7 +29,7 @@ static lv_obj_t *plain(lv_obj_t *p, int x, int y, int w, int h) {
     lv_obj_set_pos(o, x, y); lv_obj_set_size(o, w, h);
     lv_obj_set_style_bg_opa(o, LV_OPA_TRANSP, 0); lv_obj_set_style_border_width(o, 0, 0);
     lv_obj_set_style_pad_all(o, 0, 0); lv_obj_set_style_radius(o, 0, 0);
-    lv_obj_clear_flag(o, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_remove_flag(o, LV_OBJ_FLAG_SCROLLABLE);
     return o;
 }
 static void fmt_dur(char *o, size_t n, uint32_t s) {
@@ -71,18 +71,18 @@ static void build(void) {
     lv_obj_set_pos(q_ov, 0, 0); lv_obj_set_size(q_ov, 1024, 600);
     lv_obj_set_style_bg_color(q_ov, lv_color_black(), 0); lv_obj_set_style_bg_opa(q_ov, LV_OPA_70, 0);
     lv_obj_set_style_border_width(q_ov, 0, 0); lv_obj_set_style_radius(q_ov, 0, 0); lv_obj_set_style_pad_all(q_ov, 0, 0);
-    lv_obj_clear_flag(q_ov, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_remove_flag(q_ov, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_add_event_cb(q_ov, close_cb, LV_EVENT_CLICKED, NULL);    // tap outside the card closes
 
     q_card = box(q_ov, 0, 0, 840, 520, C_CARD);
     lv_obj_center(q_card); lv_obj_set_style_radius(q_card, 10, 0); lv_obj_set_style_pad_all(q_card, 20, 0);
     lv_obj_set_style_bg_opa(q_card, LV_OPA_COVER, 0);               // its numbers change: no re-blending behind them
     lv_obj_set_style_border_color(q_card, C_ACC, 0); lv_obj_set_style_border_opa(q_card, LV_OPA_50, 0);
-    lv_obj_clear_flag(q_card, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_remove_flag(q_card, LV_OBJ_FLAG_SCROLLABLE);
     hx_hud_corners(q_card);
     q_title = text(q_card, &hx_ox24, C_TEXT, 0, 0, "REPEATER STATS");
     q_sub = text(q_card, &hx_f14, C_DIM, 0, 34, "");
-    lv_obj_set_width(q_sub, 720); lv_label_set_long_mode(q_sub, LV_LABEL_LONG_DOT);
+    lv_obj_set_width(q_sub, 720); lv_label_set_long_mode(q_sub, LV_LABEL_LONG_MODE_DOTS);
     lv_obj_t *x = button(q_card, 0, 0, 48, 48, LV_SYMBOL_CLOSE, close_cb, NULL, false);
     lv_obj_align(x, LV_ALIGN_TOP_RIGHT, 8, -8);
 
@@ -106,11 +106,11 @@ static void build(void) {
     lv_obj_set_style_text_color(q_btnl, C_MUTE, LV_STATE_DISABLED);
 
     q_state = text(q_card, &hx_f16, C_TEXT, 0, 122, "");
-    lv_obj_set_width(q_state, 800); lv_label_set_long_mode(q_state, LV_LABEL_LONG_WRAP);
+    lv_obj_set_width(q_state, 800); lv_label_set_long_mode(q_state, LV_LABEL_LONG_MODE_WRAP);
 
     q_empty = text(q_card, &hx_f16, C_DIM, 0, 180, "No reading yet. Tap Get stats: this console logs in as a guest (a blank password "
                    "works on most repeaters) and asks for its counters. Read-only: nothing on the repeater changes.");
-    lv_obj_set_width(q_empty, 800); lv_label_set_long_mode(q_empty, LV_LABEL_LONG_WRAP);
+    lv_obj_set_width(q_empty, 800); lv_label_set_long_mode(q_empty, LV_LABEL_LONG_MODE_WRAP);
 
     q_grid = plain(q_card, 0, 172, 800, 236);
     for (int i = 0; i < 12; i++) {
@@ -121,10 +121,10 @@ static void build(void) {
         q_sub2[i] = text(q_grid, &hx_mono12, C_MUTE, cx, cy + 41, "");
         q_dlt[i] = text(q_grid, &hx_mono12, C_ACC, cx, cy + 57, "");
         lv_obj_t *ls[3] = {q_val[i], q_sub2[i], q_dlt[i]};
-        for (int k = 0; k < 3; k++) { lv_obj_set_width(ls[k], 194); lv_label_set_long_mode(ls[k], LV_LABEL_LONG_DOT); }
+        for (int k = 0; k < 3; k++) { lv_obj_set_width(ls[k], 194); lv_label_set_long_mode(ls[k], LV_LABEL_LONG_MODE_DOTS); }
     }
     q_hint = text(q_card, &hx_f14, C_DIM, 0, 410, "");
-    lv_obj_set_width(q_hint, 800); lv_label_set_long_mode(q_hint, LV_LABEL_LONG_WRAP);
+    lv_obj_set_width(q_hint, 800); lv_label_set_long_mode(q_hint, LV_LABEL_LONG_MODE_WRAP);
 
     q_tm = lv_timer_create(poll_cb, 250, NULL);
     lv_timer_pause(q_tm);
@@ -248,7 +248,7 @@ static void draw_state(const rs_job_t *j, uint32_t now, uint32_t wait) {
     else snprintf(b, sizeof b, LV_SYMBOL_DOWNLOAD "  Get stats");
     set_text_if(q_btnl, b);
     bool dis = busy || wait;
-    if (dis != lv_obj_has_state(q_btn, LV_STATE_DISABLED)) { if (dis) lv_obj_add_state(q_btn, LV_STATE_DISABLED); else lv_obj_clear_state(q_btn, LV_STATE_DISABLED); }
+    if (dis != lv_obj_has_state(q_btn, LV_STATE_DISABLED)) { if (dis) lv_obj_add_state(q_btn, LV_STATE_DISABLED); else lv_obj_remove_state(q_btn, LV_STATE_DISABLED); }
     show_if(q_forget, q_saved);
     static int ph = -1;                                              // placeholder: only on a real change
     if (ph != (int)q_saved) { ph = q_saved; lv_textarea_set_placeholder_text(q_pw, q_saved ? "Saved (or type new)" : "Guest password (blank)"); }
@@ -284,11 +284,11 @@ void ui_repstat_open(const uint8_t pub6[6], const char *name) {
     snprintf(sub, sizeof sub, "%s \xC2\xB7 %02X%02X \xC2\xB7 %s \xC2\xB7 guest login, read-only", name && name[0] ? name : "Repeater", pub6[0], pub6[1], route);
     set_text_if(q_sub, sub);
     lv_textarea_set_text(q_pw, "");
-    lv_obj_clear_state(q_rem, LV_STATE_CHECKED);
+    lv_obj_remove_state(q_rem, LV_STATE_CHECKED);
     q_seen_seq = (uint32_t)-1; q_drawn_ms = 1; q_last_sec = 0;
     kb_hide();
-    lv_obj_clear_flag(q_ov, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_move_foreground(q_ov);
+    lv_obj_remove_flag(q_ov, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_move_to_index(q_ov, -1);
     lv_timer_resume(q_tm);
     q_tick();
 }
