@@ -112,7 +112,7 @@ int  hx_get_channels(char names[][HX_NAME_MAX], int max);
 int  hx_get_messages(hx_msg_t *out, int max, uint32_t since_id); // oldest first
 int  hx_get_packets(hx_pkt_t *out, int max);                  // newest first
 uint32_t hx_change_counter(void);                             // bumps on any change
-uint32_t hx_msgs_version(void);                               // bumps only when a message is added or its state changes
+uint32_t hx_msgs_version(void);                               // bumps only when a message is added or its state changes (heard-by: hx_heard_version)
 uint32_t hx_contacts_version(void);                           // bumps only when contacts change
 
 // Fleet watch: the mesh task looks for these devices' path hashes anywhere in every packet's path (2- and
@@ -127,6 +127,12 @@ void hx_get_watch_seen(const uint8_t pub6[][6], int n, uint32_t *seen);   // clo
 // Send one of our own messages again as a new message (new timestamp, so a new ACK). User-initiated only.
 // reset_path: DMs only, forget the stored route first so MeshCore floods. The mesh task re-checks everything.
 void hx_cmd_resend(uint32_t msg_id, bool reset_path);
+// Heard-by counts change in bursts, so they have their own version (hx_msgs_version does not bump for them) and a
+// small getter: the newest 'max' outgoing messages with heard > 0, newest first. max >= HX_HEARD_TRACK covers every
+// message still being counted. The UI patches its own copy in place instead of re-copying the whole history.
+typedef struct { uint32_t id; uint8_t heard, heard_n; uint8_t heard_by[4][2]; } hx_heard_t;
+uint32_t hx_heard_version(void);
+int hx_get_heard(hx_heard_t *out, int max);
 
 // TRACE: a direct-routed probe; each repeater on the path adds the SNR it heard the probe at (x4). The path is
 // listed from us outwards and must end at a repeater that can hear us (send path + reverse for a round trip).
