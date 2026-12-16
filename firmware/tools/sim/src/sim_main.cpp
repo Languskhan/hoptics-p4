@@ -202,6 +202,12 @@ static bool run_line(char *line, int ln) {
     } else if (!strcmp(cmd, "dconfirm")) {
         confirm_danger("Forget password?", "The saved password for this repeater is removed from this console.", "Forget", sim_confirm_yes); run_ms(400);
     } else if (!strcmp(cmd, "close")) { close_popups();
+    } else if (!strcmp(cmd, "opendm")) {                              // open the DM conversation with a contact
+        int i = sim_contact_find(r.c_str()); if (i < 0) { printf("ERROR line %d: no contact '%s'\n", ln, r.c_str()); return false; }
+        ui_open_dm(sim_contact(i)->pub, sim_contact(i)->name); run_ms(400);
+    } else if (!strcmp(cmd, "expect_unread") && sscanf(rest, "%d", &x) == 1) {
+        int u = chat_unread_total(); bool ok = u == x;
+        printf("  %s: %d unread conversations (expected %d)\n", ok ? "PASS" : "FAIL", u, x); if (!ok) s_fail++;
     } else if (!strcmp(cmd, "msg") && sscanf(rest, "%255s %255s", a1, a2) == 2) {
         const char *t = strstr(rest, a2) + strlen(a2); t += strspn(t, " \t");
         std::string tx(t); while (!tx.empty() && (tx.back() == '\n' || tx.back() == '\r')) tx.pop_back();
@@ -211,6 +217,7 @@ static bool run_line(char *line, int ln) {
         else if (!strcmp(a1, "wifi")) g_knobs.wifi = x; else if (!strcmp(a1, "ota")) g_knobs.ota_state = x;
         else if (!strcmp(a1, "named")) g_knobs.named = x;
         else if (!strcmp(a1, "ft")) g_knobs.ft = x; else if (!strcmp(a1, "rs")) g_knobs.rs = x;
+        else if (!strcmp(a1, "busy")) g_knobs.busy = x;
         else { printf("ERROR line %d: unknown knob '%s'\n", ln, a1); return false; }
         run_ms(300);
     } else if (!strcmp(cmd, "expect_toast")) {

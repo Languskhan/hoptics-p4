@@ -180,6 +180,7 @@ lv_obj_t *field(lv_obj_t *p, int x, int y, int w, const char *placeholder, int m
     lv_obj_t *ta = lv_textarea_create(p);
     lv_obj_set_pos(ta, x, y); lv_obj_set_size(ta, w, 48);
     lv_textarea_set_one_line(ta, true); lv_textarea_set_max_length(ta, maxlen);
+    lv_obj_set_scrollbar_mode(ta, LV_SCROLLBAR_MODE_OFF);           // one line: a scroll bar only draws over the text
     lv_textarea_set_placeholder_text(ta, placeholder);
     lv_obj_set_style_bg_color(ta, C_BG, 0); lv_obj_set_style_bg_opa(ta, LV_OPA_COVER, 0); lv_obj_set_style_text_color(ta, C_TEXT, 0);
     lv_obj_set_style_border_width(ta, 1, 0); lv_obj_set_style_radius(ta, 6, 0);

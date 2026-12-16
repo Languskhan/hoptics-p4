@@ -52,7 +52,8 @@ static void job_tick(void) {
     if (J_knob != g_knobs.rs) {                                    // the script picked a state for Placerville's job
         J_knob = g_knobs.rs; memset(&J, 0, sizeof J);
         const uint8_t *p = pub_of("Placerville RPT"); if (p) memcpy(J.pub, p, 6);
-        J.state = (uint8_t)g_knobs.rs; J.seq = 100 + (uint32_t)g_knobs.rs; J.hops = 1;
+        J.state = (uint8_t)(g_knobs.rs % 100); J.seq = 100 + (uint32_t)g_knobs.rs; J.hops = 1;
+        J.not_saved_unsure = g_knobs.rs >= 100;                    // "set rs 104": done, password not saved (late answer?)
         J.t_start_ms = now32() > 6000 ? now32() - 6000 : 0; J.timeout_ms = 20000; J.perms = 0; J.fw = 1;
     }
 }

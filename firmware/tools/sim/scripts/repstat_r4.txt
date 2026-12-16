@@ -1,0 +1,12 @@
+# Repeater stats round 4: a login answered soon after an unanswered one is not used to remember the password.
+page fleet
+set rs 104
+repstat Placerville
+expect_text Password not saved: the earlier login may have answered late
+expect_no_text Password saved for this repeater
+shot rs_20_repstat_unsure
+close
+set rs 4
+repstat Placerville
+expect_no_text answered late
+close

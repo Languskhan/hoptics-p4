@@ -293,7 +293,10 @@ static void unread_scan(void) {
         int k = 0; while (k < s_dm_n && memcmp(s_dm[k].pub, m->peer, 6)) k++;
         if (k == s_dm_n) {
             if (s_dm_n < DM_PEERS) s_dm_n++;
-            else { k = 0; for (int j = 1; j < DM_PEERS; j++) if (s_dm[j].recent < s_dm[k].recent) k = j; }   // replace the oldest
+            else {                                                    // replace the oldest, but only for a newer message:
+                k = 0; for (int j = 1; j < DM_PEERS; j++) if (s_dm[j].recent < s_dm[k].recent) k = j;
+                if (m->id < s_dm[k].recent) continue;                // every rescan would otherwise evict and re-add each
+            }                                                         // peer in turn, wiping what was read (9+ peers)
             memset(&s_dm[k], 0, sizeof s_dm[k]); memcpy(s_dm[k].pub, m->peer, 6);
         }
         if (m->id > s_dm[k].recent) s_dm[k].recent = m->id;
