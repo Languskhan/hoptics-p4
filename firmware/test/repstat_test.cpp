@@ -98,6 +98,12 @@ int main() {
     { uint8_t st[64] = {1, 2, 3, 4, 0}; CHECK(rs_parse_login(st, 64, &perms, &fw) == RS_L_LONG, "status during login");
       st[4] = 0xA0; CHECK(rs_parse_login(st, 52, &perms, &fw) == RS_L_LONG, "status during login 2");
       CHECK(rs_parse_login(lg, RS_LOGIN_MAX, &perms, &fw) != RS_L_LONG, "path-return login fits"); }
+    // a login answer soon after an unanswered login to the same repeater may be that login's: don't remember the password
+    CHECK(!rs_login_unsure(500000, 0), "no unanswered login");
+    CHECK(rs_login_unsure(1000000 + RS_GAP_ONE_MS, 1000000) && rs_login_unsure(1000000 + RS_LATE_MS - 1, 1000000), "retry window");
+    CHECK(!rs_login_unsure(1000000 + RS_LATE_MS, 1000000), "window over");
+    CHECK(rs_login_unsure(30000, 0xFFFF0000u), "window across clock wrap");
+    CHECK(RS_LATE_MS > RS_GAP_ONE_MS + 60000u, "window covers the earliest retry plus the longest wait");
     // remembered only for guest / read-only rights
     CHECK(rs_pw_storable(0) && rs_pw_storable(1) && !rs_pw_storable(2) && !rs_pw_storable(3) && rs_pw_storable(0x80) && !rs_pw_storable(0x83), "storable");
     // passwords

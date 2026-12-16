@@ -10,7 +10,9 @@
 //    MeshCore's receive callback. Stored passwords are capped (15 chars, 32 repeaters) and can be forgotten.
 //  - Replies are authenticated by MeshCore (shared-secret MAC) and matched to the repeater we asked; a status reply
 //    must also echo our request tag, and a login answer must be login-sized, so a late reply to an earlier exchange
-//    is never taken for this one. The bytes are still parsed with strict length checks (repstat_parse.h).
+//    is never taken for this one. A login answer has no tag: while an earlier unanswered login to the same repeater
+//    could still answer (RS_LATE_MS), the answer still gives stats but the password is not remembered.
+//    The bytes are still parsed with strict length checks (repstat_parse.h).
 #include <string.h>
 #include <stdio.h>
 #include "freertos/FreeRTOS.h"
@@ -37,14 +39,14 @@ static portMUX_TYPE s_mux = portMUX_INITIALIZER_UNLOCKED;
 #define LOCK()   portENTER_CRITICAL(&s_mux)
 #define UNLOCK() portEXIT_CRITICAL(&s_mux)
 
-typedef struct { uint8_t pub[6]; uint32_t t_req_ms, t_use_ms; rs_entry_t e; } slot_t;
+typedef struct { uint8_t pub[6]; uint32_t t_req_ms, t_use_ms, t_noans_ms; rs_entry_t e; } slot_t;   // t_noans_ms: see rs_login_unsure
 EXT_RAM_BSS_ATTR static slot_t s_tab[RS_TABLE_MAX];
 static int s_tab_n;                                   // under s_mux
 static rs_job_t s_job;                                // under s_mux
 static uint32_t s_last_any, s_hour[RS_HOUR_MAX]; static int s_hour_i;   // under s_mux
 static struct { bool full, remember, use_saved; uint8_t pub[6]; char pw[RS_PW_MAX + 1]; } s_mb;   // under s_mux
 // mesh task only
-static char s_keep_pw[RS_PW_MAX + 1]; static bool s_keep, s_send_status; static uint32_t s_tag; static uint8_t s_perms;
+static char s_keep_pw[RS_PW_MAX + 1]; static bool s_keep, s_send_status, s_unsure; static uint32_t s_tag; static uint8_t s_perms;
 
 static uint32_t ms_now(void) { uint32_t t = (uint32_t)(esp_timer_get_time() / 1000); return t ? t : 1; }
 static void wipe(void *p, size_t n) { volatile uint8_t *v = (volatile uint8_t *)p; while (n--) *v++ = 0; }
@@ -208,8 +210,9 @@ extern "C" void repstat_tick(void) {
         if (still && s_keep) {
             bool saved = false, admin = false, full = false;
             if (!rs_pw_storable(s_perms)) admin = true;            // never store a password that opens more than read-only
-            else saved = pw_save(pub, s_keep_pw, &full);
-            LOCK(); s_job.saved = saved; s_job.not_saved_admin = admin; s_job.not_saved_full = full; s_job.seq++; UNLOCK();
+            else if (!s_unsure) saved = pw_save(pub, s_keep_pw, &full);
+            LOCK(); s_job.saved = saved; s_job.not_saved_admin = admin; s_job.not_saved_full = full;
+            s_job.not_saved_unsure = !admin && s_unsure; s_job.seq++; UNLOCK();
         }
         forget_pw();
         if (still) {
@@ -227,6 +230,7 @@ extern "C" void repstat_tick(void) {
     uint32_t now = ms_now(); bool failed = false;
     LOCK();
     if ((s_job.state == RS_LOGIN || s_job.state == RS_STATUS) && now - s_job.t_start_ms > s_job.timeout_ms) {
+        if (s_job.state == RS_LOGIN) { slot_t *e = slot_find(s_job.pub, false, 0); if (e) e->t_noans_ms = s_job.t_start_ms; }
         s_job.state = s_job.state == RS_LOGIN ? RS_F_NOANSWER : RS_F_TIMEOUT; s_job.seq++; failed = true;
     }
     UNLOCK();
@@ -243,7 +247,12 @@ extern "C" void repstat_on_response(const uint8_t *pub, uint8_t type, const uint
         if (r == RS_L_SHORT || r == RS_L_LONG) return;             // not a login answer (e.g. a late status reply): keep waiting
         if (r == RS_L_DENIED) { forget_pw(); job_set(RS_F_DENIED); return; }
         s_perms = perms;
-        LOCK(); s_job.perms = perms; s_job.fw = fw; s_job.seq++; UNLOCK();
+        LOCK();
+        slot_t *e = slot_find(pub, false, 0);
+        s_unsure = e && rs_login_unsure(now, e->t_noans_ms);           // maybe the earlier login's answer, not this one's
+        if (e) e->t_noans_ms = 0;                                      // that login has answered now (one answer per login)
+        s_job.perms = perms; s_job.fw = fw; s_job.seq++;
+        UNLOCK();
         s_send_status = true;                                      // saved + sent from repstat_tick, outside MeshCore's receive path
         return;
     }

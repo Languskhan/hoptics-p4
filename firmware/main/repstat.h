@@ -36,6 +36,7 @@ typedef struct {
     bool saved;                      // the password was remembered for this repeater
     bool not_saved_admin;            // "remember" was ticked but the password gave more than read-only rights: not stored
     bool not_saved_full;             // "remember" was ticked but the store is full
+    bool not_saved_unsure;           // "remember" was ticked but an earlier unanswered login here may have answered
     bool clock_unset;                // our clock wasn't set when the login went out (see ui_repstat.cpp)
 } rs_job_t;
 
