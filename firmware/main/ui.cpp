@@ -11,9 +11,7 @@
 #include "ui.h"
 #include "esp_attr.h"
 #include "ui_int.h"
-#include "esp_app_desc.h"
 #include "net.h"
-#include "web.h"
 #include "map.h"
 #include "fonts.h"
 #include "mqtt_obs.h"
@@ -26,6 +24,9 @@ void set_text_if(lv_obj_t *l, const char *t) { if (l && strcmp(lv_label_get_text
 void show_if(lv_obj_t *o, bool show) {
     if (o && show == lv_obj_has_flag(o, LV_OBJ_FLAG_HIDDEN)) { if (show) lv_obj_clear_flag(o, LV_OBJ_FLAG_HIDDEN); else lv_obj_add_flag(o, LV_OBJ_FLAG_HIDDEN); }
 }
+void text_color_if(lv_obj_t *o, lv_color_t c) { if (!lv_color_eq(lv_obj_get_style_text_color(o, 0), c)) lv_obj_set_style_text_color(o, c, 0); }
+void bg_color_if(lv_obj_t *o, lv_color_t c) { if (!lv_color_eq(lv_obj_get_style_bg_color(o, 0), c)) lv_obj_set_style_bg_color(o, c, 0); }
+lv_color_t snr_color(float snr) { return snr >= 0 ? C_GOOD : snr >= -7 ? C_WARN : C_BAD; }
 
 // ---- small helpers ----
 // Cards: 1 px line border, radius 6, card fill at the theme's card opacity (solid in Classic), HUD corner brackets.
@@ -332,11 +333,13 @@ static void ops_update(const hx_status_t *st, uint64_t now_ms) {
     (void)now_ms;
 }
 
+void pkt_when(char *out, size_t n, const hx_status_t *st, uint32_t age_s) {
+    if (st->clock_set) { time_t t = st->clock - age_s; struct tm tm; localtime_r(&t, &tm); strftime(out, n, "%H:%M:%S", &tm); }
+    else snprintf(out, n, "%lus ago", (unsigned long)age_s);
+}
 void pkt_line(char *out, size_t n, const hx_pkt_t *p, const hx_status_t *st, uint64_t now_ms, bool brief) {
     char when[16];
-    uint32_t age = ((uint32_t)now_ms - p->t_ms) / 1000;            // t_ms is a 32-bit ms clock
-    if (st->clock_set) { time_t t = st->clock - age; struct tm tm; localtime_r(&t, &tm); strftime(when, sizeof when, "%H:%M:%S", &tm); }
-    else snprintf(when, sizeof when, "%lus ago", (unsigned long)age);
+    pkt_when(when, sizeof when, st, ((uint32_t)now_ms - p->t_ms) / 1000);   // t_ms is a 32-bit ms clock
     if (p->tx) snprintf(out, n, "%s \xC2\xB7 TX \xC2\xB7 %s", when, ptype_name(p->ptype));
     else if (brief) snprintf(out, n, "%s  %s  h%u  %.0f dBm", when, ptype_name(p->ptype), p->hops, p->rssi);
     else snprintf(out, n, "%s \xC2\xB7 %s \xC2\xB7 %u hop%s%s%s \xC2\xB7 %.0f dBm \xC2\xB7 SNR %.1f", when, ptype_name(p->ptype), p->hops, p->hops == 1 ? "" : "s",
@@ -350,6 +353,27 @@ lv_obj_t *panel(lv_obj_t *p, int x, int y, int w, int h) {
     return o;
 }
 void no_click(lv_obj_t *o) { lv_obj_clear_flag(o, (lv_obj_flag_t)(LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE)); }
+static void diamond(lv_obj_t *p, int x, int y) {
+    static const lv_point_precise_t pts[5] = {{4, 1}, {7, 4}, {4, 7}, {1, 4}, {4, 1}};
+    lv_obj_t *l = lv_line_create(p);
+    lv_line_set_points(l, pts, 5); lv_obj_set_pos(l, x, y);
+    lv_obj_set_style_line_color(l, C_ACC, 0); lv_obj_set_style_line_width(l, 3, 0);
+    no_click(l);
+}
+lv_obj_t *card_title(lv_obj_t *o, int x, int y, const char *title) {
+    bool hud = hx_th()->hud;
+    if (hud) diamond(o, x, y + 3);
+    lv_obj_t *t = text(o, &hx_ox14, C_DIM, x + (hud ? 14 : 0), y, title);
+    lv_obj_set_style_text_letter_space(t, 2, 0);
+    return t;
+}
+lv_obj_t *hud_card(lv_obj_t *p, int x, int y, int w, int h, const char *title, bool solid) {
+    lv_obj_t *o = panel(p, x, y, w, h);
+    lv_obj_set_style_radius(o, 4, 0);
+    if (solid) lv_obj_set_style_bg_opa(o, LV_OPA_COVER, 0);      // else the theme's translucent card fill (from box())
+    if (title) card_title(o, 0, 0, title);
+    return o;
+}
 void frows_build(lv_obj_t *p, frow_t *r, int n, int y, int w) {
     for (int i = 0; i < n; i++) {
         lv_obj_t *o = lv_obj_create(p);
@@ -377,7 +401,7 @@ void frows_fill(frow_t *r, int n, lv_obj_t *empty) {
             up[j] = 0;
             set_text_if(r[k].st, up);
             lv_color_t sc = bad ? C_BAD : s_fv[i].c; const lv_font_t *sf = bad ? &hx_ox18 : &hx_ox14;   // restyle only on change
-            if (!lv_color_eq(lv_obj_get_style_text_color(r[k].st, 0), sc)) lv_obj_set_style_text_color(r[k].st, sc, 0);
+            text_color_if(r[k].st, sc);
             if (lv_obj_get_style_text_font(r[k].st, 0) != sf) lv_obj_set_style_text_font(r[k].st, sf, 0);
             show_if(r[k].row, true); k++;
         }

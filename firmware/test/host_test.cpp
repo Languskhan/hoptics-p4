@@ -113,7 +113,7 @@ int main(int argc, char **argv) {
     { hx_contact_t c = {}; c.heard_bits = 1; c.heard_hour = 500;
       CHECK(hx_heard_now(&c, false, 500 * 3600) == 0, "no clock, no history");
       CHECK(hx_heard_now(&c, true, 502 * 3600 + 59) == 4, "now"); }
-    // ==== [B] 6) LoRa time on air (reference values from the Semtech formula) + SNR words ====
+    // ==== [B] 7) LoRa time on air (reference values from the Semtech formula) + SNR words ====
     CHECK(fabs(hx_lora_toa_ms(10, 9, 125, 5, 8) - 144.384) < 0.01, "toa sf9/125 %f", hx_lora_toa_ms(10, 9, 125, 5, 8));
     CHECK(fabs(hx_lora_toa_ms(10, 9, 62.5, 5, 16) - 354.304) < 0.01, "toa sf9/62.5 %f", hx_lora_toa_ms(10, 9, 62.5, 5, 16));
     CHECK(fabs(hx_lora_toa_ms(10, 12, 125, 5, 8) - 991.232) < 0.01, "toa sf12 ldro %f", hx_lora_toa_ms(10, 12, 125, 5, 8));

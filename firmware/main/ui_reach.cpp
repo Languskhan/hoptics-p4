@@ -463,10 +463,7 @@ void ui_reach_open_pkt(const hx_pkt_t *pin) {
     hx_pkt_t p = *pin;
     hx_status_t st; hx_get_status(&st);
     lv_obj_clean(r_chain);
-    uint32_t age = (now32() - p.t_ms) / 1000;
-    char when[24];
-    if (st.clock_set) { time_t t = st.clock - age; struct tm tm; localtime_r(&t, &tm); strftime(when, sizeof when, "%H:%M:%S", &tm); }
-    else snprintf(when, sizeof when, "%lus ago", (unsigned long)age);
+    char when[24]; pkt_when(when, sizeof when, &st, (now32() - p.t_ms) / 1000);
     set_text_if(r_title, p.tx ? "SENT PACKET" : "PACKET REACH");
     char sub[96];
     if (p.tx) snprintf(sub, sizeof sub, "Sent by this console. Repeaters add their codes to the path as it travels.");

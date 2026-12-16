@@ -36,7 +36,6 @@
 #include "mqtt_obs.h"
 #include "diag.h"
 #include "map.h"
-#include <stdio.h>
 #include "cJSON.h"
 
 static const char *TAG = "WEB";

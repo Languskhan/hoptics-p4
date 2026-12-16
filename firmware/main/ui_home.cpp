@@ -3,31 +3,7 @@
 #include "net.h"
 #include "mqtt_obs.h"
 
-// ---- small local helpers (same look as the Radio page) ----
-static void text_color_if(lv_obj_t *o, lv_color_t c) { if (!lv_color_eq(lv_obj_get_style_text_color(o, 0), c)) lv_obj_set_style_text_color(o, c, 0); }
-static void bg_color_if(lv_obj_t *o, lv_color_t c) { if (!lv_color_eq(lv_obj_get_style_bg_color(o, 0), c)) lv_obj_set_style_bg_color(o, c, 0); }
-static void diamond(lv_obj_t *p, int x, int y) {
-    static const lv_point_precise_t pts[5] = {{4, 1}, {7, 4}, {4, 7}, {1, 4}, {4, 1}};
-    lv_obj_t *l = lv_line_create(p);
-    lv_line_set_points(l, pts, 5); lv_obj_set_pos(l, x, y);
-    lv_obj_set_style_line_color(l, C_ACC, 0); lv_obj_set_style_line_width(l, 3, 0);
-    no_click(l);
-}
-static lv_obj_t *card_title(lv_obj_t *o, int x, int y, const char *title) {
-    bool hud = hx_th()->hud;
-    if (hud) diamond(o, x, y + 3);
-    lv_obj_t *t = text(o, &hx_ox14, C_DIM, x + (hud ? 14 : 0), y, title);
-    lv_obj_set_style_text_letter_space(t, 2, 0);
-    return t;
-}
-static lv_obj_t *card(lv_obj_t *p, int x, int y, int w, int h, const char *title) {
-    lv_obj_t *o = box(p, x, y, w, h, C_CARD);                    // opaque: these cards change every second
-    lv_obj_set_style_bg_opa(o, LV_OPA_COVER, 0);                 // (box() uses the theme's translucent card fill)
-    lv_obj_set_style_radius(o, 4, 0); lv_obj_set_style_pad_all(o, 10, 0);
-    if (title) card_title(o, 0, 0, title);
-    hx_hud_corners(o);
-    return o;
-}
+// ---- small local helpers ----
 static void dur(char *o, size_t n, uint32_t s) {
     if (s < 90) snprintf(o, n, "%lu s", (unsigned long)s);
     else if (s < 5400) snprintf(o, n, "%lu min", (unsigned long)(s / 60));
@@ -71,7 +47,7 @@ static lv_obj_t *h_fleet, *h_fhdr, *h_fempty; static hrow_t h_fr[H_FROWS]; stati
 static lv_obj_t *h_lt_t[3], *h_lt_type[3], *h_lt_rest[3], *h_lt_snr[3];
 
 static lv_obj_t *kpi_build(lv_obj_t *pg, int i, const char *title, lv_color_t spark) {
-    lv_obj_t *t = card(pg, 10 + i * 184, 10, 172, 104, title);
+    lv_obj_t *t = hud_card(pg, 10 + i * 184, 10, 172, 104, title, true);
     kpi_t *k = &h_k[i];
     if (i == 4) return t;                                        // uplinks: built by the caller
     lv_obj_t *row = lv_obj_create(t);                            // value + unit side by side, baseline-ish
@@ -191,7 +167,7 @@ void build_home(lv_obj_t *pg) {
     lv_obj_t *op = text(r, &hx_mono12, C_MUTE, 0, 0, "tap for map"); lv_obj_align(op, LV_ALIGN_BOTTOM_RIGHT, -12, -8);
 
     // ---- needs attention (height follows how many items there are) ----
-    h_att = card(pg, 420, 124, 498, 60, "NEEDS ATTENTION");
+    h_att = hud_card(pg, 420, 124, 498, 60, "NEEDS ATTENTION", true);
     for (int i = 0; i < 3; i++) {
         lv_obj_t *b = lv_button_create(h_att);
         lv_obj_set_pos(b, 0, 24 + i * 50); lv_obj_set_size(b, 478, 46);
@@ -213,7 +189,7 @@ void build_home(lv_obj_t *pg) {
     lv_obj_set_width(h_att_foot, 478); lv_label_set_long_mode(h_att_foot, LV_LABEL_LONG_DOT);
 
     // ---- my fleet + live traffic ----
-    h_fleet = card(pg, 420, 194, 498, 344, NULL);
+    h_fleet = hud_card(pg, 420, 194, 498, 344, NULL, true);
     h_fhdr = card_title(h_fleet, 0, 0, "MY FLEET");
     for (int i = 0; i < H_FROWS; i++) {
         hrow_t *w = &h_fr[i];
@@ -221,7 +197,7 @@ void build_home(lv_obj_t *pg) {
         lv_obj_set_pos(o, 0, 24 + i * 46); lv_obj_set_size(o, 478, 44);
         lv_obj_set_style_bg_opa(o, LV_OPA_TRANSP, 0); lv_obj_set_style_border_width(o, 0, 0); lv_obj_set_style_pad_all(o, 0, 0); no_click(o);
         w->row = o;
-        w->arc = lv_arc_create(o);                                   // status ring (see report: full ring coloured by status)
+        w->arc = lv_arc_create(o);                                   // status ring: full ring coloured by status
         lv_obj_set_size(w->arc, 36, 36); lv_obj_set_pos(w->arc, 0, 4);
         lv_arc_set_bg_angles(w->arc, 0, 360); lv_arc_set_angles(w->arc, 0, 360);
         lv_obj_remove_style(w->arc, NULL, LV_PART_KNOB); no_click(w->arc); lv_obj_set_style_pad_all(w->arc, 0, 0);
@@ -472,7 +448,7 @@ static void home_packets(const hx_pkt_t *pk, int pn, const hx_status_t *st, uint
         snprintf(b, sizeof b, "%2u hop%s via %-6s %4.0f dBm", p->hops, p->hops == 1 ? " " : "s", p->via[0] ? p->via : "-", p->rssi);
         set_text_if(h_lt_rest[i], b);
         snprintf(b, sizeof b, "SNR %.1f", p->snr); set_text_if(h_lt_snr[i], b);
-        text_color_if(h_lt_snr[i], p->snr >= 0 ? C_GOOD : p->snr >= -7 ? C_WARN : C_BAD);
+        text_color_if(h_lt_snr[i], snr_color(p->snr));
     }
 }
 

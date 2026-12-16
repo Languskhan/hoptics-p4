@@ -5,8 +5,9 @@
 //   ui.cpp          core: helpers, keyboard, navigation, fleet store, ops state, refresh loop, build order
 //   ui_chrome.cpp   top bar + rail (status chips, badges)
 //   ui_home.cpp     Home + Map side drawer
-//   ui_radio.cpp    Radio (Tools) page
-//   ui_chat.cpp     Chats + unread tracking + packet "reach" view
+//   ui_radio.cpp    Radio page
+//   ui_reach.cpp    packet details ("reach"), trace and "who hears me" pop-ups
+//   ui_chat.cpp     Chats + unread tracking
 //   ui_fleet.cpp    Fleet (contacts) page
 //   ui_alerts.cpp   Alerts page
 //   ui_settings.cpp Settings, Wi-Fi picker, OTA prompt, first-boot setup
@@ -48,7 +49,7 @@
 #define KB_H 250
 #define MAP_DRAWER 300
 
-enum { P_HOME, P_MAP, P_CONTACTS, P_CHAT, P_REGION, P_RADIO, P_ALERTS, P_SETTINGS, P_COUNT };   // P_CONTACTS = Fleet, P_RADIO = Tools
+enum { P_HOME, P_MAP, P_CONTACTS, P_CHAT, P_REGION, P_RADIO, P_ALERTS, P_SETTINGS, P_COUNT };   // P_CONTACTS = Fleet
 
 // ---- everything a screen needs each refresh tick (built once per tick by ui.cpp) ----
 typedef struct {
@@ -72,11 +73,18 @@ void set_text_if(lv_obj_t *l, const char *t);
 // Show/hide only on a real change: clearing HIDDEN on a visible object still invalidates its whole area, and more
 // than 32 invalidated areas in one frame make LVGL redraw the entire screen.
 void show_if(lv_obj_t *o, bool show);
+void text_color_if(lv_obj_t *o, lv_color_t c);   // restyle only on a real change (same reason)
+void bg_color_if(lv_obj_t *o, lv_color_t c);
+lv_color_t snr_color(float snr);                 // received SNR: >= 0 dB good, -7..0 amber, below -7 red
 lv_obj_t *box(lv_obj_t *p, int x, int y, int w, int h, lv_color_t bg);
 lv_obj_t *text(lv_obj_t *p, const lv_font_t *f, lv_color_t c, int x, int y, const char *t);
 lv_obj_t *button(lv_obj_t *p, int x, int y, int w, int h, const char *t, lv_event_cb_t cb, void *ud, bool primary);
 lv_obj_t *field(lv_obj_t *p, int x, int y, int w, const char *placeholder, int maxlen);
 lv_obj_t *panel(lv_obj_t *p, int x, int y, int w, int h);
+// Data card (Home, Radio): panel with radius 4 and an optional title. solid = opaque fill, for cards whose content
+// changes every second (the background behind a translucent card is re-blended on every redraw).
+lv_obj_t *hud_card(lv_obj_t *p, int x, int y, int w, int h, const char *title, bool solid);
+lv_obj_t *card_title(lv_obj_t *o, int x, int y, const char *title);   // Oxanium caps, accent diamond in HUD themes
 void no_click(lv_obj_t *o);
 void toast(const char *msg);
 typedef void (*confirm_fn)(void);
@@ -91,6 +99,7 @@ void goto_cb(lv_event_t *e);
 void attn_cb(lv_event_t *e);         // opens the page an attention item points at (user data = index in s_attn)
 void advert_cb(lv_event_t *e);
 void build_note(lv_obj_t *pg, const char *title, const char *body);
+void pkt_when(char *out, size_t n, const hx_status_t *st, uint32_t age_s);   // packet time: clock time, or "12s ago"
 void pkt_line(char *out, size_t n, const hx_pkt_t *p, const hx_status_t *st, uint64_t now_ms, bool brief);
 
 // ---- fleet store: your own devices (ui.cpp) ----
@@ -133,7 +142,7 @@ void build_contacts(lv_obj_t *pg); void contacts_tick(const ui_ctx_t *c);       
 void build_alerts(lv_obj_t *pg);   void alerts_tick(const ui_ctx_t *c);                             // ui_alerts.cpp
 void build_settings(lv_obj_t *pg); void settings_tick(const ui_ctx_t *c);                           // ui_settings.cpp
 void build_overlays(lv_obj_t *scr);                                                                 // ui_settings.cpp: Wi-Fi picker, OTA prompt, setup
-void ui_open_dm(const uint8_t pub6[6], const char *name);                                          // ui_chat.cpp (also in ui.h)
+void ui_open_dm(const uint8_t pub6[6], const char *name);                                          // ui_chat.cpp
 bool ui_covered(void);   // a full-screen overlay (Wi-Fi picker, OTA, setup, packet details, dialog) hides the page: skip redraws
 // ==== [C] HUD helpers and alert mutes ====
 // Section label: Oxanium 14 caps with letter spacing, accent diamond in HUD themes. Pass the text in capitals.

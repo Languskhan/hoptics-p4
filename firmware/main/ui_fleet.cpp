@@ -179,15 +179,15 @@ static void row_fill(krow_t *r, int idx) {
     }
     set_text_if(r->ago, b);
     set_text_if(r->st, word);
-    if (!lv_color_eq(lv_obj_get_style_text_color(r->st, 0), col)) lv_obj_set_style_text_color(r->st, col, 0);
-    if (!lv_color_eq(lv_obj_get_style_bg_color(r->dot, 0), col)) lv_obj_set_style_bg_color(r->dot, col, 0);
+    text_color_if(r->st, col);
+    bg_color_if(r->dot, col);
     set_text_if(r->cap, k_st.clock_set ? "heard \xC2\xB7 last 24 h" : "heard \xC2\xB7 needs the clock");
     uint32_t bits = hx_heard_now(c, k_st.clock_set, k_st.clock);
     lv_color_t bc = s == S_QUIET ? C_WARN : r->mine ? C_GOOD : C_ACC;
     if (bits != r->bits || !lv_color_eq(bc, r->bar_c)) { r->bits = bits; r->bar_c = bc; lv_obj_invalidate(r->hist); }
     set_text_if(r->mlbl, r->mine ? LV_SYMBOL_OK " MINE" : "+ ADD");
     lv_color_t mc = r->mine ? C_ACC : C_DIM, bc2 = r->mine ? C_ACC : C_LINE;
-    if (!lv_color_eq(lv_obj_get_style_text_color(r->mlbl, 0), mc)) lv_obj_set_style_text_color(r->mlbl, mc, 0);
+    text_color_if(r->mlbl, mc);
     if (!lv_color_eq(lv_obj_get_style_border_color(r->mbtn, 0), bc2)) lv_obj_set_style_border_color(r->mbtn, bc2, 0);
 }
 // Move the pool onto the visible rows; refill only slots whose row changed (or all, when the data changed)

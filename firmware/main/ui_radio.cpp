@@ -1,38 +1,14 @@
 #include "ui_int.h"
 #include "esp_heap_caps.h"
 
-// ================= RADIO (Tools) page: gauges, live radio settings, RF activity strip, SNR bars, packet log =================
-
-// ---- small local helpers (same look as Home) ----
-static void text_color_if(lv_obj_t *o, lv_color_t c) { if (!lv_color_eq(lv_obj_get_style_text_color(o, 0), c)) lv_obj_set_style_text_color(o, c, 0); }
-static void bg_color_if(lv_obj_t *o, lv_color_t c) { if (!lv_color_eq(lv_obj_get_style_bg_color(o, 0), c)) lv_obj_set_style_bg_color(o, c, 0); }
-static void diamond(lv_obj_t *p, int x, int y) {
-    static const lv_point_precise_t pts[5] = {{4, 1}, {7, 4}, {4, 7}, {1, 4}, {4, 1}};
-    lv_obj_t *l = lv_line_create(p);
-    lv_line_set_points(l, pts, 5); lv_obj_set_pos(l, x, y);
-    lv_obj_set_style_line_color(l, C_ACC, 0); lv_obj_set_style_line_width(l, 3, 0);
-    no_click(l);
-}
-static lv_obj_t *card(lv_obj_t *p, int x, int y, int w, int h, const char *title, bool solid) {
-    lv_obj_t *o = box(p, x, y, w, h, C_CARD);
-    lv_obj_set_style_radius(o, 4, 0); lv_obj_set_style_pad_all(o, 10, 0);
-    lv_obj_set_style_bg_opa(o, solid ? (lv_opa_t)LV_OPA_COVER : hx_th()->card_opa, 0);   // translucent only for cards that rarely change
-    if (title) {
-        bool hud = hx_th()->hud;
-        if (hud) diamond(o, 0, 3);
-        lv_obj_t *t = text(o, &hx_ox14, C_DIM, hud ? 14 : 0, 0, title);
-        lv_obj_set_style_text_letter_space(t, 2, 0);
-    }
-    hx_hud_corners(o);
-    return o;
-}
+// ================= RADIO page: gauges, live radio settings, RF activity strip, SNR bars, packet log =================
 
 // ---- gauges ----
 typedef struct { lv_obj_t *arc, *glow, *val, *unit, *foot, *foot2; } gauge_t;
 static gauge_t r_g[3];
 static gauge_t gauge(lv_obj_t *pg, int x, const char *title) {
     gauge_t g;
-    lv_obj_t *c = card(pg, x, 10, 200, 160, title, true);
+    lv_obj_t *c = hud_card(pg, x, 10, 200, 160, title, true);
     const int S = 100, ax = (180 - S) / 2, ay = 16;
     lv_obj_t *arcs[2];
     for (int i = 0; i < 2; i++) {                                   // [0] soft glow under [1] the gauge (HUD themes only)
@@ -114,7 +90,6 @@ static void act_shift_in(const act_t *a) {
 #define SNR_H 52
 static lv_obj_t *r_bar[SNR_N];
 static int snr_y(float s) { if (s > SNR_TOP) s = SNR_TOP; if (s < SNR_BOT) s = SNR_BOT; return SNR_Y + (int)((SNR_TOP - s) * SNR_H / (SNR_TOP - SNR_BOT) + 0.5f); }
-static lv_color_t snr_col(float s) { return s >= 0 ? C_GOOD : s >= -7 ? C_WARN : C_BAD; }
 
 // ---- packet log ----
 #define LOG_N 7
@@ -134,7 +109,7 @@ void build_radio(lv_obj_t *pg) {
     r_g[0] = gauge(pg, 10, "NOISE FLOOR");
     r_g[1] = gauge(pg, 220, "AIRTIME \xC2\xB7 1 H");
     r_g[2] = gauge(pg, 430, "LINK QUALITY");
-    lv_obj_t *rc = card(pg, 640, 10, 278, 160, "RADIO", false);
+    lv_obj_t *rc = hud_card(pg, 640, 10, 278, 160, "RADIO", false);
     for (int i = 0; i < 3; i++) { r_set[i] = text(rc, &hx_mono14, C_TEXT, 0, 22 + i * 19, ""); lv_obj_set_width(r_set[i], 258); lv_label_set_long_mode(r_set[i], LV_LABEL_LONG_CLIP); }
     // Advert = flood advert across the mesh; Zero-hop = only nodes that hear us directly; Nearby = "who hears me"
     lv_obj_t *b[3] = { button(rc, 0, 86, 82, 44, "Advert", advert_cb, (void *)1, true),
@@ -143,7 +118,7 @@ void build_radio(lv_obj_t *pg) {
     for (int i = 0; i < 3; i++) lv_obj_set_style_text_font(lv_obj_get_child(b[i], 0), &hx_f14, 0);
 
     // row 2: RF activity strip
-    lv_obj_t *ac = card(pg, 10, 180, 560, 120, "RF ACTIVITY \xC2\xB7 LAST 90 S", true);
+    lv_obj_t *ac = hud_card(pg, 10, 180, 560, 120, "RF ACTIVITY \xC2\xB7 LAST 90 S", true);
     r_px = (uint16_t *)heap_caps_malloc((size_t)ACT_W * ACT_H * 2, MALLOC_CAP_SPIRAM);
     if (r_px) {
         r_canvas = lv_canvas_create(ac);
@@ -155,7 +130,7 @@ void build_radio(lv_obj_t *pg) {
     lv_obj_set_width(lg, 540); lv_label_set_long_mode(lg, LV_LABEL_LONG_DOT);
 
     // row 2: SNR bars around a 0 dB line, with the -7 dB "often fails" line dashed
-    lv_obj_t *sc = card(pg, 580, 180, 338, 120, "SNR \xC2\xB7 LAST 40 PACKETS", true);
+    lv_obj_t *sc = hud_card(pg, 580, 180, 338, 120, "SNR \xC2\xB7 LAST 40 PACKETS", true);
     static lv_point_precise_t z[2], f[2];
     z[0].x = 0; z[1].x = SNR_N * 7; z[0].y = z[1].y = snr_y(0);
     f[0].x = 0; f[1].x = SNR_N * 7; f[0].y = f[1].y = snr_y(-7);
@@ -176,7 +151,7 @@ void build_radio(lv_obj_t *pg) {
     lv_obj_set_width(ex, 318); lv_label_set_long_mode(ex, LV_LABEL_LONG_DOT);
 
     // row 3: packet log, fixed rows updated in place; tap a row for its details
-    lv_obj_t *lc = card(pg, 10, 310, 908, 228, "PACKET LOG", true);
+    lv_obj_t *lc = hud_card(pg, 10, 310, 908, 228, "PACKET LOG", true);
     static const char *hd[10] = {"TIME", "DIR", "TYPE", "ROUTE", "HOPS", "VIA", "RSSI", "SNR", "SIGNAL", "BYTES"};
     for (int k = 0; k < 10; k++) text(lc, &hx_mono12, C_MUTE, LX[k] + 4, 22, hd[k]);
     for (int i = 0; i < LOG_N; i++) {
@@ -218,9 +193,7 @@ static void radio_log(const ui_ctx_t *c) {
         if (i >= r_logn) { if (i || c->pn) lv_obj_add_flag(r->row, LV_OBJ_FLAG_HIDDEN); continue; }
         const hx_pkt_t *p = &c->pk[i];
         r_logpk[i] = *p;
-        uint32_t age = ((uint32_t)c->now_ms - p->t_ms) / 1000;         // t_ms is a 32-bit ms clock
-        if (c->st.clock_set) { time_t t = c->st.clock - age; struct tm tm; localtime_r(&t, &tm); strftime(b, sizeof b, "%H:%M:%S", &tm); }
-        else snprintf(b, sizeof b, "%lus ago", (unsigned long)age);
+        pkt_when(b, sizeof b, &c->st, ((uint32_t)c->now_ms - p->t_ms) / 1000);   // t_ms is a 32-bit ms clock
         set_text_if(r->t, b);
         set_text_if(r->dir, p->tx ? "TX" : "RX"); text_color_if(r->dir, p->tx ? C_WARN : C_GOOD);
         set_text_if(r->type, ptype_name(p->ptype)); set_text_if(r->route, rt[p->route & 3]);
@@ -233,7 +206,7 @@ static void radio_log(const ui_ctx_t *c) {
         } else {
             snprintf(b, sizeof b, "%.1f", p->rssi); set_text_if(r->rssi, b);
             snprintf(b, sizeof b, "%.1f", p->snr); set_text_if(r->snr, b);
-            lv_color_t col = snr_col(p->snr); text_color_if(r->snr, col);
+            lv_color_t col = snr_color(p->snr); text_color_if(r->snr, col);
             float s = p->snr < SNR_BOT ? SNR_BOT : p->snr > SNR_TOP ? SNR_TOP : p->snr;
             int w = 4 + (int)((s - SNR_BOT) * 150 / (SNR_TOP - SNR_BOT));
             lv_obj_set_width(r->bar, w); bg_color_if(r->bar, col);
@@ -257,7 +230,7 @@ static void radio_snr(const ui_ctx_t *c) {
         int top = y1 < y0 ? y1 : y0, h = y1 < y0 ? y0 - y1 : y1 - y0;
         if (h < 2) h = 2;
         lv_obj_set_pos(r_bar[k], k * 7, top); lv_obj_set_height(r_bar[k], h);
-        bg_color_if(r_bar[k], snr_col(s));
+        bg_color_if(r_bar[k], snr_color(s));
         show_if(r_bar[k], true);
     }
 }

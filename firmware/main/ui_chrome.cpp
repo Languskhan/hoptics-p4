@@ -168,7 +168,7 @@ void chrome_tick(const ui_ctx_t *c) {
     else snprintf(b, sizeof b, "%.8s \xC2\xB7 LORA RADIO NOT FOUND", st.pub_hex);
     set_text_if(s_top_sub, b);
     lv_color_t sc = st.radio_ok ? C_DIM : C_BAD;
-    if (!lv_color_eq(lv_obj_get_style_text_color(s_top_sub, 0), sc)) lv_obj_set_style_text_color(s_top_sub, sc, 0);
+    text_color_if(s_top_sub, sc);
 
     net_status_t nst; net_get_status(&nst);
     if (!nst.enabled) { set_text_if(s_wifi.lbl, "WIFI OFF"); dot_color(&s_wifi, C_FAINT); }
