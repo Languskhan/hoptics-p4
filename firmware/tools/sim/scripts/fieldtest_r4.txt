@@ -1,0 +1,56 @@
+# Field test round 4 (r4-fieldtest): the set-up face keeps the repeater the user picked while its list is
+# rebuilt every 5 s (repeaters heard meanwhile join it), and a shared 2-byte code names the other repeater
+# (copied when the list is built, not an index into the contact list that is re-sorted every second).
+#@ themes 0 1 2 3 4
+set ft 0
+fieldtest
+wait 400
+expect_text which repeaters answer
+shot ft4_setup
+# open the list and pick Woodland North (its 2-byte code is shared with Placerville RPT)
+tap 300 172
+wait 400
+shot ft4_dd_open
+tap 300 406
+wait 400
+expect_text is shared with Placerville RPT
+# the list is rebuilt while the face is open: the pick stays
+wait 6000
+expect_text is shared with Placerville RPT
+shot ft4_twin
+# a list left open is not rebuilt under the finger; Close shuts it and the view
+tap 300 172
+wait 6000
+expect_text Rancho Cordova RPT
+tap 960 82
+wait 300
+expect_no_text which repeaters answer
+expect_no_text Rancho Cordova RPT
+# reopen: still the same pick
+fieldtest
+wait 400
+expect_text is shared with Placerville RPT
+tap 960 82
+wait 300
+# Start with the target list still open: the list goes away with the set-up face (it lives on the top layer)
+fieldtest
+wait 400
+tap 300 172
+wait 400
+expect_text Galt Water Tower
+tap 912 564
+wait 600
+expect_text SNR OVER TIME
+expect_no_text Galt Water Tower
+shot ft4_started_from_open_list
+# the rail closes the live view; the session keeps running (FT chip), the chip opens it again
+tap 48 428
+wait 400
+expect_page radio
+expect_no_text SNR OVER TIME
+expect_text FT 25
+tap 453 25
+wait 400
+expect_text SNR OVER TIME
+tap 960 82
+wait 300

@@ -237,7 +237,9 @@ static const uint32_t DU[5] = {15 * 60, 30 * 60, 3600, 2 * 3600, 4 * 3600};
 static int s_ivs = 1, s_dus = 1;
 static uint8_t t_pub[TGT_MAX][6]; static uint8_t t_pl[TGT_MAX]; EXT_RAM_BSS_ATTR static char t_name[TGT_MAX][HX_NAME_MAX]; static int t_n;
 static uint8_t t_last[6]; static bool t_have_last;          // target of the last session started here (pre-selected next time)
-static int16_t t_twin[TGT_MAX];          // another known repeater with the same 2-byte code (index in s_oc), -1 = none
+// another known repeater with the same 2-byte code: its name, cut on a whole character ("" = none). Copied here,
+// not an index into s_oc: that list is re-sorted every second.
+EXT_RAM_BSS_ATTR static char t_twin[TGT_MAX][24];
 EXT_RAM_BSS_ATTR static char t_opts[TGT_MAX * (HX_NAME_MAX + 16)];
 
 // ---- live ----
@@ -279,7 +281,11 @@ static bool sw_on(lv_obj_t *sw) { return lv_obj_has_state(sw, LV_STATE_CHECKED);
 // ---------- set-up face ----------
 static int tgt_sel(void) { int i = s_dd ? (int)lv_dropdown_get_selected(s_dd) : -1; return i >= 0 && i < t_n ? i : -1; }
 static void setup_check(void);
+// Builds the target list. The repeater picked now stays picked if it is still in the list (the list is rebuilt
+// every few seconds while the set-up face is open, so repeaters heard meanwhile show up).
 static void setup_targets(void) {
+    uint8_t keep[6]; int ki = tgt_sel(); bool have_keep = ki >= 0;
+    if (have_keep) memcpy(keep, t_pub[ki], 6);
     // default: the repeater we heard best in the last 10 minutes (last hop of a flood packet, unique 2-byte code)
     static hx_pkt_t *pk; if (!pk) pk = (hx_pkt_t *)heap_caps_malloc(sizeof(hx_pkt_t) * HX_PKT_HIST, MALLOC_CAP_SPIRAM);
     int pn = pk ? hx_get_packets(pk, HX_PKT_HIST) : 0;
@@ -290,9 +296,12 @@ static void setup_targets(void) {
         const hx_contact_t *c = &s_oc[i];
         if (c->type != 2) continue;
         memcpy(t_pub[t_n], c->pub, 6); t_pl[t_n] = c->path_len; strlcpy(t_name[t_n], c->name[0] ? c->name : "(no name)", HX_NAME_MAX);
-        t_twin[t_n] = -1;                // a trace names hops by 2-byte code: a twin in range could answer for it
-        for (int k = 0; k < s_oc_n && t_twin[t_n] < 0; k++)
-            if (k != i && s_oc[k].type == 2 && !memcmp(s_oc[k].pub, c->pub, 2) && memcmp(s_oc[k].pub, c->pub, 6)) t_twin[t_n] = (int16_t)k;
+        t_twin[t_n][0] = 0;              // a trace names hops by 2-byte code: a twin in range could answer for it
+        for (int k = 0; k < s_oc_n && !t_twin[t_n][0]; k++)
+            if (k != i && s_oc[k].type == 2 && !memcmp(s_oc[k].pub, c->pub, 2) && memcmp(s_oc[k].pub, c->pub, 6)) {
+                strlcpy(t_twin[t_n], s_oc[k].name[0] ? s_oc[k].name : "another repeater", sizeof t_twin[0]);
+                ft_utf8_trim(t_twin[t_n]);
+            }
         for (int k = 0; k < pn; k++) {
             const hx_pkt_t *p = &pk[k];
             if (p->tx || now - p->t_ms > 600000 || p->hash_size != 2 || !p->hops || p->route > 1 || p->path_len < p->hops * 2) continue;
@@ -311,10 +320,13 @@ static void setup_targets(void) {
         if (k < 0 || (size_t)k >= sizeof t_opts - o) { t_n = i; break; }
         o += (size_t)k;
     }
-    lv_dropdown_set_options(s_dd, t_n ? t_opts : "No repeaters known yet");
-    int pick = best > 0 ? best : 0;
-    for (int i = 0; t_have_last && i < t_n; i++) if (!memcmp(t_pub[i], t_last, 6)) { pick = i; break; }
-    lv_dropdown_set_selected(s_dd, (uint32_t)pick);
+    const char *opts = t_n ? t_opts : "No repeaters known yet";
+    if (strcmp(lv_dropdown_get_options(s_dd), opts)) lv_dropdown_set_options(s_dd, opts);   // unchanged: no redraw
+    int pick = best > 0 ? best : 0, k = -1;
+    for (int i = 0; have_keep && i < t_n && k < 0; i++) if (!memcmp(t_pub[i], keep, 6)) k = i;
+    for (int i = 0; k < 0 && t_have_last && i < t_n; i++) if (!memcmp(t_pub[i], t_last, 6)) k = i;
+    if (k >= 0) pick = k;
+    if ((int)lv_dropdown_get_selected(s_dd) != pick) lv_dropdown_set_selected(s_dd, (uint32_t)pick);
 }
 static void setup_check(void) {
     hx_status_t st; hx_get_status(&st);
@@ -327,10 +339,8 @@ static void setup_check(void) {
         int o = pl == 0xFF ? snprintf(b, sizeof b, "Route not learned yet: traced as a direct neighbour (it must hear you).") :
                 !(pl & 63) ? snprintf(b, sizeof b, "Direct neighbour: traced to it and back.") :
                 snprintf(b, sizeof b, "%u hops on its stored route, there and back. SNR shown is your first hop.", (pl & 63) + 1);
-        int tw = t_twin[ti];
-        if (tw >= 0 && tw < s_oc_n && o > 0 && (size_t)o < sizeof b)
-            snprintf(b + o, sizeof b - o, " Code %02X%02X is shared with %.20s: either may answer.", t_pub[ti][0], t_pub[ti][1],
-                     s_oc[tw].name[0] ? s_oc[tw].name : "another repeater");
+        if (t_twin[ti][0] && o > 0 && (size_t)o < sizeof b)
+            snprintf(b + o, sizeof b - o, " Code %02X%02X is shared with %s: either may answer.", t_pub[ti][0], t_pub[ti][1], t_twin[ti]);
         set_text_if(s_route, b);
     }
     // airtime estimate for one ping, as a share of the interval (who hears me: once a minute at most)
@@ -763,7 +773,13 @@ static void tick_cb(lv_timer_t *) {
     set_text_if(o_sub, b);
     if (face == 1) live_tick(st, hs);
     else if (face == 2) sum_tick(st);
-    else { static uint32_t last; if (now32() - last > 1000) { last = now32(); setup_check(); } }
+    else {
+        static uint32_t last, last_t;
+        uint32_t now = now32();
+        // repeaters heard while the set-up face is open join the list (not while its list is open under a finger)
+        if (now - last_t > 5000 && !lv_dropdown_is_open(s_dd)) { last_t = now; setup_targets(); last = 0; }
+        if (now - last > 1000) { last = now; setup_check(); }
+    }
 }
 // Leaving through the rail closes the view (it covers the page area only, so the rail and top bar still work)
 static void nav_close_cb(lv_event_t *) { if (o_ov && !lv_obj_has_flag(o_ov, LV_OBJ_FLAG_HIDDEN)) close_cb(NULL); }
