@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include <stdio.h>
 #include <math.h>
+#include "esp_attr.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "freertos/queue.h"
@@ -124,7 +125,7 @@ static QueueHandle_t s_beep_q;
 
 static void beep_task(void *) {
     const int SR = 16000;
-    static int16_t buf[SR / 10 * 2];                                    // 100 ms stereo chunk
+    EXT_RAM_BSS_ATTR static int16_t buf[SR / 10 * 2];                                    // 100 ms stereo chunk
     beep_t b;
     for (;;) {
         if (xQueueReceive(s_beep_q, &b, portMAX_DELAY) != pdTRUE || !s_spk) continue;

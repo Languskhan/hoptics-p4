@@ -2,6 +2,7 @@
 // credentials kept in our own NVS namespace (Wi-Fi driver storage set to RAM so the C6 keeps no copy).
 #include <string.h>
 #include <stdio.h>
+#include "esp_attr.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "freertos/queue.h"
@@ -139,7 +140,7 @@ static void do_enable(bool on) {
 }
 static void collect_scan(void) {
     uint16_t n = 0; esp_wifi_scan_get_ap_num(&n);
-    static wifi_ap_record_t rec[32]; uint16_t m = 32;
+    EXT_RAM_BSS_ATTR static wifi_ap_record_t rec[32]; uint16_t m = 32;
     if (esp_wifi_scan_get_ap_records(&m, rec) != ESP_OK) m = 0;
     xSemaphoreTake(s_lock, portMAX_DELAY);
     s_ap_n = 0;

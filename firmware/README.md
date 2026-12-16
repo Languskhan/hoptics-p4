@@ -2,7 +2,7 @@
 
 A native ESP-IDF MeshCore companion for the CrowPanel Advanced 10.1" (ESP32-P4 rev v1.3) with the SX1262 module. No Arduino framework is used.
 
-**Status: 0.4.3-alpha.** Console with ops-overview Home, live map, My fleet, MQTT observer (LetsMesh + a custom server such as SacMesh), Wi-Fi, an HTTPS dashboard and Wi-Fi updates with rollback. 0.4.3 makes the uplinks heal themselves, stops false fleet alarms and adds restart/memory diagnostics to the web page.
+**Status: 0.4.4-alpha.** Console with ops-overview Home, live map, My fleet, MQTT observer (LetsMesh + a custom server such as SacMesh), Wi-Fi, an HTTPS dashboard and Wi-Fi updates with rollback. 0.4.3 made the uplinks heal themselves, stopped false fleet alarms and added restart/memory diagnostics; 0.4.4 frees internal RAM (LVGL heap, MQTT outbox and UI buffers moved to PSRAM) and splits radio errors by signal strength.
 
 ## Features
 - **MeshCore core:** pinned at commit `75b04ef` (vendored in `components/meshcore`), with direct messages, channels and contacts
@@ -42,6 +42,9 @@ Partition layout (`partitions.csv`): NVS 256 KB, two 5 MB app slots, 5.7 MB stor
 - **Uplink alerts:** shown only after a server has been down for 2 minutes, with the real reason (e.g. "Connection failed: ...") and how long.
 - **Fleet:** your repeaters count as heard when they advert *or* when their path hash shows up anywhere in a packet's path (2- and 3-byte hashes). Relay times are saved, so a restart doesn't forget them. "Quiet" (amber) after 6 h, "Not heard" (red, needs you) after 49 h, since stock repeaters flood an advert only every 47 h.
 - **Diagnostics:** the web page shows the last restart reasons, the lowest free internal RAM, Wi-Fi drops and how often each uplink dropped.
+
+## Memory (0.4.4)
+Internal RAM is kept for Wi-Fi, TLS, DMA and task stacks. LVGL allocates from PSRAM (`main/lv_mem_psram.cpp`, `CONFIG_LV_USE_CUSTOM_MALLOC`), MQTT's outbox is in PSRAM (`CONFIG_MQTT_OUTBOX_DATA_ON_EXTERNAL_MEMORY`), and UI-only buffers use `EXT_RAM_BSS_ATTR`. After changing `sdkconfig.defaults`, delete `sdkconfig` before building so the new settings apply.
 
 ## Security notes
 - **Input handling:** all received text is sanitized before display; packet buffers are fixed-size and length-checked.

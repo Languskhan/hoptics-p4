@@ -204,8 +204,8 @@ static bool infra(uint8_t type) { return type == 2 || type == 3 || type == 4; } 
 typedef struct { lv_color_t c; char tag[16]; char title[40]; char sub[64]; int page; } attn_t;
 typedef struct { char name[HX_NAME_MAX]; char sub[48]; char st[16]; lv_color_t c; } fview_t;
 #define ATTN_MAX 8
-static attn_t s_attn[ATTN_MAX]; static int s_attn_n;
-static fview_t s_fv[MINE_MAX]; static int s_fv_n, s_fv_bad;
+EXT_RAM_BSS_ATTR static attn_t s_attn[ATTN_MAX]; static int s_attn_n;
+EXT_RAM_BSS_ATTR static fview_t s_fv[MINE_MAX]; static int s_fv_n, s_fv_bad;
 static struct { uint32_t ppm, ppm_avg; int16_t nf, nf_avg; int rpt_heard, rpt_total; int up_on, up_ok; bool up_late; int mins; } s_ops;
 EXT_RAM_BSS_ATTR static hx_contact_t s_oc[HX_CONTACTS_MAX]; static int s_oc_n;
 
@@ -466,7 +466,7 @@ static void home_render(const hx_status_t *st) {
     else { for (int i = 0; i < s_oc_n; i++) if (s_oc[i].lat || s_oc[i].lon) { la0 += s_oc[i].lat / 1e6; lo0 += s_oc[i].lon / 1e6; np++; } if (np) { la0 /= np; lo0 /= np; } }
     static const int R[] = {5, 10, 25, 50, 100};
     double kx = cos(la0 * M_PI / 180) * 111.32;
-    static float dist[HX_CONTACTS_MAX]; int nd = 0;
+    EXT_RAM_BSS_ATTR static float dist[HX_CONTACTS_MAX]; int nd = 0;
     for (int i = 0; i < s_oc_n; i++) if ((s_oc[i].lat || s_oc[i].lon) && age_s(st, s_oc[i].last_heard) <= 86400) {
         double dx = (s_oc[i].lon / 1e6 - lo0) * kx, dy = (s_oc[i].lat / 1e6 - la0) * 110.57;
         float d = (float)sqrt(dx * dx + dy * dy);
@@ -573,7 +573,7 @@ static void map_extras_render(const hx_status_t *st) {
     } else lv_obj_add_flag(m_banner, LV_OBJ_FLAG_HIDDEN);
 }
 static void map_packets(const hx_pkt_t *pk, int pn, const hx_status_t *st, uint64_t now_ms) {
-    static char buf[2400]; size_t o = 0; buf[0] = 0;
+    EXT_RAM_BSS_ATTR static char buf[2400]; size_t o = 0; buf[0] = 0;
     char line[128];
     for (int i = 0; i < pn && i < 22 && o < sizeof buf - 130; i++) { pkt_line(line, sizeof line, &pk[i], st, now_ms, true); o += snprintf(buf + o, sizeof buf - o, "%s\n", line); }
     lv_label_set_text(m_pk, pn ? buf : "Listening on SMF...");
@@ -822,7 +822,7 @@ static void build_settings(lv_obj_t *pg) {
 
 // ================= Wi-Fi + web =================
 static lv_obj_t *w_status, *w_code, *w_switch, *s_wifi, *w_list, *w_sel, *w_pass, *w_scanlbl, *s_ota, *o_text, *o_btns;
-static net_ap_t w_aps[NET_SCAN_MAX];
+EXT_RAM_BSS_ATTR static net_ap_t w_aps[NET_SCAN_MAX];
 static int w_ap_n;
 static bool w_scan_wait;
 static char w_ssid[33];
@@ -1013,7 +1013,7 @@ static void refresh(lv_timer_t *) {
     bool changed = ch != s_seen_change; s_seen_change = ch;
 
     // new incoming messages: chime + mark
-    static hx_msg_t nm[16];
+    EXT_RAM_BSS_ATTR static hx_msg_t nm[16];
     int nn = hx_get_messages(nm, 16, s_seen_msg);
     for (int i = 0; i < nn; i++) {
         s_seen_msg = nm[i].id;
@@ -1034,7 +1034,7 @@ static void refresh(lv_timer_t *) {
         home_packets(pk, pn, &st, now_ms);
         map_packets(pk, pn, &st, now_ms);
         size_t o = 0;
-        static char tb[2048]; o = 0; tb[0] = 0;
+        EXT_RAM_BSS_ATTR static char tb[2048]; o = 0; tb[0] = 0;
         for (int i = 0; i < pn && i < 16 && o < sizeof tb - 100; i++) {
             const hx_pkt_t *p = &pk[i];
             uint32_t age = (uint32_t)((now_ms - p->t_ms) / 1000);

@@ -481,7 +481,21 @@ static P4Hal s_hal;
 static Module s_mod(&s_hal, HX_PIN_LORA_NSS, HX_PIN_LORA_DIO1, HX_PIN_LORA_RST, HX_PIN_LORA_BUSY);
 static CustomSX1262 s_radio(&s_mod);
 static HxBoard s_board;
-static CustomSX1262Wrapper s_radio_drv(s_radio, s_board);
+// Same driver, plus a split of receive errors by signal strength. A damaged packet with low SNR is a far node
+// at the edge of range (normal for an observer); one with good SNR points at collisions or interference.
+class HxRadio : public CustomSX1262Wrapper {
+public:
+    HxRadio(CustomSX1262 &r, mesh::MainBoard &b) : CustomSX1262Wrapper(r, b) {}
+    uint32_t err_weak = 0, err_strong = 0;          // written by the mesh task only; 32-bit reads are atomic
+    int recvRaw(uint8_t *bytes, int sz) override {
+        uint32_t before = getPacketsRecvErrors();
+        int n = CustomSX1262Wrapper::recvRaw(bytes, sz);
+        if (getPacketsRecvErrors() != before) { if (getLastSNR() < ERR_WEAK_SNR) err_weak++; else err_strong++; }
+        return n;
+    }
+    static constexpr float ERR_WEAK_SNR = -7.0f;   // within ~5 dB of SF9's demodulation floor (about -12.5 dB)
+};
+static HxRadio s_radio_drv(s_radio, s_board);
 static ArduinoMillis s_ms;
 static VolatileRTCClock s_rtc;
 static RadioNoiseListener s_rng(s_radio);
@@ -576,6 +590,7 @@ static void mesh_task(void *) {
         xSemaphoreTake(s_lock, portMAX_DELAY);
         memcpy(s_st.name, s_mesh->node_name, HX_NAME_MAX); s_st.named = s_mesh->node_name[0] != 0;
         s_st.rx = s_radio_drv.getPacketsRecv(); s_st.tx = s_radio_drv.getPacketsSent(); s_st.rx_err = s_radio_drv.getPacketsRecvErrors();
+        s_st.rx_err_weak = s_radio_drv.err_weak; s_st.rx_err_strong = s_radio_drv.err_strong;
         s_st.noise_floor = (int16_t)s_radio_drv.getNoiseFloor(); s_st.airtime_ms = (uint32_t)s_mesh->getTotalAirTime();
         s_st.uptime_s = (uint32_t)(now / 1000000); s_st.clock = s_rtc.getCurrentTime();
         xSemaphoreGive(s_lock);
