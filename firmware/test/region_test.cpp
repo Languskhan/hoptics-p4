@@ -170,6 +170,17 @@ int main() {
     CHECK(!rg_code_ok("S", c, sizeof c) && !rg_code_ok("SMF,LAX", c, sizeof c) && !rg_code_ok("S&F", c, sizeof c) && !rg_code_ok("ABCDEFGHIJKLM", c, sizeof c), "code bad");
     rg_host("https://scope.example.net:8443/x", h, sizeof h); CHECK(!strcmp(h, "scope.example.net"), "host %s", h);
 
+    // ---- refresh schedule (times in us) ----
+    const int64_t S = 1000000, T0 = 1000 * S;
+    CHECK(rg_backoff_s(1) == 60 && rg_backoff_s(2) == 120 && rg_backoff_s(5) == 960 && rg_backoff_s(6) == RG_BG_S && rg_backoff_s(4000000000u) == RG_BG_S, "backoff");
+    CHECK(rg_due(0, T0, 0, false) == T0 + 20 * S && rg_due(0, T0, 0, true) == T0, "first fetch after Wi-Fi is up");
+    CHECK(rg_due(T0, T0 - 50 * S, 0, true) == T0 + RG_OPEN_S * S && rg_due(T0, T0 - 50 * S, 0, false) == T0 + RG_BG_S * S, "normal cadence");
+    CHECK(rg_due(T0, T0 - 50 * S, 5, false) == T0 + 960 * S, "back-off while Wi-Fi stayed up");
+    CHECK(rg_due(T0, T0 + 300 * S, 5, false) == T0 + 320 * S, "failed, then Wi-Fi rejoined: retry 20 s after the rejoin");
+    CHECK(rg_due(T0, T0 + 10 * S, 5, false) == T0 + 60 * S, "Wi-Fi flapping: never sooner than a minute after the last try");
+    CHECK(rg_due(T0, T0 + 5000 * S, 1, false) == T0 + 60 * S, "a short back-off stays as it is");
+    CHECK(rg_due(T0, T0 + 300 * S, 0, false) == T0 + RG_BG_S * S, "no failure: a rejoin changes nothing");
+
     printf(fails ? "region: %d FAILED\n" : "region: all passed\n", fails);
     return fails ? 1 : 0;
 }

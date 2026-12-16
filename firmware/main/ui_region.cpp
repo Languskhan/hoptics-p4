@@ -38,7 +38,7 @@ static lv_obj_t *g_dot, *g_stat, *g_bars, *g_peak, *g_snr, *g_srcl, *g_ref, *g_r
 static lv_obj_t *g_ov, *g_card, *g_title, *g_sub, *g_node, *g_obs, *g_cap[8], *g_val[8], *g_note, *g_fleet, *g_trace, *g_notin;
 static orow_t g_orows[RG_OBS_MAX];
 static rg_node_t g_cur;                   // node shown in the detail card (a copy: the snapshot may change under it)
-static lv_obj_t *g_cfg, *g_cfg_url, *g_cfg_code, *g_cfg_err;
+static lv_obj_t *g_cfg, *g_cfg_url, *g_cfg_code, *g_cfg_err, *g_cfg_hint;
 
 // ---------------- helpers ----------------
 static lv_obj_t *plain(lv_obj_t *p, int x, int y, int w, int h) {
@@ -170,7 +170,7 @@ static void trace_cb(lv_event_t *) {
     ui_trace_contact(g_cur.pub);                   // rate-limited on the mesh task
 }
 static void obs_fill(void) {
-    char b[96];
+    char b[128];                                       // longest: 12-char code, 5-digit counts, noise and "first N listed"
     set_text_if(g_title, "Observers");
     if (g_have && g_s->obs_ok) {
         if (g_s->obs_nf_ok) snprintf(b, sizeof b, "%s \xC2\xB7 %u of %u reported in the last hour \xC2\xB7 avg noise %.0f dBm", g_s->code, g_s->obs_online, g_s->obs_total, (double)g_s->obs_nf_avg);
@@ -194,19 +194,36 @@ static void obs_fill(void) {
 }
 
 // ---------------- source settings ----------------
+static void cfg_err(const char *e) {                   // the error takes the hint's place beside the code field
+    set_text_if(g_cfg_err, e); show_if(g_cfg_err, e[0]); show_if(g_cfg_hint, !e[0]);
+}
+static void cfg_close(void) {                         // only touches the keyboard when this card is the one open
+    if (!g_cfg || lv_obj_has_flag(g_cfg, LV_OBJ_FLAG_HIDDEN)) return;
+    kb_hide(); lv_obj_add_flag(g_cfg, LV_OBJ_FLAG_HIDDEN);
+}
 static void cfg_open(lv_event_t *) {
     char u[RG_URL_MAX + 1], c[RG_CODE_MAX + 1];
     region_get_cfg(u, sizeof u, c, sizeof c);
+    kb_hide();
     lv_textarea_set_text(g_cfg_url, u); lv_textarea_set_text(g_cfg_code, c);
-    set_text_if(g_cfg_err, "");
+    lv_obj_remove_state(g_cfg_url, LV_STATE_FOCUSED); lv_obj_remove_state(g_cfg_code, LV_STATE_FOCUSED);
+    cfg_err("");
     lv_obj_remove_flag(g_cfg, LV_OBJ_FLAG_HIDDEN); lv_obj_move_to_index(g_cfg, -1);
 }
-static void cfg_cancel(lv_event_t *) { kb_hide(); lv_obj_add_flag(g_cfg, LV_OBJ_FLAG_HIDDEN); }
-static void cfg_defaults(lv_event_t *) { lv_textarea_set_text(g_cfg_url, RG_DEFAULT_URL); lv_textarea_set_text(g_cfg_code, RG_DEFAULT_CODE); set_text_if(g_cfg_err, ""); }
+static void cfg_cancel(lv_event_t *) { cfg_close(); }
+static void cfg_bg_cb(lv_event_t *e) { if (lv_event_get_target(e) == g_cfg) cfg_close(); }   // tap outside the card
+static void cfg_defaults(lv_event_t *) { lv_textarea_set_text(g_cfg_url, RG_DEFAULT_URL); lv_textarea_set_text(g_cfg_code, RG_DEFAULT_CODE); cfg_err(""); }
+static void cfg_next(lv_event_t *) {                  // Enter in the address field: type the region code next
+    lv_obj_remove_state(g_cfg_url, LV_STATE_FOCUSED); lv_obj_add_state(g_cfg_code, LV_STATE_FOCUSED);
+    lv_obj_send_event(g_cfg_code, LV_EVENT_FOCUSED, NULL);
+}
 static void cfg_save(lv_event_t *) {
-    char err[96];
-    if (!region_set_cfg(lv_textarea_get_text(g_cfg_url), lv_textarea_get_text(g_cfg_code), err, sizeof err)) { set_text_if(g_cfg_err, err); return; }
-    kb_hide(); lv_obj_add_flag(g_cfg, LV_OBJ_FLAG_HIDDEN);
+    char err[96], u0[RG_URL_MAX + 1], c0[RG_CODE_MAX + 1], u1[RG_URL_MAX + 1], c1[RG_CODE_MAX + 1];
+    region_get_cfg(u0, sizeof u0, c0, sizeof c0);
+    if (!region_set_cfg(lv_textarea_get_text(g_cfg_url), lv_textarea_get_text(g_cfg_code), err, sizeof err)) { cfg_err(err); return; }
+    region_get_cfg(u1, sizeof u1, c1, sizeof c1);
+    cfg_close();
+    if (!strcmp(u0, u1) && !strcmp(c0, c1)) { toast("Source saved. No change."); return; }
     g_ver = UINT32_MAX; g_dirty = true;
     toast("Source saved. Loading the region feed...");
 }
@@ -215,6 +232,8 @@ static void cfg_save(lv_event_t *) {
 static void refresh_cb(lv_event_t *) {
     net_status_t ns; net_get_status(&ns);
     if (!ns.connected) { toast("No Wi-Fi: connect in Settings first"); return; }
+    rg_status_t st; region_get_status(&st);
+    if (st.state == RG_ST_LOADING) { toast("Already loading the region feed..."); return; }   // (the UPDATED tile has no disabled state)
     int w = region_refresh();
     if (w) { char m[48]; snprintf(m, sizeof m, "Refreshed recently. Again in %d s", w); toast(m); }
     else toast("Refreshing the region feed...");
@@ -358,6 +377,7 @@ void build_region(lv_obj_t *pg) {
     lv_obj_set_style_bg_opa(g_card, LV_OPA_COVER, 0);
     lv_obj_set_style_border_color(g_card, C_ACC, 0); lv_obj_set_style_border_opa(g_card, LV_OPA_50, 0);
     g_title = text(g_card, &hx_ox24, C_TEXT, 0, 0, ""); one_line(g_title, 640);
+    lv_obj_set_style_pad_top(g_title, 2, 0); lv_obj_set_height(g_title, lv_font_get_line_height(&hx_ox24) + 2);   // accents on capitals
     g_sub = text(g_card, &hx_f14, C_DIM, 0, 36, ""); one_line(g_sub, 660);
     lv_obj_t *x = button(g_card, 0, 0, 48, 48, LV_SYMBOL_CLOSE, ov_close, NULL, false);
     lv_obj_align(x, LV_ALIGN_TOP_RIGHT, 8, -8);
@@ -392,27 +412,31 @@ void build_region(lv_obj_t *pg) {
     }
     lv_obj_add_flag(g_ov, LV_OBJ_FLAG_HIDDEN);
 
-    // ---- source settings (above the keyboard's reach: the card sits near the top) ----
+    // ---- source settings: a modal like the other pop-ups (dimmed backdrop, tap outside cancels), placed below the
+    // top bar and wholly above the keyboard, so the fields and the buttons stay in view while typing ----
     g_cfg = lv_obj_create(scr);
     lv_obj_set_pos(g_cfg, 0, 0); lv_obj_set_size(g_cfg, 1024, 600);
     lv_obj_set_style_bg_color(g_cfg, lv_color_black(), 0); lv_obj_set_style_bg_opa(g_cfg, LV_OPA_70, 0);
     lv_obj_set_style_border_width(g_cfg, 0, 0); lv_obj_set_style_radius(g_cfg, 0, 0); lv_obj_set_style_pad_all(g_cfg, 0, 0);
     lv_obj_remove_flag(g_cfg, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_t *cc = box(g_cfg, 172, 20, 680, 320, C_CARD);
+    lv_obj_add_event_cb(g_cfg, cfg_bg_cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_t *cc = box(g_cfg, 172, 62, 680, 274, C_CARD);          // bottom at 336: clear of the keyboard (top at 350)
     lv_obj_set_style_bg_opa(cc, LV_OPA_COVER, 0); lv_obj_set_style_radius(cc, 10, 0); lv_obj_set_style_pad_all(cc, 18, 0);
     lv_obj_set_style_border_color(cc, C_ACC, 0); lv_obj_set_style_border_opa(cc, LV_OPA_50, 0);
     card_title(cc, 0, 0, "REGION FEED SOURCE");
     lv_obj_t *hint = text(cc, &hx_f14, C_DIM, 0, 24, "A CoreScope server (https only) and the region code of its observers.\nSacMesh: live.sacmesh.org, region " RG_DEFAULT_CODE ".");
     lv_obj_set_width(hint, 640); lv_label_set_long_mode(hint, LV_LABEL_LONG_MODE_WRAP);
-    g_cfg_url = field(cc, 0, 70, 640, "https://live.sacmesh.org", RG_URL_MAX);
-    g_cfg_code = field(cc, 0, 130, 180, "SMF", RG_CODE_MAX);
+    g_cfg_url = field(cc, 0, 68, 640, "https://live.sacmesh.org", RG_URL_MAX);
+    lv_obj_add_event_cb(g_cfg_url, cfg_next, LV_EVENT_READY, NULL);           // Enter: on to the region code
+    g_cfg_code = field(cc, 0, 128, 180, "SMF", RG_CODE_MAX);
     lv_textarea_set_accepted_chars(g_cfg_code, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789");
-    lv_obj_t *ch = text(cc, &hx_f14, C_MUTE, 196, 144, "Region code, like SMF");
-    (void)ch;
-    g_cfg_err = text(cc, &hx_f14, C_BAD, 0, 190, ""); lv_obj_set_width(g_cfg_err, 640); lv_label_set_long_mode(g_cfg_err, LV_LABEL_LONG_MODE_WRAP);
-    button(cc, 0, 232, 140, 48, "Cancel", cfg_cancel, NULL, false);
-    button(cc, 156, 232, 140, 48, "Defaults", cfg_defaults, NULL, false);
-    button(cc, 640 - 160, 232, 160, 48, "Save", cfg_save, NULL, true);
+    lv_obj_add_event_cb(g_cfg_code, cfg_save, LV_EVENT_READY, NULL);          // Enter: save
+    g_cfg_hint = text(cc, &hx_f14, C_MUTE, 196, 143, "Region code, like SMF");
+    g_cfg_err = text(cc, &hx_f14, C_BAD, 196, 128, ""); lv_obj_set_size(g_cfg_err, 444, 48); lv_label_set_long_mode(g_cfg_err, LV_LABEL_LONG_MODE_WRAP);
+    lv_obj_add_flag(g_cfg_err, LV_OBJ_FLAG_HIDDEN);
+    button(cc, 0, 190, 140, 48, "Cancel", cfg_cancel, NULL, false);
+    button(cc, 156, 190, 140, 48, "Defaults", cfg_defaults, NULL, false);
+    button(cc, 640 - 160, 190, 160, 48, "Save", cfg_save, NULL, true);
     lv_obj_add_flag(g_cfg, LV_OBJ_FLAG_HIDDEN);
 }
 
@@ -532,7 +556,7 @@ void region_tick(const ui_ctx_t *c) {
     bool vis = s_page == P_REGION;
     if (vis != was) {
         was = vis; region_set_visible(vis);
-        if (!vis && g_ov) { lv_obj_add_flag(g_ov, LV_OBJ_FLAG_HIDDEN); lv_obj_add_flag(g_cfg, LV_OBJ_FLAG_HIDDEN); }   // page left by code
+        if (!vis && g_ov) { lv_obj_add_flag(g_ov, LV_OBJ_FLAG_HIDDEN); cfg_close(); }   // page left by code
     }
     if (!vis || !g_s) return;
     if (!c->page_new && !c->second && !g_dirty) return;
