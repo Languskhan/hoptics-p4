@@ -25,12 +25,17 @@ int s_page = P_HOME;
 void set_text_if(lv_obj_t *l, const char *t) { if (l && strcmp(lv_label_get_text(l), t)) lv_label_set_text(l, t); }
 
 // ---- small helpers ----
+// Cards: 1 px line border, radius 6, card fill at the theme's card opacity (solid in Classic), HUD corner brackets.
+// A card whose content changes every second redraws faster with a solid fill: lv_obj_set_style_bg_opa(card, LV_OPA_COVER, 0).
 lv_obj_t *box(lv_obj_t *p, int x, int y, int w, int h, lv_color_t bg) {
     lv_obj_t *o = lv_obj_create(p);
     lv_obj_set_pos(o, x, y); lv_obj_set_size(o, w, h);
-    lv_obj_set_style_bg_color(o, bg, 0); lv_obj_set_style_border_width(o, 1, 0); lv_obj_set_style_border_color(o, C_LINE, 0);
-    lv_obj_set_style_radius(o, 12, 0); lv_obj_set_style_pad_all(o, 12, 0);
+    lv_obj_set_style_bg_color(o, bg, 0);
+    lv_obj_set_style_bg_opa(o, lv_color_eq(bg, C_CARD) ? hx_th()->card_opa : (lv_opa_t)LV_OPA_COVER, 0);
+    lv_obj_set_style_border_width(o, 1, 0); lv_obj_set_style_border_color(o, C_LINE, 0);
+    lv_obj_set_style_radius(o, 6, 0); lv_obj_set_style_pad_all(o, 12, 0); lv_obj_set_style_shadow_width(o, 0, 0);
     lv_obj_clear_flag(o, LV_OBJ_FLAG_SCROLLABLE);
+    hx_hud_corners(o);
     return o;
 }
 lv_obj_t *text(lv_obj_t *p, const lv_font_t *f, lv_color_t c, int x, int y, const char *t) {
@@ -40,13 +45,20 @@ lv_obj_t *text(lv_obj_t *p, const lv_font_t *f, lv_color_t c, int x, int y, cons
     return l;
 }
 lv_obj_t *button(lv_obj_t *p, int x, int y, int w, int h, const char *t, lv_event_cb_t cb, void *ud, bool primary) {
+    // primary = accent fill; secondary = outlined on a dark fill. Pressed: darker accent / accent outline + tint.
     lv_obj_t *b = lv_button_create(p);
     lv_obj_set_pos(b, x, y); lv_obj_set_size(b, w, h);
-    lv_obj_set_style_bg_color(b, primary ? C_ACC : C_LINE, 0); lv_obj_set_style_radius(b, 10, 0);
-    lv_obj_set_style_shadow_width(b, 0, 0);
+    lv_obj_set_style_radius(b, 6, 0); lv_obj_set_style_shadow_width(b, 0, 0); lv_obj_set_style_bg_opa(b, LV_OPA_COVER, 0);
+    if (primary) {
+        lv_obj_set_style_bg_color(b, C_ACC, 0); lv_obj_set_style_border_width(b, 0, 0);
+        lv_obj_set_style_bg_color(b, lv_color_mix(C_ACC, C_BG, 170), LV_STATE_PRESSED);
+    } else {
+        lv_obj_set_style_bg_color(b, C_BG, 0); lv_obj_set_style_border_width(b, 1, 0); lv_obj_set_style_border_color(b, C_LINE, 0);
+        lv_obj_set_style_bg_color(b, lv_color_mix(C_ACC, C_BG, 60), LV_STATE_PRESSED); lv_obj_set_style_border_color(b, C_ACC, LV_STATE_PRESSED);
+    }
     lv_obj_t *l = lv_label_create(b); lv_label_set_text(l, t); lv_obj_center(l);
     lv_obj_set_style_text_font(l, &hx_f18, 0);
-    lv_obj_set_style_text_color(l, primary ? C_BG : C_TEXT, 0);
+    lv_obj_set_style_text_color(l, primary ? C_ON_ACC : C_TEXT, 0);
     if (cb) lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, ud);
     return b;
 }
@@ -77,6 +89,22 @@ void confirm(const char *title, const char *msg, const char *yes, confirm_fn fn)
     lv_obj_t *b2 = lv_msgbox_add_footer_button(mb, yes);
     lv_obj_set_user_data(b1, mb); lv_obj_set_user_data(b2, mb);
     lv_obj_set_height(b1, 48); lv_obj_set_height(b2, 48);
+    // look: card with an accent border, Oxanium title, outlined Cancel and an accent action button
+    lv_obj_t *ti = lv_msgbox_get_title(mb);
+    if (ti) { lv_obj_set_style_text_font(ti, &hx_ox18, 0); lv_obj_set_style_text_color(ti, C_TEXT, 0); }
+    lv_obj_t *hd = lv_msgbox_get_header(mb), *ft = lv_msgbox_get_footer(mb), *ct = lv_msgbox_get_content(mb);
+    if (hd) { lv_obj_set_style_bg_opa(hd, LV_OPA_TRANSP, 0); lv_obj_set_style_border_width(hd, 0, 0); }
+    if (ft) { lv_obj_set_style_bg_opa(ft, LV_OPA_TRANSP, 0); lv_obj_set_style_border_width(ft, 0, 0); lv_obj_set_style_pad_column(ft, 12, 0); }
+    if (ct) { lv_obj_set_style_text_font(ct, &hx_f16, 0); lv_obj_set_style_text_color(ct, C_DIM, 0); }
+    lv_obj_t *bs[2] = { b1, b2 };
+    for (int i = 0; i < 2; i++) {
+        lv_obj_set_style_radius(bs[i], 6, 0); lv_obj_set_style_shadow_width(bs[i], 0, 0); lv_obj_set_style_text_font(bs[i], &hx_f18, 0);
+        lv_obj_set_style_min_width(bs[i], 130, 0); lv_obj_set_style_bg_opa(bs[i], LV_OPA_COVER, 0);
+        lv_obj_set_style_bg_color(bs[i], i ? C_ACC : C_BG, 0); lv_obj_set_style_text_color(bs[i], i ? C_ON_ACC : C_TEXT, 0);
+        lv_obj_set_style_border_width(bs[i], i ? 0 : 1, 0); lv_obj_set_style_border_color(bs[i], C_LINE, 0);
+        lv_obj_set_style_bg_color(bs[i], i ? lv_color_mix(C_ACC, C_BG, 170) : lv_color_mix(C_ACC, C_BG, 60), LV_STATE_PRESSED);
+    }
+    hx_hud_corners(mb);
     lv_obj_add_event_cb(b1, confirm_no, LV_EVENT_CLICKED, NULL);
     lv_obj_add_event_cb(b2, confirm_yes, LV_EVENT_CLICKED, (void *)fn);
     lv_obj_set_width(mb, 460); lv_obj_center(mb);
@@ -132,8 +160,12 @@ lv_obj_t *field(lv_obj_t *p, int x, int y, int w, const char *placeholder, int m
     lv_obj_set_pos(ta, x, y); lv_obj_set_size(ta, w, 48);
     lv_textarea_set_one_line(ta, true); lv_textarea_set_max_length(ta, maxlen);
     lv_textarea_set_placeholder_text(ta, placeholder);
-    lv_obj_set_style_bg_color(ta, C_BG, 0); lv_obj_set_style_text_color(ta, C_TEXT, 0);
+    lv_obj_set_style_bg_color(ta, C_BG, 0); lv_obj_set_style_bg_opa(ta, LV_OPA_COVER, 0); lv_obj_set_style_text_color(ta, C_TEXT, 0);
+    lv_obj_set_style_border_width(ta, 1, 0); lv_obj_set_style_radius(ta, 6, 0);
     lv_obj_set_style_border_color(ta, C_LINE, 0); lv_obj_set_style_text_font(ta, &hx_f18, 0);
+    lv_obj_set_style_border_color(ta, C_ACC, LV_STATE_FOCUSED);                     // accent outline while typing
+    lv_obj_set_style_border_color(ta, C_ACC, (lv_style_selector_t)LV_PART_CURSOR | LV_STATE_FOCUSED);
+    lv_obj_set_style_text_color(ta, C_MUTE, LV_PART_TEXTAREA_PLACEHOLDER);
     lv_obj_add_event_cb(ta, ta_focus, LV_EVENT_FOCUSED, NULL);
     lv_obj_add_event_cb(ta, ta_focus, LV_EVENT_CLICKED, NULL);
     return ta;
@@ -213,6 +245,7 @@ EXT_RAM_BSS_ATTR hx_contact_t s_oc[HX_CONTACTS_MAX]; int s_oc_n;
 
 static void attn_add(lv_color_t c, const char *tag, const char *title, const char *sub, int page) {
     if (s_attn_n >= ATTN_MAX) return;
+    if (alerts_muted(tag, title)) return;                // ==== [C] muted for 24 h on the Alerts page ==== [/C]
     attn_t *a = &s_attn[s_attn_n++];
     a->c = c; a->page = page;
     snprintf(a->tag, sizeof a->tag, "%s", tag); snprintf(a->title, sizeof a->title, "%s", title); snprintf(a->sub, sizeof a->sub, "%s", sub);
@@ -308,8 +341,8 @@ void pkt_line(char *out, size_t n, const hx_pkt_t *p, const hx_status_t *st, uin
 
 // ================= shared widgets =================
 lv_obj_t *panel(lv_obj_t *p, int x, int y, int w, int h) {
-    lv_obj_t *o = box(p, x, y, w, h, C_CARD);
-    lv_obj_set_style_border_width(o, 0, 0); lv_obj_set_style_radius(o, 8, 0); lv_obj_set_style_pad_all(o, 10, 0);
+    lv_obj_t *o = box(p, x, y, w, h, C_CARD);            // same card look as box(), a little less padding
+    lv_obj_set_style_pad_all(o, 10, 0);
     return o;
 }
 void no_click(lv_obj_t *o) { lv_obj_clear_flag(o, (lv_obj_flag_t)(LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE)); }
@@ -320,9 +353,10 @@ void frows_build(lv_obj_t *p, frow_t *r, int n, int y, int w) {
         lv_obj_set_style_bg_opa(o, LV_OPA_TRANSP, 0); lv_obj_set_style_border_width(o, 0, 0); lv_obj_set_style_pad_all(o, 0, 0);
         no_click(o);
         r[i].row = o;
-        r[i].name = text(o, &hx_f16, C_TEXT, 0, 0, ""); lv_obj_set_width(r[i].name, w - 90); lv_label_set_long_mode(r[i].name, LV_LABEL_LONG_DOT);
-        r[i].sub = text(o, &hx_f14, C_MUTE, 0, 21, ""); lv_obj_set_width(r[i].sub, w - 4); lv_label_set_long_mode(r[i].sub, LV_LABEL_LONG_DOT);
-        r[i].st = text(o, &hx_f14, C_DIM, 0, 2, ""); lv_obj_align(r[i].st, LV_ALIGN_TOP_RIGHT, 0, 2);
+        r[i].name = text(o, &hx_f16, C_TEXT, 0, 0, ""); lv_obj_set_width(r[i].name, w - 100); lv_label_set_long_mode(r[i].name, LV_LABEL_LONG_DOT);
+        r[i].sub = text(o, &hx_mono12, C_MUTE, 0, 23, ""); lv_obj_set_width(r[i].sub, w - 4); lv_label_set_long_mode(r[i].sub, LV_LABEL_LONG_DOT);
+        r[i].st = text(o, &hx_ox14, C_DIM, 0, 2, ""); lv_obj_align(r[i].st, LV_ALIGN_TOP_RIGHT, 0, 2);
+        lv_obj_set_style_text_letter_space(r[i].st, 1, 0);
         lv_obj_add_flag(o, LV_OBJ_FLAG_HIDDEN);
     }
 }
@@ -333,9 +367,12 @@ void frows_fill(frow_t *r, int n, lv_obj_t *empty) {
         for (int i = 0; i < s_fv_n && k < n; i++) {
             bool bad = lv_color_eq(s_fv[i].c, C_BAD);
             if ((pass == 0) != bad) continue;
-            lv_label_set_text(r[k].name, s_fv[i].name); lv_label_set_text(r[k].sub, s_fv[i].sub);
-            lv_label_set_text(r[k].st, s_fv[i].st); lv_obj_set_style_text_color(r[k].st, s_fv[i].c, 0);
-            lv_obj_set_style_text_font(r[k].st, bad ? &hx_f16 : &hx_f14, 0);
+            set_text_if(r[k].name, s_fv[i].name); set_text_if(r[k].sub, s_fv[i].sub);
+            char up[sizeof s_fv[i].st]; size_t j = 0;                            // status word in HUD caps ("NOT HEARD")
+            for (; s_fv[i].st[j] && j + 1 < sizeof up; j++) { char ch = s_fv[i].st[j]; up[j] = (ch >= 'a' && ch <= 'z') ? (char)(ch - 32) : ch; }
+            up[j] = 0;
+            set_text_if(r[k].st, up); lv_obj_set_style_text_color(r[k].st, bad ? C_BAD : s_fv[i].c, 0);
+            lv_obj_set_style_text_font(r[k].st, bad ? &hx_ox18 : &hx_ox14, 0);
             lv_obj_clear_flag(r[k].row, LV_OBJ_FLAG_HIDDEN); k++;
         }
     for (; k < n; k++) lv_obj_add_flag(r[k].row, LV_OBJ_FLAG_HIDDEN);
@@ -352,11 +389,33 @@ void advert_cb(lv_event_t *e) {
 }
 // ================= placeholders for areas still being built =================
 void build_note(lv_obj_t *pg, const char *title, const char *body) {
-    lv_obj_t *c = panel(pg, 10, 10, CONTENT_W - 20, 200);
-    text(c, &hx_f24, C_TEXT, 0, 0, title);
+    lv_obj_t *c = panel(pg, 12, 12, CONTENT_W - 24, 200);
+    text(c, &hx_ox24, C_TEXT, 0, 0, title);
     lv_obj_t *l = text(c, &hx_f16, C_DIM, 0, 44, body);
     lv_obj_set_width(l, CONTENT_W - 60); lv_label_set_long_mode(l, LV_LABEL_LONG_WRAP);
 }
+
+// ==== [C] HUD section label ====
+// Oxanium caps with letter spacing; in HUD themes a small accent diamond sits in the label's left padding,
+// drawn by the label itself (no extra object).
+static void hud_diamond_draw(lv_event_t *e) {
+    lv_obj_t *o = (lv_obj_t *)lv_event_get_current_target(e);
+    lv_area_t a; lv_obj_get_coords(o, &a);
+    int32_t cx = a.x1 + 4, cy = (a.y1 + a.y2) / 2, r = 4;
+    lv_draw_triangle_dsc_t d; lv_draw_triangle_dsc_init(&d);
+    d.bg_color = C_ACC; d.bg_opa = LV_OPA_COVER;
+    d.p[0].x = cx - r; d.p[0].y = cy; d.p[1].x = cx; d.p[1].y = cy - r; d.p[2].x = cx + r; d.p[2].y = cy;
+    lv_draw_triangle(lv_event_get_layer(e), &d);
+    d.p[1].y = cy + r;
+    lv_draw_triangle(lv_event_get_layer(e), &d);
+}
+lv_obj_t *hud_label(lv_obj_t *p, int x, int y, const char *caps) {
+    lv_obj_t *l = text(p, &hx_ox14, C_DIM, x, y, caps);
+    lv_obj_set_style_text_letter_space(l, 2, 0);
+    if (hx_th()->hud) { lv_obj_set_style_pad_left(l, 15, 0); lv_obj_add_event_cb(l, hud_diamond_draw, LV_EVENT_DRAW_MAIN_END, NULL); }
+    return l;
+}
+// ==== [/C] ====
 
 // ================= refresh =================
 // One 250 ms timer drives every screen. Screens only do real work when they are visible or their data changed.
@@ -395,6 +454,9 @@ void ui_start(void) {
     lvgl_port_lock(0);
     hx_theme_load();                                   // palette first: every widget reads it
     hx_fonts_init();                                   // before any label is created
+    // ==== [C] LVGL widgets in the palette ====
+    hx_theme_lvgl(&hx_f14, &hx_f20);                   // keyboard, message boxes, switches, sliders, lists, fields
+    // ==== [/C] ====
     lv_obj_t *scr = lv_screen_active();
     lv_obj_clear_flag(scr, LV_OBJ_FLAG_SCROLLABLE);
     hx_theme_paint_bg(scr);
@@ -428,9 +490,11 @@ void ui_start(void) {
     if (st.named || !st.radio_ok) lv_obj_add_flag(s_setup, LV_OBJ_FLAG_HIDDEN);
 
     s_toast = lv_label_create(scr);
-    lv_obj_set_style_bg_color(s_toast, C_ACC, 0); lv_obj_set_style_bg_opa(s_toast, LV_OPA_COVER, 0);
-    lv_obj_set_style_text_color(s_toast, C_ON_ACC, 0); lv_obj_set_style_text_font(s_toast, &hx_f18, 0);
-    lv_obj_set_style_pad_all(s_toast, 12, 0); lv_obj_set_style_radius(s_toast, 10, 0);
+    lv_obj_set_style_bg_color(s_toast, C_CARD, 0); lv_obj_set_style_bg_opa(s_toast, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_width(s_toast, 1, 0); lv_obj_set_style_border_color(s_toast, C_ACC, 0);
+    lv_obj_set_style_text_color(s_toast, C_TEXT, 0); lv_obj_set_style_text_font(s_toast, &hx_f18, 0);
+    lv_obj_set_style_pad_hor(s_toast, 18, 0); lv_obj_set_style_pad_ver(s_toast, 12, 0); lv_obj_set_style_radius(s_toast, 6, 0);
+    hx_hud_corners(s_toast);
     lv_obj_align(s_toast, LV_ALIGN_TOP_MID, 0, 60); lv_obj_add_flag(s_toast, LV_OBJ_FLAG_HIDDEN);
 
     show_page(P_HOME);

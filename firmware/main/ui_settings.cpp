@@ -1,6 +1,7 @@
 #include "ui_int.h"
 #include "esp_timer.h"
 #include "esp_app_desc.h"
+#include "esp_system.h"
 #include "nvs.h"
 #include "hw.h"
 #include "net.h"
@@ -41,34 +42,124 @@ static void sound_cb(lv_event_t *e) {
     s_sound = lv_obj_has_state((lv_obj_t *)lv_event_get_target(e), LV_STATE_CHECKED); if (s_sound) hw_beep(1200, 80);
     pref_save_u8("snd", s_sound ? 1 : 0);
 }
+// ---- theme picker: saved now, used from the next start (restyling every widget live would cost far more) ----
+static lv_obj_t *s_th_chip[8], *s_th_note;
+static void restart_timer_cb(lv_timer_t *) { esp_restart(); }
+static void restart_do(void) {
+    hx_cmd_save_now();                                   // contacts and channels to flash first (mesh task)
+    toast("Restarting...");
+    lv_timer_t *t = lv_timer_create(restart_timer_cb, 1500, NULL);   // same grace period as the OTA restart
+    lv_timer_set_repeat_count(t, 1);
+}
+static void theme_marks(void) {
+    int sv = hx_theme_saved();
+    for (int i = 0; i < hx_theme_count() && i < 8; i++) {
+        bool on = i == sv;
+        lv_obj_set_style_border_color(s_th_chip[i], on ? C_ACC : C_LINE, 0);
+        lv_obj_set_style_bg_opa(s_th_chip[i], on ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
+        lv_obj_set_style_text_color(lv_obj_get_child(s_th_chip[i], 1), on ? C_TEXT : C_DIM, 0);
+    }
+    char b[96];
+    if (hx_theme_at(sv) == hx_th()) snprintf(b, sizeof b, "In use: %s", hx_th()->name);
+    else snprintf(b, sizeof b, "%s starts after a restart (in use: %s)", hx_theme_at(sv)->name, hx_th()->name);
+    set_text_if(s_th_note, b);
+}
+static void theme_cb(lv_event_t *e) {
+    int i = (int)(intptr_t)lv_event_get_user_data(e);
+    if (i < 0 || i >= hx_theme_count()) return;
+    if (i == hx_theme_saved() && hx_theme_at(i) == hx_th()) { toast("That theme is already in use"); return; }
+    hx_theme_save(i); theme_marks();
+    if (hx_theme_at(i) == hx_th()) { toast("Back to the theme in use"); return; }
+    confirm("Restart now to apply?", "The new colours need a restart. Contacts and settings are saved first; it takes about 15 seconds.", "Restart", restart_do);
+}
+// ---- frame rate overlay (LVGL performance monitor, built in with CONFIG_LV_USE_PERF_MONITOR) ----
+static bool s_fps;
+static void fps_cb(lv_event_t *e) {
+#if LV_USE_PERF_MONITOR
+    s_fps = lv_obj_has_state((lv_obj_t *)lv_event_get_target(e), LV_STATE_CHECKED);
+#else
+    lv_obj_clear_state((lv_obj_t *)lv_event_get_target(e), LV_STATE_CHECKED);
+    toast("This build has no frame rate monitor");
+#endif
+}
+static void fps_apply(void) {
+#if LV_USE_PERF_MONITOR
+    static lv_obj_t *lbl;                                // LVGL creates it on the system layer shortly after start
+    if (!lbl) {
+        lv_obj_t *sys = lv_layer_sys();
+        for (uint32_t i = 0; i < lv_obj_get_child_count(sys); i++) {
+            lv_obj_t *c = lv_obj_get_child(sys, (int32_t)i);
+            if (lv_obj_check_type(c, &lv_label_class)) { lbl = c; break; }
+        }
+        if (!lbl) return;
+        lv_obj_set_style_text_color(lbl, C_TEXT, 0); lv_obj_set_style_text_font(lbl, &hx_mono12, 0);
+        lv_obj_set_style_bg_color(lbl, lv_color_black(), 0); lv_obj_set_style_bg_opa(lbl, LV_OPA_70, 0);
+    }
+    if (s_fps == lv_obj_has_flag(lbl, LV_OBJ_FLAG_HIDDEN)) { if (s_fps) lv_obj_clear_flag(lbl, LV_OBJ_FLAG_HIDDEN); else lv_obj_add_flag(lbl, LV_OBJ_FLAG_HIDDEN); }
+#endif
+}
+
+static lv_obj_t *mk_switch(lv_obj_t *p, int x, int y, bool on, lv_event_cb_t cb) {
+    lv_obj_t *sw = lv_switch_create(p); lv_obj_set_pos(sw, x, y); lv_obj_set_size(sw, 64, 34);
+    if (on) lv_obj_add_state(sw, LV_STATE_CHECKED);
+    lv_obj_set_ext_click_area(sw, 6);
+    lv_obj_add_event_cb(sw, cb, LV_EVENT_VALUE_CHANGED, NULL);
+    return sw;
+}
 void build_settings(lv_obj_t *pg) {
-    lv_obj_t *c1 = box(pg, 12, 12, 440, 150, C_CARD);
-    text(c1, &hx_f14, C_DIM, 0, 0, "NODE NAME (shown to the mesh)");
+    // left column: name, screen and sound, Wi-Fi; right column: hashtag, theme, about
+    lv_obj_t *c1 = box(pg, 12, 12, 440, 104, C_CARD);
+    hud_label(c1, 0, 0, "NODE NAME");
+    text(c1, &hx_mono12, C_MUTE, 140, 2, "shown to the mesh");
     s_name_ta = field(c1, 0, 26, 290, "e.g. BLUFFS CONSOLE", 31);
     button(c1, 302, 26, 110, 48, "Save", save_name_cb, NULL, true);
 
-    lv_obj_t *c2 = box(pg, 464, 12, 440, 150, C_CARD);
-    text(c2, &hx_f14, C_DIM, 0, 0, "ADD #HASHTAG CHANNEL");
+    lv_obj_t *c2 = box(pg, 464, 12, 440, 104, C_CARD);
+    hud_label(c2, 0, 0, "ADD #HASHTAG CHANNEL");
     s_tag_ta = field(c2, 0, 26, 290, "#test", 31);
     button(c2, 302, 26, 110, 48, "Add", add_tag_cb, NULL, true);
 
-    lv_obj_t *c3 = box(pg, 12, 174, 440, 150, C_CARD);
-    text(c3, &hx_f14, C_DIM, 0, 0, "SCREEN AND SOUND");
-    text(c3, &hx_f16, C_TEXT, 0, 32, "Brightness");
-    lv_obj_t *sl = lv_slider_create(c3); lv_obj_set_pos(sl, 110, 36); lv_obj_set_width(sl, 290);
+    lv_obj_t *c3 = box(pg, 12, 126, 440, 182, C_CARD);
+    hud_label(c3, 0, 0, "SCREEN AND SOUND");
+    text(c3, &hx_f16, C_TEXT, 0, 34, "Brightness");
+    lv_obj_t *sl = lv_slider_create(c3); lv_obj_set_pos(sl, 120, 38); lv_obj_set_width(sl, 280);
     lv_slider_set_range(sl, 5, 100); lv_slider_set_value(sl, ui_saved_brightness(), LV_ANIM_OFF);
     lv_obj_add_event_cb(sl, bright_cb, LV_EVENT_VALUE_CHANGED, NULL); lv_obj_add_event_cb(sl, bright_cb, LV_EVENT_RELEASED, NULL);
-    lv_obj_set_height(sl, 16); lv_obj_set_ext_click_area(sl, 20);
-    text(c3, &hx_f16, C_TEXT, 0, 82, "Message chime");
+    lv_obj_set_height(sl, 12); lv_obj_set_ext_click_area(sl, 20);
+    text(c3, &hx_f16, C_TEXT, 0, 78, "Message chime");
     s_sound = pref_get_u8("snd", 1) != 0;
-    lv_obj_t *sw = lv_switch_create(c3); lv_obj_set_pos(sw, 140, 74); lv_obj_set_size(sw, 72, 40); if (s_sound) lv_obj_add_state(sw, LV_STATE_CHECKED);
-    lv_obj_add_event_cb(sw, sound_cb, LV_EVENT_VALUE_CHANGED, NULL);
+    mk_switch(c3, 336, 70, s_sound, sound_cb);
+    text(c3, &hx_f16, C_TEXT, 0, 122, "Show frame rate");
+    text(c3, &hx_mono12, C_MUTE, 0, 142, "for checking smoothness");
+    mk_switch(c3, 336, 114, false, fps_cb);
 
     build_wifi_card(pg);
 
-    lv_obj_t *c4 = box(pg, 464, 174, 440, 362, C_CARD);
-    text(c4, &hx_f14, C_DIM, 0, 0, "ABOUT");
-    s_about = text(c4, &hx_f16, C_TEXT, 0, 26, "");
+    lv_obj_t *c5 = box(pg, 464, 126, 440, 182, C_CARD);
+    hud_label(c5, 0, 0, "THEME");
+    int n = hx_theme_count(); if (n > 8) n = 8;
+    for (int i = 0; i < n; i++) {
+        const hx_theme_t *t = hx_theme_at(i);
+        lv_obj_t *b = lv_button_create(c5);
+        lv_obj_set_pos(b, (i % 3) * 138, 26 + (i / 3) * 52); lv_obj_set_size(b, 130, 44);
+        lv_obj_set_style_radius(b, 6, 0); lv_obj_set_style_shadow_width(b, 0, 0); lv_obj_set_style_pad_all(b, 0, 0);
+        lv_obj_set_style_border_width(b, 1, 0); lv_obj_set_style_bg_color(b, lv_color_mix(C_ACC, C_CARD, 50), 0);
+        lv_obj_t *sw = lv_obj_create(b);                            // swatch: that theme's background with its accent
+        lv_obj_set_pos(sw, 10, 13); lv_obj_set_size(sw, 18, 18); no_click(sw);
+        lv_obj_set_style_bg_color(sw, lv_color_hex(t->bg), 0); lv_obj_set_style_bg_opa(sw, LV_OPA_COVER, 0);
+        lv_obj_set_style_border_width(sw, 3, 0); lv_obj_set_style_border_color(sw, lv_color_hex(t->acc), 0); lv_obj_set_style_radius(sw, 3, 0);
+        if (t != hx_th()) lv_obj_set_style_border_opa(sw, LV_OPA_40, 0);   // other themes dimmed (keeps Night red free of bright colours)
+        lv_obj_t *l = text(b, &hx_f14, C_DIM, 36, 0, t->name); lv_obj_align(l, LV_ALIGN_LEFT_MID, 36, 0);
+        lv_obj_add_event_cb(b, theme_cb, LV_EVENT_CLICKED, (void *)(intptr_t)i);
+        s_th_chip[i] = b;
+    }
+    s_th_note = text(c5, &hx_f14, C_MUTE, 0, 134, "");
+    lv_obj_set_width(s_th_note, 412); lv_label_set_long_mode(s_th_note, LV_LABEL_LONG_DOT);
+    theme_marks();
+
+    lv_obj_t *c4 = box(pg, 464, 318, 440, 218, C_CARD);
+    hud_label(c4, 0, 0, "ABOUT");
+    s_about = text(c4, &hx_f14, C_TEXT, 0, 24, "");
     lv_obj_set_width(s_about, 412); lv_label_set_long_mode(s_about, LV_LABEL_LONG_WRAP);
 }
 
@@ -121,29 +212,29 @@ static void wifi_join_cb(lv_event_t *) {
 static void wifi_forget_do(void) { net_forget(); toast("Wi-Fi network forgotten"); }
 static void wifi_forget_cb(lv_event_t *) { confirm("Forget this Wi-Fi?", "The panel will disconnect and stop uploading until you choose a network again.", "Forget", wifi_forget_do); }
 static void build_wifi_card(lv_obj_t *pg) {
-    lv_obj_t *c = box(pg, 12, 336, 440, 200, C_CARD);
-    text(c, &hx_f14, C_DIM, 0, 0, "WI-FI AND WEB DASHBOARD");
-    w_switch = lv_switch_create(c); lv_obj_set_pos(w_switch, 352, -4);
+    lv_obj_t *c = box(pg, 12, 318, 440, 218, C_CARD);
+    hud_label(c, 0, 0, "WI-FI AND WEB DASHBOARD");
+    w_switch = lv_switch_create(c); lv_obj_set_pos(w_switch, 348, -6); lv_obj_set_size(w_switch, 64, 34); lv_obj_set_ext_click_area(w_switch, 6);
     lv_obj_add_event_cb(w_switch, wifi_switch_cb, LV_EVENT_VALUE_CHANGED, NULL);
-    w_status = text(c, &hx_f16, C_TEXT, 0, 26, "");
+    w_status = text(c, &hx_f16, C_TEXT, 0, 34, "");
     lv_obj_set_width(w_status, 412); lv_label_set_long_mode(w_status, LV_LABEL_LONG_WRAP);
-    w_code = text(c, &hx_f16, C_ACC, 0, 72, "");
+    w_code = text(c, &hx_f16, C_ACC, 0, 80, "");
     lv_obj_add_flag(w_code, LV_OBJ_FLAG_CLICKABLE); lv_obj_set_ext_click_area(w_code, 12);
     lv_obj_add_event_cb(w_code, code_show_cb, LV_EVENT_CLICKED, NULL);
-    button(c, 0, 122, 150, 44, "Choose network", wifi_open_cb, NULL, false);
-    button(c, 160, 122, 110, 44, "Forget", wifi_forget_cb, NULL, false);
-    button(c, 280, 122, 132, 44, "New code", new_code_cb, NULL, false);
+    button(c, 0, 146, 150, 44, "Choose network", wifi_open_cb, NULL, false);
+    button(c, 160, 146, 110, 44, "Forget", wifi_forget_cb, NULL, false);
+    button(c, 280, 146, 132, 44, "New code", new_code_cb, NULL, false);
 }
 static void build_wifi_picker(lv_obj_t *scr) {
     s_wifi = lv_obj_create(scr);
     lv_obj_set_size(s_wifi, 1024, 600); lv_obj_set_pos(s_wifi, 0, 0);
     lv_obj_set_style_bg_color(s_wifi, C_BG, 0); lv_obj_set_style_border_width(s_wifi, 0, 0); lv_obj_set_style_radius(s_wifi, 0, 0);
     lv_obj_clear_flag(s_wifi, LV_OBJ_FLAG_SCROLLABLE);
-    text(s_wifi, &hx_f24, C_ACC, 20, 14, "Choose a Wi-Fi network");
+    text(s_wifi, &hx_ox24, C_ACC, 20, 14, "Choose a Wi-Fi network");
     w_scanlbl = text(s_wifi, &hx_f16, C_DIM, 20, 50, "");
     w_list = lv_list_create(s_wifi);
     lv_obj_set_pos(w_list, 20, 80); lv_obj_set_size(w_list, 480, 500);
-    lv_obj_set_style_bg_color(w_list, C_CARD, 0); lv_obj_set_style_border_color(w_list, C_LINE, 0);
+    lv_obj_set_style_bg_color(w_list, C_CARD, 0); lv_obj_set_style_border_color(w_list, C_LINE, 0); lv_obj_set_style_radius(w_list, 6, 0);
     w_sel = text(s_wifi, &hx_f18, C_TEXT, 520, 84, "");
     lv_obj_set_width(w_sel, 480); lv_label_set_long_mode(w_sel, LV_LABEL_LONG_DOT);
     w_pass = field(s_wifi, 520, 120, 330, "Wi-Fi password", 63);
@@ -179,7 +270,7 @@ static void build_ota_prompt(lv_obj_t *scr) {
     lv_obj_set_style_border_width(s_ota, 0, 0); lv_obj_set_style_radius(s_ota, 0, 0); lv_obj_clear_flag(s_ota, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_t *c = box(s_ota, 212, 150, 600, 300, C_CARD);
     lv_obj_set_style_border_color(c, C_WARN, 0); lv_obj_set_style_border_width(c, 2, 0);
-    text(c, &hx_f24, C_WARN, 0, 0, "Install firmware update?");
+    text(c, &hx_ox24, C_WARN, 0, 0, "Install firmware update?");
     o_text = text(c, &hx_f18, C_TEXT, 0, 44, "");
     lv_obj_set_width(o_text, 570); lv_label_set_long_mode(o_text, LV_LABEL_LONG_WRAP);
     o_btns = lv_obj_create(c); lv_obj_set_pos(o_btns, 0, 196); lv_obj_set_size(o_btns, 572, 60);
@@ -242,7 +333,7 @@ static void build_setup(lv_obj_t *scr) {
     lv_obj_set_size(s_setup, 1024, 600); lv_obj_set_pos(s_setup, 0, 0);
     lv_obj_set_style_bg_color(s_setup, C_BG, 0); lv_obj_set_style_border_width(s_setup, 0, 0); lv_obj_set_style_radius(s_setup, 0, 0);
     lv_obj_clear_flag(s_setup, LV_OBJ_FLAG_SCROLLABLE);
-    text(s_setup, &hx_f36, C_ACC, 300, 40, "HOPTICS");
+    lv_obj_t *lg = text(s_setup, &hx_ox32, C_ACC, 300, 40, "HOPTICS"); lv_obj_set_style_text_letter_space(lg, 4, 0);
     text(s_setup, &hx_f20, C_TEXT, 300, 96, "Name this node to join the mesh");
     text(s_setup, &hx_f14, C_DIM, 300, 128, "Others will see this name. Nothing is transmitted until you send an advert.");
     setup_ta = field(s_setup, 300, 170, 300, "e.g. BLUFFS CONSOLE", 31);
@@ -252,6 +343,7 @@ static void build_setup(lv_obj_t *scr) {
 void build_overlays(lv_obj_t *scr) { build_wifi_picker(scr); build_ota_prompt(scr); build_setup(scr); }
 void settings_tick(const ui_ctx_t *c) {
     wifi_refresh(c->now_ms);
+    if (c->second) fps_apply();
     if (s_page != P_SETTINGS || !(c->second || c->page_new)) return;
     const hx_status_t &st = c->st; char buf[320];
     snprintf(buf, sizeof buf, "Hoptics P4 Console %s\nBoard: CrowPanel Advanced 10.1 (ESP32-P4)\n"

@@ -195,6 +195,48 @@ static void clean_text(char *dst, size_t cap, const char *src) {
     dst[o] = 0;
 }
 
+// ==== [C] heard history: which hours of the last 24 a contact was heard ====
+// One entry per contact (up to HX_CONTACTS_MAX, PSRAM), sorted by key prefix so lookups are a binary search.
+// Owned by the mesh task alone (written from logPkt / onDiscoveredContact, read by hx_contacts_refresh), so it needs
+// no lock of its own; the UI only sees the copy in the contacts snapshot, which is taken under s_lock.
+// Only recorded once the clock is set (an hour index from a wrong clock would be meaningless).
+typedef struct { uint8_t pub[6]; uint8_t relays, pad; uint32_t hour, bits; } hh_t;
+EXT_RAM_BSS_ATTR static hh_t s_hh[HX_CONTACTS_MAX]; static int s_hh_n;
+static int hh_lower(const uint8_t *key, int klen) {               // first entry whose prefix is >= key
+    int lo = 0, hi = s_hh_n;
+    while (lo < hi) { int m = (lo + hi) / 2; if (memcmp(s_hh[m].pub, key, klen) < 0) lo = m + 1; else hi = m; }
+    return lo;
+}
+static hh_t *hh_get(const uint8_t pub[6], bool create) {
+    int i = hh_lower(pub, 6);
+    if (i < s_hh_n && !memcmp(s_hh[i].pub, pub, 6)) return &s_hh[i];
+    if (!create) return NULL;
+    if (s_hh_n >= HX_CONTACTS_MAX) {                               // full: drop the entry heard longest ago
+        int old = 0;
+        for (int k = 1; k < s_hh_n; k++) if (s_hh[k].hour < s_hh[old].hour) old = k;
+        memmove(&s_hh[old], &s_hh[old + 1], (size_t)(s_hh_n - old - 1) * sizeof(hh_t)); s_hh_n--;
+        i = hh_lower(pub, 6);
+    }
+    memmove(&s_hh[i + 1], &s_hh[i], (size_t)(s_hh_n - i) * sizeof(hh_t)); s_hh_n++;
+    memset(&s_hh[i], 0, sizeof(hh_t)); memcpy(s_hh[i].pub, pub, 6);
+    return &s_hh[i];
+}
+static void hh_mark(hh_t *e, uint32_t now) {
+    uint32_t h = now / 3600u;
+    if (h >= e->hour) { e->bits = hx_heard_shift(e->bits, e->hour, h) | 1u; e->hour = h; }
+    else if (e->hour - h < 24) e->bits |= 1u << (e->hour - h);
+}
+// A flood packet's path lists the repeaters that relayed it. Match each 2- or 3-byte hop hash against repeaters
+// and rooms (1-byte hashes match too many nodes). Direct packets are skipped: their path is the route still ahead.
+static void hh_mark_relays(const uint8_t *path, int hops, int hsz, uint32_t now) {
+    if (hsz < 2 || hsz > 3 || hops <= 0 || hops * hsz > MAX_PATH_SIZE) return;
+    for (int h = 0; h < hops; h++) {
+        const uint8_t *hh = path + h * hsz;
+        for (int i = hh_lower(hh, hsz); i < s_hh_n && !memcmp(s_hh[i].pub, hh, hsz); i++) if (s_hh[i].relays) hh_mark(&s_hh[i], now);
+    }
+}
+// ==== [/C] ====
+
 // base64 for 16/32-byte channel keys (MeshCore's addChannel takes base64). Output is NUL-terminated.
 static void b64(const uint8_t *in, size_t n, char *out, size_t cap) {
     static const char T[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -381,7 +423,10 @@ protected:
     void logRx(mesh::Packet *pkt, int len, float score) override { logPkt(pkt, len, false); }
     void logTx(mesh::Packet *pkt, int len) override { logPkt(pkt, len, true); }
 
-    void onDiscoveredContact(ContactInfo &, bool is_new, uint8_t, const uint8_t *) override { contacts_dirty = true; bump_contacts(); }
+    void onDiscoveredContact(ContactInfo &ci, bool is_new, uint8_t, const uint8_t *) override {
+        if (s_st.clock_set) { hh_t *e = hh_get(ci.id.pub_key, true); e->relays = ci.type == 2 || ci.type == 3; hh_mark(e, getRTCClock()->getCurrentTime()); }   // [C]
+        contacts_dirty = true; bump_contacts();
+    }
     void onContactPathUpdated(const ContactInfo &) override { contacts_dirty = true; bump_contacts(); }
     ContactInfo *processAck(const uint8_t *data) override {
         uint32_t ack; memcpy(&ack, data, 4);
@@ -468,6 +513,8 @@ private:
                 mqtt_obs_packet(&m);
             }
         }
+        if (!tx && s_st.clock_set && pkt->isRouteFlood())                                       // [C] heard history
+            hh_mark_relays(pkt->path, p.hops, p.hash_size, getRTCClock()->getCurrentTime());
         xSemaphoreTake(s_lock, portMAX_DELAY);
         if (!tx && s_watch_n && s_st.clock_set && p.hash_size >= 2 && p.hash_size <= 3 && p.hops > 0 &&
             (int)p.hops * p.hash_size <= MAX_PATH_SIZE) {
@@ -777,6 +824,9 @@ void hx_contacts_refresh(void) {
         hx_contact_t *o = &tmp[n++];
         memcpy(o->pub, c.id.pub_key, 6); clean_text(o->name, sizeof o->name, c.name);
         o->type = c.type; o->path_len = c.out_path_len; o->last_heard = c.lastmod; o->lat = c.gps_lat; o->lon = c.gps_lon;
+        hh_t *e = hh_get(o->pub, true);                                       // [C] heard history (entry kept for relay matching)
+        e->relays = c.type == 2 || c.type == 3;
+        o->heard_bits = e->bits; o->heard_hour = e->hour;
     }
     // newest first
     for (int a = 1; a < n; a++) { hx_contact_t k = tmp[a]; int b = a - 1; while (b >= 0 && tmp[b].last_heard < k.last_heard) { tmp[b + 1] = tmp[b]; b--; } tmp[b + 1] = k; }

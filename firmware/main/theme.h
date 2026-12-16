@@ -27,8 +27,12 @@ void hx_theme_load(void);                // read NVS once at boot, before any wi
 // Paint the screen background: a gradient, plus (if the theme has 'grid') a faint hex grid and mesh dots.
 // Drawn once into a PSRAM buffer (1024x600 RGB565, about 1.2 MB). Falls back to a plain colour if PSRAM is short.
 void hx_theme_paint_bg(lv_obj_t *scr);
-// HUD corner brackets on a card (two small L shapes, top-left and bottom-right). No-op when !hud.
+// HUD corner brackets on a card (two small L shapes, top-left and bottom-right), drawn by the card itself.
+// Safe to call more than once on the same card. No-op when !hud.
 void hx_hud_corners(lv_obj_t *card);
+// Put LVGL's own widgets (keyboard, message box, switch, slider, list, text field, buttons) in the active palette.
+// Call once after hx_fonts_init() and before building widgets: it applies to everything created afterwards.
+void hx_theme_lvgl(const lv_font_t *font, const lv_font_t *key_font);
 #ifdef __cplusplus
 }
 #endif

@@ -9,10 +9,12 @@
 static const hx_theme_t THEMES[] = {
     // name           bg        rail      card      line      text      dim       mute      soft      faint
     //                acc       ok        good      warn      bad       mine      on_acc    opa  grid  hud
-    {"Hoptics HUD",   0x050B13, 0x03080E, 0x0C1C2B, 0x1B3A52, 0xE6F4FF, 0x8FA6BB, 0x6A8196, 0xBFD6E6, 0x3D5366,
+    // Contrast (WCAG, on the card as drawn over the background): text >= 8:1, dim >= 5:1, mute >= 4.5:1,
+    // on_acc on acc >= 5:1. Night red keeps every colour red/orange (no white, blue or green) for dark-adapted eyes.
+    {"Hoptics HUD",   0x050B13, 0x03080E, 0x0C1C2B, 0x1B3A52, 0xE6F4FF, 0x8FA6BB, 0x7790A6, 0xBFD6E6, 0x3D5366,
                       0x43D9FF, 0x8FA6BB, 0x3DFFA8, 0xFFB23D, 0xFF4D6A, 0x0C3A52, 0x04121C, 200, true,  true},
-    {"Night red",     0x080202, 0x050101, 0x1A0707, 0x3A1414, 0xFFB3A8, 0xB0706A, 0x8A5650, 0xD99890, 0x5A2E2A,
-                      0xFF4433, 0xB0706A, 0xFF8866, 0xFFAA44, 0xFF2222, 0x3A0F0B, 0x140302, 210, true,  true},
+    {"Night red",     0x080202, 0x050101, 0x1A0707, 0x3A1414, 0xFF8F80, 0xD06E62, 0xB06056, 0xEA8474, 0x5A2420,
+                      0xFF4433, 0xD06E62, 0xFF9A66, 0xFFB04A, 0xFF2A2A, 0x3A0F0B, 0x140302, 210, true,  true},
     {"Phosphor",      0x020A05, 0x010603, 0x081A0F, 0x16402A, 0xD8FFE6, 0x7FB894, 0x5F927A, 0xB4E8C6, 0x2E5A40,
                       0x3DFF8C, 0x7FB894, 0x9DFF3D, 0xFFD23D, 0xFF5A5A, 0x0A3A20, 0x021208, 200, true,  true},
     {"Amber ops",     0x0B0803, 0x070502, 0x1C150A, 0x3F3018, 0xFFEFD6, 0xBFA582, 0x947E5F, 0xE6D2B0, 0x5C4B30,
@@ -105,21 +107,119 @@ extern "C" void hx_theme_paint_bg(lv_obj_t *scr) {
     lv_obj_move_background(img);
 }
 
+// HUD corner brackets: drawn by the card itself after its children (two rectangles per corner), so there are no
+// extra objects, no child-index shifts and no dependence on the card's padding. Cheap: four small fills per redraw.
+static void corners_draw(lv_event_t *e) {
+    lv_obj_t *o = (lv_obj_t *)lv_event_get_current_target(e);
+    lv_layer_t *layer = lv_event_get_layer(e);
+    lv_area_t a; lv_obj_get_coords(o, &a);
+    if (lv_area_get_width(&a) < 40 || lv_area_get_height(&a) < 30) return;
+    lv_draw_rect_dsc_t d; lv_draw_rect_dsc_init(&d);
+    d.bg_color = lv_color_hex(hx_th()->acc); d.bg_opa = LV_OPA_90; d.radius = 0;
+    const int L = 14, T = 2;
+    lv_area_t r[4] = {
+        {a.x1, a.y1, a.x1 + L - 1, a.y1 + T - 1}, {a.x1, a.y1, a.x1 + T - 1, a.y1 + L - 1},              // top left
+        {a.x2 - L + 1, a.y2 - T + 1, a.x2, a.y2}, {a.x2 - T + 1, a.y2 - L + 1, a.x2, a.y2},              // bottom right
+    };
+    for (int i = 0; i < 4; i++) lv_draw_rect(layer, &d, &r[i]);
+}
 extern "C" void hx_hud_corners(lv_obj_t *card) {
-    const hx_theme_t *t = hx_th();
-    if (!t->hud) return;
-    static const lv_point_precise_t tl[3] = {{0, 14}, {0, 0}, {14, 0}}, br[3] = {{14, 0}, {14, 14}, {0, 14}};
-    for (int i = 0; i < 2; i++) {
-        lv_obj_t *l = lv_line_create(card);
-        lv_line_set_points(l, i ? br : tl, 3);
-        lv_obj_set_style_line_color(l, lv_color_hex(t->acc), 0); lv_obj_set_style_line_width(l, 2, 0);
-        lv_obj_set_style_line_opa(l, LV_OPA_80, 0);
-        lv_obj_add_flag(l, (lv_obj_flag_t)(LV_OBJ_FLAG_IGNORE_LAYOUT | LV_OBJ_FLAG_FLOATING));
-        lv_obj_clear_flag(l, (lv_obj_flag_t)(LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE));
-        lv_obj_set_size(l, 16, 16);
-        // corners sit on the card's outer edge (cards use padding, so offset by minus the padding)
-        lv_obj_align(l, i ? LV_ALIGN_BOTTOM_RIGHT : LV_ALIGN_TOP_LEFT, 0, 0);
-        lv_obj_set_style_translate_x(l, i ? lv_obj_get_style_pad_right(card, 0) + 1 : -lv_obj_get_style_pad_left(card, 0) - 1, 0);
-        lv_obj_set_style_translate_y(l, i ? lv_obj_get_style_pad_bottom(card, 0) + 1 : -lv_obj_get_style_pad_top(card, 0) - 1, 0);
+    if (!card || !hx_th()->hud) return;
+    for (uint32_t i = 0; i < lv_obj_get_event_count(card); i++)            // only once per card
+        if (lv_event_dsc_get_cb(lv_obj_get_event_dsc(card, i)) == corners_draw) return;
+    lv_obj_add_event_cb(card, corners_draw, LV_EVENT_DRAW_POST, NULL);
+}
+
+// ---------------- LVGL's own widgets in the palette ----------------
+// A child theme on top of LVGL's default theme: every keyboard, message box, switch, slider, list, text field,
+// drop-down and plain button created after this gets the palette, with shared styles (no per-object cost).
+static lv_theme_t s_lvth;
+static lv_style_t st_txt, st_sb, st_btn, st_btn_pr, st_kb, st_kb_key, st_kb_key_pr, st_kb_key_ck, st_mb, st_mb_back,
+                  st_track, st_acc_bg, st_knob, st_list, st_list_btn, st_list_txt, st_ta, st_ta_focus, st_ta_cursor,
+                  st_ta_ph, st_dd_sel;
+static void lvth_apply(lv_theme_t *, lv_obj_t *o) {
+    if (!lv_obj_check_type(o, &lv_label_class)) lv_obj_add_style(o, &st_txt, 0);   // labels keep inheriting from their parent
+    lv_obj_add_style(o, &st_sb, LV_PART_SCROLLBAR);
+    if (lv_obj_check_type(o, &lv_button_class) || lv_obj_check_type(o, &lv_msgbox_footer_button_class) ||
+        lv_obj_check_type(o, &lv_msgbox_header_button_class)) {
+        lv_obj_add_style(o, &st_btn, 0); lv_obj_add_style(o, &st_btn_pr, LV_STATE_PRESSED);
+    } else if (lv_obj_check_type(o, &lv_keyboard_class)) {
+        lv_obj_add_style(o, &st_kb, 0);
+        lv_obj_add_style(o, &st_kb_key, LV_PART_ITEMS);
+        lv_obj_add_style(o, &st_kb_key_pr, (lv_style_selector_t)LV_PART_ITEMS | LV_STATE_PRESSED);
+        lv_obj_add_style(o, &st_kb_key_ck, (lv_style_selector_t)LV_PART_ITEMS | LV_STATE_CHECKED);
+    } else if (lv_obj_check_type(o, &lv_msgbox_class)) {
+        lv_obj_add_style(o, &st_mb, 0);
+    } else if (lv_obj_check_type(o, &lv_msgbox_backdrop_class)) {
+        lv_obj_add_style(o, &st_mb_back, 0);
+    } else if (lv_obj_check_type(o, &lv_switch_class)) {
+        lv_obj_add_style(o, &st_track, 0); lv_obj_add_style(o, &st_track, LV_PART_INDICATOR);
+        lv_obj_add_style(o, &st_acc_bg, (lv_style_selector_t)LV_PART_INDICATOR | LV_STATE_CHECKED);
+        lv_obj_add_style(o, &st_knob, LV_PART_KNOB);
+    } else if (lv_obj_check_type(o, &lv_slider_class)) {
+        lv_obj_add_style(o, &st_track, 0); lv_obj_add_style(o, &st_acc_bg, LV_PART_INDICATOR);
+        lv_obj_add_style(o, &st_acc_bg, LV_PART_KNOB);
+    } else if (lv_obj_check_type(o, &lv_list_class) || lv_obj_check_type(o, &lv_dropdownlist_class)) {
+        lv_obj_add_style(o, &st_list, 0);
+        lv_obj_add_style(o, &st_dd_sel, (lv_style_selector_t)LV_PART_SELECTED | LV_STATE_CHECKED);
+    } else if (lv_obj_check_type(o, &lv_list_button_class)) {
+        lv_obj_add_style(o, &st_list_btn, 0); lv_obj_add_style(o, &st_btn_pr, LV_STATE_PRESSED);
+    } else if (lv_obj_check_type(o, &lv_list_text_class)) {
+        lv_obj_add_style(o, &st_list_txt, 0);
+    } else if (lv_obj_check_type(o, &lv_textarea_class) || lv_obj_check_type(o, &lv_dropdown_class)) {
+        lv_obj_add_style(o, &st_ta, 0); lv_obj_add_style(o, &st_ta_focus, LV_STATE_FOCUSED);
+        lv_obj_add_style(o, &st_ta_cursor, (lv_style_selector_t)LV_PART_CURSOR | LV_STATE_FOCUSED);
+        lv_obj_add_style(o, &st_ta_ph, LV_PART_TEXTAREA_PLACEHOLDER);
     }
+}
+extern "C" void hx_theme_lvgl(const lv_font_t *font, const lv_font_t *key_font) {
+    const hx_theme_t *t = hx_th();
+    lv_color_t bg = lv_color_hex(t->bg), rail = lv_color_hex(t->rail), card = lv_color_hex(t->card), ln = lv_color_hex(t->line),
+               tx = lv_color_hex(t->text), dim = lv_color_hex(t->dim), mute = lv_color_hex(t->mute), acc = lv_color_hex(t->acc),
+               on = lv_color_hex(t->on_acc);
+    lv_color_t acc_tint = lv_color_mix(acc, card, 64);             // about 25 % accent over the card colour
+    lv_display_t *disp = lv_display_get_default();
+    if (!disp) return;
+    lv_theme_t *base = lv_theme_default_init(disp, acc, lv_color_hex(t->warn), true, font);   // dark mode: no button shadows
+
+    lv_style_init(&st_txt); lv_style_set_text_color(&st_txt, tx);
+    lv_style_init(&st_sb); lv_style_set_bg_color(&st_sb, ln); lv_style_set_bg_opa(&st_sb, LV_OPA_COVER);
+    lv_style_set_width(&st_sb, 4); lv_style_set_radius(&st_sb, 2);
+    lv_style_init(&st_btn); lv_style_set_bg_color(&st_btn, card); lv_style_set_bg_opa(&st_btn, LV_OPA_COVER);
+    lv_style_set_border_width(&st_btn, 1); lv_style_set_border_color(&st_btn, ln); lv_style_set_radius(&st_btn, 6);
+    lv_style_set_shadow_width(&st_btn, 0); lv_style_set_text_color(&st_btn, tx);
+    lv_style_init(&st_btn_pr); lv_style_set_bg_color(&st_btn_pr, acc_tint); lv_style_set_border_color(&st_btn_pr, acc);
+    lv_style_init(&st_kb); lv_style_set_bg_color(&st_kb, rail); lv_style_set_bg_opa(&st_kb, LV_OPA_COVER);
+    lv_style_set_border_width(&st_kb, 1); lv_style_set_border_side(&st_kb, LV_BORDER_SIDE_TOP); lv_style_set_border_color(&st_kb, acc);
+    lv_style_set_radius(&st_kb, 0); lv_style_set_pad_all(&st_kb, 8); lv_style_set_pad_gap(&st_kb, 6);
+    lv_style_init(&st_kb_key); lv_style_set_bg_color(&st_kb_key, card); lv_style_set_bg_opa(&st_kb_key, LV_OPA_COVER);
+    lv_style_set_text_color(&st_kb_key, tx); lv_style_set_border_width(&st_kb_key, 1); lv_style_set_border_color(&st_kb_key, ln);
+    lv_style_set_radius(&st_kb_key, 6); lv_style_set_shadow_width(&st_kb_key, 0); lv_style_set_text_font(&st_kb_key, key_font);
+    lv_style_init(&st_kb_key_pr); lv_style_set_bg_color(&st_kb_key_pr, acc); lv_style_set_text_color(&st_kb_key_pr, on);
+    lv_style_init(&st_kb_key_ck); lv_style_set_bg_color(&st_kb_key_ck, lv_color_mix(ln, card, 128)); lv_style_set_text_color(&st_kb_key_ck, acc);
+    lv_style_init(&st_mb); lv_style_set_bg_color(&st_mb, card); lv_style_set_bg_opa(&st_mb, LV_OPA_COVER);
+    lv_style_set_border_width(&st_mb, 1); lv_style_set_border_color(&st_mb, acc); lv_style_set_radius(&st_mb, 6);
+    lv_style_set_shadow_width(&st_mb, 0); lv_style_set_text_color(&st_mb, tx); lv_style_set_pad_all(&st_mb, 8);
+    lv_style_init(&st_mb_back); lv_style_set_bg_color(&st_mb_back, lv_color_black()); lv_style_set_bg_opa(&st_mb_back, LV_OPA_60);
+    lv_style_init(&st_track); lv_style_set_bg_color(&st_track, ln); lv_style_set_bg_opa(&st_track, LV_OPA_COVER);
+    lv_style_init(&st_acc_bg); lv_style_set_bg_color(&st_acc_bg, acc); lv_style_set_bg_opa(&st_acc_bg, LV_OPA_COVER);
+    lv_style_init(&st_knob); lv_style_set_bg_color(&st_knob, tx); lv_style_set_bg_opa(&st_knob, LV_OPA_COVER); lv_style_set_shadow_width(&st_knob, 0);
+    lv_style_init(&st_list); lv_style_set_bg_color(&st_list, card); lv_style_set_bg_opa(&st_list, LV_OPA_COVER);
+    lv_style_set_border_width(&st_list, 1); lv_style_set_border_color(&st_list, ln); lv_style_set_radius(&st_list, 6);
+    lv_style_set_text_color(&st_list, tx);
+    lv_style_init(&st_list_btn); lv_style_set_bg_color(&st_list_btn, card); lv_style_set_bg_opa(&st_list_btn, LV_OPA_COVER);
+    lv_style_set_text_color(&st_list_btn, tx); lv_style_set_border_width(&st_list_btn, 1); lv_style_set_border_side(&st_list_btn, LV_BORDER_SIDE_BOTTOM);
+    lv_style_set_border_color(&st_list_btn, ln); lv_style_set_radius(&st_list_btn, 0);
+    lv_style_init(&st_list_txt); lv_style_set_bg_color(&st_list_txt, rail); lv_style_set_text_color(&st_list_txt, dim);
+    lv_style_init(&st_ta); lv_style_set_bg_color(&st_ta, bg); lv_style_set_bg_opa(&st_ta, LV_OPA_COVER);
+    lv_style_set_border_width(&st_ta, 1); lv_style_set_border_color(&st_ta, ln); lv_style_set_radius(&st_ta, 6); lv_style_set_text_color(&st_ta, tx);
+    lv_style_init(&st_ta_focus); lv_style_set_border_color(&st_ta_focus, acc);
+    lv_style_init(&st_ta_cursor); lv_style_set_border_color(&st_ta_cursor, acc);
+    lv_style_init(&st_ta_ph); lv_style_set_text_color(&st_ta_ph, mute);
+    lv_style_init(&st_dd_sel); lv_style_set_bg_color(&st_dd_sel, acc); lv_style_set_text_color(&st_dd_sel, on);
+
+    s_lvth = *base;
+    lv_theme_set_parent(&s_lvth, base);
+    lv_theme_set_apply_cb(&s_lvth, lvth_apply);
+    lv_display_set_theme(disp, &s_lvth);
 }
