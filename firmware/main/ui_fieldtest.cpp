@@ -14,13 +14,19 @@
 #define LIST_MAX 100          // rows in the live sample list (newest first)
 #define CHART_N 60            // points in the SNR chart (the newest)
 #define CHART_MIN 10          // the x axis spans at least this many: a new session grows from the left
-#define CH_W 430              // chart plot size
-#define CH_H 128
+#define CH_W 460              // live chart plot size
+#define CH_H 204
 #define CH_PAD 4              // inside the plot: room for half a point marker at the edges
 #define CH_LO (-20 * 4)       // y range, dB x4
 #define CH_HI (15 * 4)
 #define TGT_MAX 50            // repeaters offered as targets
 #define MAP_DRAW_MAX 600      // points drawn per map redraw (thinned evenly past this)
+// The view covers the page area only (top bar and rail stay): header, then one face of FACE_W x FACE_H
+#define FACE_W 904
+#define FACE_H 482
+#define TILE_W 144            // six live tiles: 6 x 144 + 5 x 8 = FACE_W
+#define ROW_H 22              // sample list row
+#define LIST_ROWS 9           // rows on screen
 
 static uint32_t now32(void) { return (uint32_t)(esp_timer_get_time() / 1000); }
 static void seg_set(lv_obj_t **b, int n, int sel) {
@@ -149,7 +155,43 @@ extern "C" void ft_map_attach(lv_obj_t *view) {
     no_click(m_dots); lv_obj_add_flag(m_dots, LV_OBJ_FLAG_EVENT_BUBBLE);
     lv_obj_add_event_cb(m_dots, map_draw, LV_EVENT_DRAW_MAIN, NULL);
 }
-extern "C" void ft_map_view(double ox, double oy, int z) { m_ox = ox; m_oy = oy; m_z = z; }
+// Where the session's dots are in the current view, on an 8 px grid: map.cpp skips contact labels that would
+// cover them (and the legend). Rebuilt on every map relayout: one pass over the mirrored points.
+#define OCC_CELL 8
+#define OCC_COLS 80                                              // up to 640 x 560 px of map
+#define OCC_ROWS 70
+static uint8_t m_occ[OCC_ROWS][OCC_COLS / 8];
+static void occ_mark(int x1, int y1, int x2, int y2) {
+    x1 = LV_MAX(x1, 0) / OCC_CELL; y1 = LV_MAX(y1, 0) / OCC_CELL;
+    x2 = LV_MIN(x2 / OCC_CELL, OCC_COLS - 1); y2 = LV_MIN(y2 / OCC_CELL, OCC_ROWS - 1);
+    for (int r = y1; r <= y2; r++) for (int c = x1; c <= x2; c++) m_occ[r][c >> 3] |= (uint8_t)(1u << (c & 7));
+}
+extern "C" void ft_map_view(double ox, double oy, int z, int w, int h) {
+    m_ox = ox; m_oy = oy; m_z = z;
+    memset(m_occ, 0, sizeof m_occ);
+    if (!m_pt || !m_cnt || z < 0) return;
+    const double world = (double)(256 << z);
+    for (int i = 0; i < m_cnt; i++) {
+        const ftpt_t &p = m_pt[(m_head - m_cnt + i + 2 * FT_MAX_SAMPLES) % FT_MAX_SAMPLES];
+        double px = p.mx * world - ox, py = p.my * world - oy;
+        if (px < 0 && px + world < w) px += world; else if (px > w && px - world >= 0) px -= world;   // as map_draw
+        if (px < -8 || py < -8 || px > w + 8 || py > h + 8) continue;
+        occ_mark((int)px - 8, (int)py - 8, (int)px + 8, (int)py + 8);
+    }
+    if (m_have0) {                                               // start square
+        double px = m_x0 * world - ox, py = m_y0 * world - oy;
+        if (px > -10 && py > -10 && px < w + 10 && py < h + 10) occ_mark((int)px - 10, (int)py - 10, (int)px + 10, (int)py + 10);
+    }
+    if (m_leg && !lv_obj_has_flag(m_leg, LV_OBJ_FLAG_HIDDEN))    // the legend box covers labels under it
+        occ_mark(lv_obj_get_x(m_leg), lv_obj_get_y(m_leg), lv_obj_get_x(m_leg) + lv_obj_get_width(m_leg), lv_obj_get_y(m_leg) + lv_obj_get_height(m_leg));
+}
+extern "C" bool ft_map_busy(int x1, int y1, int x2, int y2) {
+    if (x2 < 0 || y2 < 0) return false;
+    x1 = LV_MAX(x1, 0) / OCC_CELL; y1 = LV_MAX(y1, 0) / OCC_CELL;
+    x2 = LV_MIN(x2 / OCC_CELL, OCC_COLS - 1); y2 = LV_MIN(y2 / OCC_CELL, OCC_ROWS - 1);
+    for (int r = y1; r <= y2; r++) for (int c = x1; c <= x2; c++) if (m_occ[r][c >> 3] & (1u << (c & 7))) return true;
+    return false;
+}
 static void mirror_pull(const ft_status_t &st) {
     if (!m_pt) {
         m_pt = (ftpt_t *)heap_caps_malloc(sizeof(ftpt_t) * FT_MAX_SAMPLES, MALLOC_CAP_SPIRAM);
@@ -199,7 +241,7 @@ static int16_t t_twin[TGT_MAX];          // another known repeater with the same
 EXT_RAM_BSS_ATTR static char t_opts[TGT_MAX * (HX_NAME_MAX + 16)];
 
 // ---- live ----
-static lv_obj_t *l_up, *l_dn, *l_line, *l_heard, *l_state, *l_val[6], *l_chart, *l_list, *l_empty, *l_csv, *b_pause;
+static lv_obj_t *l_val[6], *l_sub[6], *l_line, *l_heard, *l_state, *l_chart, *l_list, *l_empty, *l_csv, *b_pause;
 static lv_chart_series_t *l_s_up, *l_s_dn, *l_s_nr;
 static lv_obj_t *l_t0, *l_t1;                                   // chart x axis: time of the oldest / newest point shown
 static int32_t c_up[CHART_N], c_dn[CHART_N], c_nr[CHART_N];   // the chart's own point arrays (oldest first)
@@ -208,6 +250,7 @@ static uint32_t l_last = UINT32_MAX, l_seq = UINT32_MAX, l_gen;
 
 // ---- summary ----
 static lv_obj_t *u_val[8], *u_sub[8], *u_note, *u_chart, *u_t0, *u_t1;
+#define SUM_CW (FACE_W - 24 - 34)                              // summary chart plot width
 #define SUM_N 120                                               // summary chart points (a session is bucketed down to this)
 static int32_t u_lk[SUM_N], u_nr[SUM_N];
 static uint32_t u_seq = UINT32_MAX;
@@ -228,7 +271,7 @@ static lv_obj_t *sw_row(lv_obj_t *p, int y, const char *t, bool on) {
     if (on) lv_obj_add_state(sw, LV_STATE_CHECKED);
     lv_obj_set_ext_click_area(sw, 6);
     lv_obj_t *l = text(p, &hx_f16, C_TEXT, 80, y + 6, t);
-    one_line(l, 490);
+    one_line(l, 436);
     return sw;
 }
 static bool sw_on(lv_obj_t *sw) { return lv_obj_has_state(sw, LV_STATE_CHECKED); }
@@ -296,7 +339,7 @@ static void setup_check(void) {
     uint32_t a_tr = tr ? ft_trace_air_ms(2 * hops - 1, hs, st.sf, st.bw, st.cr) : 0, a_dc = hb ? ft_disc_air_ms(st.sf, st.bw, st.cr) : 0;
     double pct = ((double)a_tr / iv + (double)a_dc / (iv < 60 ? 60 : iv)) / 10.0;   // ms per s -> %
     int skip = 0, nodc = 0; ft_plan(a_tr, a_dc, iv, &skip, &nodc);
-    int o = (tr || hb) ? snprintf(b, sizeof b, "Each ping: %.2f s on air, about %.2f %% airtime. Cap: 1 %% of any 10 min.", (a_tr + a_dc) / 1000.0, pct)
+    int o = (tr || hb) ? snprintf(b, sizeof b, "Each ping: %.2f s on air, about %.2f %% airtime.\nCap: 1 %% of any 10 min.", (a_tr + a_dc) / 1000.0, pct)
                        : snprintf(b, sizeof b, "Pick at least one test.");
     if (o > 0 && (size_t)o < sizeof b) {
         char *q = b + o; size_t r = sizeof b - o; int k = 0;
@@ -344,40 +387,40 @@ static void start_cb(lv_event_t *) {
     setup_check();
 }
 static void build_setup(lv_obj_t *p) {
-    lv_obj_t *a = hud_card(p, 0, 0, 600, 430, "TARGET REPEATER", true);
-    s_dd = lv_dropdown_create(a); lv_obj_set_pos(s_dd, 0, 26); lv_obj_set_size(s_dd, 576, 48);
+    lv_obj_t *a = hud_card(p, 0, 0, 540, 416, "TARGET REPEATER", true);
+    s_dd = lv_dropdown_create(a); lv_obj_set_pos(s_dd, 0, 26); lv_obj_set_size(s_dd, 516, 48);
     lv_dropdown_set_options_static(s_dd, "");                    // not LVGL's "Option 1/2/3" before setup_targets()
     lv_obj_set_style_text_font(s_dd, &hx_f18, 0);
     lv_obj_t *dl = lv_dropdown_get_list(s_dd);                // rows at least 44 px tall to tap
     lv_obj_set_style_text_font(dl, &hx_f18, 0); lv_obj_set_style_text_line_space(dl, 24, 0); lv_obj_set_style_max_height(dl, 330, 0);
     lv_obj_add_event_cb(s_dd, setup_changed_cb, LV_EVENT_VALUE_CHANGED, NULL);
-    s_route = text(a, &hx_f14, C_DIM, 0, 82, ""); lv_obj_set_width(s_route, 576); lv_label_set_long_mode(s_route, LV_LABEL_LONG_MODE_WRAP);
+    s_route = text(a, &hx_f14, C_DIM, 0, 82, ""); lv_obj_set_width(s_route, 516); lv_label_set_long_mode(s_route, LV_LABEL_LONG_MODE_WRAP);
     hud_label(a, 0, 126, "TESTS");
     s_sw_tr = sw_row(a, 152, "Trace to the target: SNR both ways, hops, reply time", true);
-    s_sw_hb = sw_row(a, 196, "Who hears me: repeaters answer (max once a minute)", false);   // off by default: trace every 60 s stays under 1 %
+    s_sw_hb = sw_row(a, 196, "Who hears me: which repeaters answer (1 a minute)", false);   // off by default: trace every 60 s stays under 1 %
     s_sw_gps = sw_row(a, 240, "Hold pings while GPS has no fix", true);
     lv_obj_t *sws[3] = {s_sw_tr, s_sw_hb, s_sw_gps};
     for (int i = 0; i < 3; i++) lv_obj_add_event_cb(sws[i], setup_changed_cb, LV_EVENT_VALUE_CHANGED, NULL);
     lv_obj_t *pv = text(a, &hx_f14, C_DIM, 0, 300, "Privacy: GPS positions from a test stay on this device (screen, SD card). They only leave it if you "
                                                   "download the CSV from the signed-in web dashboard. Nothing about the test is put in your adverts.");
-    lv_obj_set_width(pv, 576); lv_label_set_long_mode(pv, LV_LABEL_LONG_MODE_WRAP);
+    lv_obj_set_width(pv, 516); lv_label_set_long_mode(pv, LV_LABEL_LONG_MODE_WRAP);
 
-    lv_obj_t *b = hud_card(p, 620, 0, 364, 430, "SCHEDULE", true);
+    lv_obj_t *b = hud_card(p, 552, 0, 352, 416, "SCHEDULE", true);
     hud_label(b, 0, 28, "PING EVERY");
     static const char *ivt[4] = {"30 s", "60 s", "2 min", "5 min"};
-    for (int i = 0; i < 4; i++) s_iv[i] = button(b, i * 88, 54, 80, 48, ivt[i], iv_cb, (void *)(intptr_t)i, false);
+    for (int i = 0; i < 4; i++) s_iv[i] = button(b, i * 84, 54, 76, 48, ivt[i], iv_cb, (void *)(intptr_t)i, false);
     hud_label(b, 0, 118, "STOP AFTER");
     static const char *dut[5] = {"15 min", "30 min", "1 h", "2 h", "4 h"};
     for (int i = 0; i < 5; i++) {
-        s_du[i] = button(b, i * 70, 144, 64, 48, dut[i], du_cb, (void *)(intptr_t)i, false);
-        lv_obj_set_style_text_font(lv_obj_get_child(s_du[i], 0), &hx_f16, 0);
+        s_du[i] = button(b, i * 67, 144, 61, 48, dut[i], du_cb, (void *)(intptr_t)i, false);
+        lv_obj_set_style_text_font(lv_obj_get_child(s_du[i], 0), &hx_f14, 0);
     }
     seg_set(s_iv, 4, s_ivs); seg_set(s_du, 5, s_dus);
-    s_est = text(b, &hx_f14, C_TEXT, 0, 214, ""); lv_obj_set_width(s_est, 344); lv_label_set_long_mode(s_est, LV_LABEL_LONG_MODE_WRAP);
-    s_sd = text(b, &hx_f14, C_DIM, 0, 330, ""); lv_obj_set_width(s_sd, 344); lv_label_set_long_mode(s_sd, LV_LABEL_LONG_MODE_WRAP);
+    s_est = text(b, &hx_f14, C_TEXT, 0, 210, ""); lv_obj_set_width(s_est, 328); lv_label_set_long_mode(s_est, LV_LABEL_LONG_MODE_WRAP);
+    s_sd = text(b, &hx_f14, C_DIM, 0, 336, ""); lv_obj_set_width(s_sd, 328); lv_label_set_long_mode(s_sd, LV_LABEL_LONG_MODE_WRAP);
 
-    s_why = text(p, &hx_f16, C_WARN, 0, 456, ""); lv_obj_set_width(s_why, 740); lv_label_set_long_mode(s_why, LV_LABEL_LONG_MODE_WRAP);
-    s_start = button(p, 784, 440, 200, 60, LV_SYMBOL_PLAY "  Start test", start_cb, NULL, true);
+    s_why = text(p, &hx_f16, C_WARN, 0, 434, ""); lv_obj_set_width(s_why, 680); lv_label_set_long_mode(s_why, LV_LABEL_LONG_MODE_WRAP);
+    s_start = button(p, FACE_W - 200, 426, 200, 56, LV_SYMBOL_PLAY "  Start test", start_cb, NULL, true);
     lv_obj_set_style_bg_color(s_start, C_LINE, LV_STATE_DISABLED);           // label colour follows in setup_check
 }
 
@@ -419,24 +462,26 @@ static lv_obj_t *snr_chart(lv_obj_t *p, int x, int y, int w, int h) {
     for (int i = 0; i < 4; i++) text(p, &hx_mono12, C_MUTE, x, y + CH_PAD + (CH_HI / 4 - yl[i].db) * (h - 2 * CH_PAD) / ((CH_HI - CH_LO) / 4) - 7, yl[i].t);
     return c;
 }
+// Live face (FACE_W x FACE_H): a row of six tiles, the SNR chart and the sample list, then the status lines and the
+// buttons along the bottom (the approved field test mock).
+enum { T_UP, T_DN, T_SUCC, T_EL, T_DIST, T_NEXT };
 static void build_live(lv_obj_t *p) {
-    lv_obj_t *a = hud_card(p, 0, 0, 480, 220, "LAST PING", true);
-    lv_obj_t *c1 = text(a, &hx_ox14, C_DIM, 0, 26, "UP \xC2\xB7 THEY HEAR ME"); lv_obj_set_style_text_letter_space(c1, 2, 0);
-    lv_obj_t *c2 = text(a, &hx_ox14, C_DIM, 230, 26, "DOWN \xC2\xB7 I HEAR THEM"); lv_obj_set_style_text_letter_space(c2, 2, 0);
-    l_up = text(a, &hx_ox32, C_MUTE, 0, 46, "-"); l_dn = text(a, &hx_ox32, C_MUTE, 230, 46, "-");
-    text(a, &hx_f14, C_DIM, 0, 86, "dB SNR"); text(a, &hx_f14, C_DIM, 230, 86, "dB SNR");
-    l_line = text(a, &hx_mono14, C_TEXT, 0, 112, ""); one_line(l_line, 456);
-    l_heard = text(a, &hx_f14, C_DIM, 0, 136, ""); one_line(l_heard, 456);
-    l_state = text(a, &hx_f16, C_ACC, 0, 166, ""); one_line(l_state, 456);
+    static const char *cap[6] = {"UP", "DOWN", "SUCCESS", "ELAPSED", "FROM START", "NEXT PING"};
+    static const char *sub[6] = {"they hear me", "I hear them", "", "", "", ""};
+    static const char *unit[6] = {"dB", "dB", NULL, NULL, "mi", NULL};
+    for (int i = 0; i < 6; i++) {
+        lv_obj_t *t = hud_card(p, i * (TILE_W + 8), 0, TILE_W, 104, cap[i], true);
+        lv_obj_t *row = plain(t, 0, 20, TILE_W - 24, 42);                // value, then its unit on the same baseline
+        lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW); lv_obj_set_flex_align(row, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_END);
+        lv_obj_set_style_pad_column(row, 4, 0);
+        l_val[i] = text(row, &hx_ox32, i < 2 ? C_MUTE : C_TEXT, 0, 0, "-");
+        if (unit[i]) { lv_obj_t *u = text(row, &hx_f14, C_DIM, 0, 0, unit[i]); lv_obj_set_style_pad_bottom(u, 6, 0); }
+        l_sub[i] = text(t, &hx_f14, C_DIM, 0, 62, sub[i]); one_line(l_sub[i], TILE_W - 24);
+    }
 
-    lv_obj_t *s = hud_card(p, 0, 230, 480, 150, NULL, true);
-    static const char *cap[6] = {"SUCCESS", "SAMPLES", "ELAPSED", "DISTANCE", "NEXT PING", "AIR 10 MIN"};
-    for (int i = 0; i < 6; i++) l_val[i] = cell(s, (i % 3) * 153, (i / 3) * 66, cap[i], &hx_ox24);
-    l_csv = text(p, &hx_f14, C_DIM, 0, 392, ""); lv_obj_set_width(l_csv, 480); lv_label_set_long_mode(l_csv, LV_LABEL_LONG_MODE_WRAP);
-
-    lv_obj_t *ch = hud_card(p, 500, 0, 484, 200, "SNR OVER TIME", true);
-    text(ch, &hx_ox14, C_ACC, 262, 0, "UP"); text(ch, &hx_ox14, C_SOFT, 298, 0, "DOWN");   // legend in the series colours
-    text(ch, &hx_f14, C_BAD, 354, 0, LV_SYMBOL_MINUS); text(ch, &hx_ox14, C_DIM, 372, 0, "NO REPLY");   // marks along the bottom
+    lv_obj_t *ch = hud_card(p, 0, 112, 520, 274, "SNR OVER TIME", true);
+    text(ch, &hx_ox14, C_ACC, 274, 0, "UP"); text(ch, &hx_ox14, C_SOFT, 310, 0, "DOWN");   // legend in the series colours
+    text(ch, &hx_f14, C_BAD, 366, 0, LV_SYMBOL_MINUS); text(ch, &hx_ox14, C_DIM, 384, 0, "NO REPLY");   // marks along the bottom
     l_chart = snr_chart(ch, 0, 24, CH_W, CH_H);
     l_s_nr = lv_chart_add_series(l_chart, C_BAD, LV_CHART_AXIS_PRIMARY_Y);
     l_s_dn = lv_chart_add_series(l_chart, C_SOFT, LV_CHART_AXIS_PRIMARY_Y);
@@ -448,18 +493,26 @@ static void build_live(lv_obj_t *p) {
     l_t1 = text(ch, &hx_mono12, C_MUTE, 34 + CH_W - 120, 24 + CH_H + 6, ""); lv_obj_set_width(l_t1, 120);
     lv_obj_set_style_text_align(l_t1, LV_TEXT_ALIGN_RIGHT, 0);
 
-    lv_obj_t *lc = hud_card(p, 500, 210, 484, 220, "SAMPLES \xC2\xB7 NEWEST FIRST", true);
+    // sample list: whole rows only (its height is a multiple of the row height, and scrolling snaps to rows)
+    lv_obj_t *lc = hud_card(p, 528, 112, 376, 274, "SAMPLES \xC2\xB7 NEWEST FIRST", true);
+    text(lc, &hx_mono14, C_MUTE, 0, 24, "#    TIME        UP  DOWN     MI HRD");
     l_list = lv_obj_create(lc);
-    lv_obj_remove_style_all(l_list); lv_obj_set_pos(l_list, 0, 24); lv_obj_set_size(l_list, 464, 172);
-    lv_obj_set_flex_flow(l_list, LV_FLEX_FLOW_COLUMN); lv_obj_set_style_pad_row(l_list, 2, 0);
+    lv_obj_remove_style_all(l_list); lv_obj_set_pos(l_list, 0, 46); lv_obj_set_size(l_list, 352, ROW_H * LIST_ROWS);
+    lv_obj_set_flex_flow(l_list, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_scroll_dir(l_list, LV_DIR_VER); lv_obj_add_flag(l_list, LV_OBJ_FLAG_SCROLLABLE);
-    l_empty = text(lc, &hx_f14, C_DIM, 0, 30, "No samples yet. The first ping goes out right away (or when GPS has a fix).");
-    lv_obj_set_width(l_empty, 464); lv_label_set_long_mode(l_empty, LV_LABEL_LONG_MODE_WRAP);
+    lv_obj_set_scroll_snap_y(l_list, LV_SCROLL_SNAP_START);
+    l_empty = text(lc, &hx_f14, C_DIM, 0, 50, "No samples yet. The first ping goes out right away (or when GPS has a fix).");
+    lv_obj_set_width(l_empty, 352); lv_label_set_long_mode(l_empty, LV_LABEL_LONG_MODE_WRAP);
 
-    b_pause = button(p, 0, 440, 180, 60, LV_SYMBOL_PAUSE "  Pause", pause_cb, NULL, false);
-    lv_obj_t *bs = button(p, 196, 440, 180, 60, LV_SYMBOL_STOP "  Stop", stop_cb, NULL, false);
-    lv_obj_set_style_text_color(lv_obj_get_child(bs, 0), C_BAD, 0);
-    button(p, 804, 440, 180, 60, LV_SYMBOL_GPS "  Map", map_cb, NULL, false);
+    l_state = text(p, &hx_f16, C_ACC, 0, 396, ""); one_line(l_state, 398);
+    l_line = text(p, &hx_mono12, C_TEXT, 0, 419, ""); one_line(l_line, 398);
+    l_heard = text(p, &hx_f14, C_DIM, 0, 438, ""); one_line(l_heard, 398);
+    l_csv = text(p, &hx_f14, C_DIM, 0, 459, ""); one_line(l_csv, 398);
+
+    button(p, 410, 418, 170, 56, LV_SYMBOL_GPS "  Show on map", map_cb, NULL, false);
+    b_pause = button(p, 592, 418, 150, 56, LV_SYMBOL_PAUSE "  Pause", pause_cb, NULL, false);
+    lv_obj_t *bs = button(p, 754, 418, 150, 56, LV_SYMBOL_STOP "  Stop", stop_cb, NULL, false);
+    lv_obj_set_style_border_color(bs, C_BAD, 0); lv_obj_set_style_text_color(bs, C_BAD, 0);   // ends the session: red outline
 }
 static void q1(char *o, size_t n, int v4) { snprintf(o, n, "%+.1f", v4 / 4.0); }
 static void when(char *o, size_t n, const ft_sample_t *s) {
@@ -471,17 +524,19 @@ static void dur(char *o, size_t n, uint32_t s) {
     else snprintf(o, n, "%lu:%02lu", (unsigned long)(s / 60), (unsigned long)(s % 60));
 }
 static void list_add(const ft_sample_t *s, const ft_status_t &st) {
-    char w[16], snr[24] = "", d[16] = "", hb[12] = "", row[96];
+    // columns line up with the header in build_live: # TIME UP DOWN MI HRD (mono font)
+    char w[16], snr[16], d[12] = "-", hb[8] = "", row[80];
     when(w, sizeof w, s);
-    if (s->trace == FT_TR_OK) { char a[8], b[8]; q1(a, sizeof a, s->up4); q1(b, sizeof b, s->down4); snprintf(snr, sizeof snr, "%s/%s", a, b); }
-    else if (s->trace == FT_TR_NOROUTE) snprintf(snr, sizeof snr, "no route");
-    else if (s->tests & FT_T_TRACE) snprintf(snr, sizeof snr, "-");
-    if (s->fix && st.have_start) snprintf(d, sizeof d, "%.2f mi", ft_dist_mi(st.lat0, st.lon0, s->lat, s->lon));
-    else if (!s->fix) snprintf(d, sizeof d, "no fix");
-    if (s->heard_total != 0xFF) snprintf(hb, sizeof hb, "heard %u", s->heard_total);
-    snprintf(row, sizeof row, "#%-4lu %s %-8s %-11s %-8s %s", (unsigned long)s->idx, w, s->ok ? "OK" : "NO REPLY", snr, d, hb);
+    int v;
+    if (s->trace == FT_TR_OK) { char a[8], b[8]; q1(a, sizeof a, s->up4); q1(b, sizeof b, s->down4); snprintf(snr, sizeof snr, "%5s %5s", a, b); }
+    else if (s->ok && ft_link4(s, &v)) { char a[8]; q1(a, sizeof a, v); snprintf(snr, sizeof snr, "%5s %5s", a, "-"); }   // who hears me: best answer
+    else snprintf(snr, sizeof snr, "%-11s", s->trace == FT_TR_NOROUTE ? "no route" : "no reply");
+    if (s->fix && st.have_start) snprintf(d, sizeof d, "%.2f", ft_dist_mi(st.lat0, st.lon0, s->lat, s->lon));
+    if (s->heard_total != 0xFF) snprintf(hb, sizeof hb, "%u", s->heard_total);
+    snprintf(row, sizeof row, "%-4lu %-8s %s %6s %3s", (unsigned long)s->idx, w, snr, d, hb);
     lv_obj_t *l = text(l_list, &hx_mono14, s->ok ? C_TEXT : C_DIM, 0, 0, row);
-    int v; if (s->ok && ft_link4(s, &v)) text_color_if(l, snr_color(v / 4.0f));
+    lv_obj_set_height(l, ROW_H); lv_obj_set_style_pad_top(l, 2, 0);
+    if (s->ok && ft_link4(s, &v)) text_color_if(l, snr_color(v / 4.0f));
     lv_obj_move_to_index(l, 0);
     uint32_t n = lv_obj_get_child_count(l_list);
     if (n > LIST_MAX) lv_obj_delete(lv_obj_get_child(l_list, (int32_t)n - 1));
@@ -537,12 +592,12 @@ static void live_tick(const ft_status_t &st, const hx_status_t &hs) {
     char b[160];
     const ft_sample_t &s = st.last;
     if (s.idx && s.trace == FT_TR_OK) {
-        q1(b, sizeof b, s.up4); set_text_if(l_up, b); text_color_if(l_up, snr_color(s.up4 / 4.0f));
-        q1(b, sizeof b, s.down4); set_text_if(l_dn, b); text_color_if(l_dn, snr_color(s.down4 / 4.0f));
+        q1(b, sizeof b, s.up4); set_text_if(l_val[T_UP], b); text_color_if(l_val[T_UP], snr_color(s.up4 / 4.0f));
+        q1(b, sizeof b, s.down4); set_text_if(l_val[T_DN], b); text_color_if(l_val[T_DN], snr_color(s.down4 / 4.0f));
         char r[16] = "-"; if (s.rssi != INT16_MIN) snprintf(r, sizeof r, "%d dBm", s.rssi);
         snprintf(b, sizeof b, "RSSI %s \xC2\xB7 %u hop%s \xC2\xB7 reply %u ms", r, s.hops, s.hops == 1 ? "" : "s", s.rtt_ms);
     } else {
-        set_text_if(l_up, "-"); set_text_if(l_dn, "-"); text_color_if(l_up, C_MUTE); text_color_if(l_dn, C_MUTE);
+        for (int i = T_UP; i <= T_DN; i++) { set_text_if(l_val[i], "-"); text_color_if(l_val[i], C_MUTE); }
         snprintf(b, sizeof b, "%s", !s.idx ? "Waiting for the first ping" : !(s.tests & FT_T_TRACE) && s.trace != FT_TR_NOROUTE ? "No trace this ping" :
                                   s.trace == FT_TR_NOROUTE ? "Can't trace that route (too long)" : s.trace == FT_TR_NOTSENT ? "Trace didn't go out" : "No reply from the target");
     }
@@ -552,7 +607,7 @@ static void live_tick(const ft_status_t &st, const hx_status_t &hs) {
         for (int i = 0; i < s.heard_n && o < sizeof b - 24; i++) {
             const char *nm = reach_hash_name(s.heard[i], 2);
             char q[8], sn[16] = ""; q1(q, sizeof q, s.heard_up4[i]);
-            if (nm) { snprintf(sn, sizeof sn, "%.12s", nm); for (size_t e = strlen(sn); e && sn[e - 1] == ' '; e--) sn[e - 1] = 0; strlcat(sn, " ", sizeof sn); }
+            if (nm) { snprintf(sn, sizeof sn, "%.12s", nm); ft_utf8_trim(sn); for (size_t e = strlen(sn); e && sn[e - 1] == ' '; e--) sn[e - 1] = 0; strlcat(sn, " ", sizeof sn); }
             int k = snprintf(b + o, sizeof b - o, "%s %s%02X%02X %s", i ? "," : "", sn, s.heard[i][0], s.heard[i][1], q);
             if (k < 0 || (size_t)k >= sizeof b - o) break;
             o += (size_t)k;
@@ -570,23 +625,26 @@ static void live_tick(const ft_status_t &st, const hx_status_t &hs) {
     else snprintf(b, sizeof b, "Pinging...");
     set_text_if(l_state, b);
     text_color_if(l_state, st.state == FT_PAUSED || st.wait ? C_WARN : C_ACC);
-    // stats
+    // tiles
     if (st.n) snprintf(b, sizeof b, "%lu%%", (unsigned long)((st.ok * 100 + st.n / 2) / st.n)); else snprintf(b, sizeof b, "-");
-    set_text_if(l_val[0], b);
-    text_color_if(l_val[0], !st.n ? C_TEXT : st.ok * 10 >= st.n * 8 ? C_GOOD : st.ok * 2 >= st.n ? C_WARN : C_BAD);
-    snprintf(b, sizeof b, "%lu", (unsigned long)st.n); set_text_if(l_val[1], b);
-    dur(b, sizeof b, st.el_s); set_text_if(l_val[2], b);
-    if (st.have_start) snprintf(b, sizeof b, "%.2f mi", st.dist_mi); else snprintf(b, sizeof b, "-");
-    set_text_if(l_val[3], b);
+    set_text_if(l_val[T_SUCC], b);
+    text_color_if(l_val[T_SUCC], !st.n ? C_TEXT : st.ok * 10 >= st.n * 8 ? C_GOOD : st.ok * 2 >= st.n ? C_WARN : C_BAD);
+    snprintf(b, sizeof b, "%lu of %lu back", (unsigned long)st.ok, (unsigned long)st.n); set_text_if(l_sub[T_SUCC], st.n ? b : "no pings yet");
+    dur(b, sizeof b, st.el_s); set_text_if(l_val[T_EL], b);
+    snprintf(b, sizeof b, "%lu sample%s", (unsigned long)st.n, st.n == 1 ? "" : "s"); set_text_if(l_sub[T_EL], b);
+    if (st.have_start) snprintf(b, sizeof b, "%.2f", st.dist_mi); else snprintf(b, sizeof b, "-");
+    set_text_if(l_val[T_DIST], b);
+    if (hs.gps_fix) snprintf(b, sizeof b, "GPS \xC2\xB7 %u sats", hs.sats); else snprintf(b, sizeof b, hs.gps_data ? "no GPS fix" : "no GPS data");
+    set_text_if(l_sub[T_DIST], b); text_color_if(l_sub[T_DIST], hs.gps_fix ? C_DIM : C_WARN);
     if (st.state == FT_RUN && st.next_s) snprintf(b, sizeof b, "%lu s", (unsigned long)st.next_s); else snprintf(b, sizeof b, "-");
-    set_text_if(l_val[4], b);
-    snprintf(b, sizeof b, "%.2f%%", st.air_ms / 6000.0); set_text_if(l_val[5], b);
-    text_color_if(l_val[5], st.air_ms > FT_AIR_BUDGET_MS * 8 / 10 ? C_WARN : C_TEXT);
+    set_text_if(l_val[T_NEXT], b);
+    snprintf(b, sizeof b, "air %.2f %%", st.air_ms / 6000.0); set_text_if(l_sub[T_NEXT], b);   // last 10 min (cap 1 %)
+    text_color_if(l_sub[T_NEXT], st.air_ms > FT_AIR_BUDGET_MS * 8 / 10 ? C_WARN : C_DIM);
     // CSV
     if (st.sd == FT_SD_OK) snprintf(b, sizeof b, "CSV %s: %lu saved", st.file, (unsigned long)st.written);
-    else if (st.sd == FT_SD_NOCARD) snprintf(b, sizeof b, "No SD card: samples are kept on screen only (newest %d).", FT_MAX_SAMPLES);
-    else if (st.sd == FT_SD_FULL) snprintf(b, sizeof b, "SD card full (or the CSV reached 2 MB): no longer saving. Rows so far are kept.");
-    else if (st.sd == FT_SD_ERR) snprintf(b, sizeof b, "SD card write failed (card removed?): no longer saving. Rows so far are kept.");
+    else if (st.sd == FT_SD_NOCARD) snprintf(b, sizeof b, "No SD card: kept on screen only (newest %d)", FT_MAX_SAMPLES);
+    else if (st.sd == FT_SD_FULL) snprintf(b, sizeof b, "SD card full or CSV at 2 MB: not saving now");
+    else if (st.sd == FT_SD_ERR) snprintf(b, sizeof b, "SD card write failed (removed?): not saving");
     else snprintf(b, sizeof b, "Preparing the CSV...");
     set_text_if(l_csv, b);
     set_text_if(lv_obj_get_child(b_pause, 0), st.state == FT_PAUSED ? LV_SYMBOL_PLAY "  Resume" : LV_SYMBOL_PAUSE "  Pause");
@@ -595,26 +653,26 @@ static void live_tick(const ft_status_t &st, const hx_status_t &hs) {
 // ---------- summary face ----------
 static void new_cb(lv_event_t *) { o_want_setup = true; u_seq = UINT32_MAX; setup_targets(); setup_check(); }
 static void build_sum(lv_obj_t *p) {
-    lv_obj_t *c = hud_card(p, 0, 0, 984, 430, "SESSION SUMMARY", true);
+    lv_obj_t *c = hud_card(p, 0, 0, FACE_W, 416, "SESSION SUMMARY", true);
     static const char *cap[8] = {"SAMPLES", "SUCCESS", "MEDIAN UP", "MEDIAN DOWN", "BEST POINT", "WEAKEST REPLY", "FARTHEST REPLY", "DURATION"};
     for (int i = 0; i < 8; i++) {
-        int x = (i % 4) * 240, y = 28 + (i / 4) * 108;
+        int x = (i % 4) * 222, y = 26 + (i / 4) * 102;
         u_val[i] = cell(c, x, y, cap[i], &hx_ox32);
-        u_sub[i] = text(c, &hx_f14, C_DIM, x, y + 62, ""); lv_obj_set_width(u_sub[i], 228); lv_label_set_long_mode(u_sub[i], LV_LABEL_LONG_MODE_WRAP);
+        u_sub[i] = text(c, &hx_f14, C_DIM, x, y + 62, ""); lv_obj_set_width(u_sub[i], 212); lv_label_set_long_mode(u_sub[i], LV_LABEL_LONG_MODE_WRAP);
     }
     // the whole session: the weaker way of each reply (or the best "who hears me" answer), no replies along the bottom
-    hud_label(c, 0, 244, "LINK OVER THE SESSION");
-    text(c, &hx_ox14, C_ACC, 700, 244, "WEAKER WAY"); text(c, &hx_f14, C_BAD, 816, 244, LV_SYMBOL_MINUS); text(c, &hx_ox14, C_DIM, 834, 244, "NO REPLY");
-    u_chart = snr_chart(c, 0, 266, 926, 84);
+    hud_label(c, 0, 230, "LINK OVER THE SESSION");
+    text(c, &hx_ox14, C_ACC, 620, 230, "WEAKER WAY"); text(c, &hx_f14, C_BAD, 736, 230, LV_SYMBOL_MINUS); text(c, &hx_ox14, C_DIM, 754, 230, "NO REPLY");
+    u_chart = snr_chart(c, 0, 252, SUM_CW, 76);
     lv_chart_series_t *nr = lv_chart_add_series(u_chart, C_BAD, LV_CHART_AXIS_PRIMARY_Y);
     lv_chart_series_t *lk = lv_chart_add_series(u_chart, C_ACC, LV_CHART_AXIS_PRIMARY_Y);
     for (int i = 0; i < SUM_N; i++) u_lk[i] = u_nr[i] = LV_CHART_POINT_NONE;
     lv_chart_set_series_ext_y_array(u_chart, lk, u_lk); lv_chart_set_series_ext_y_array(u_chart, nr, u_nr);
-    u_t0 = text(c, &hx_mono12, C_MUTE, 34, 352, "");
-    u_t1 = text(c, &hx_mono12, C_MUTE, 34 + 926 - 120, 352, ""); lv_obj_set_width(u_t1, 120); lv_obj_set_style_text_align(u_t1, LV_TEXT_ALIGN_RIGHT, 0);
-    u_note = text(c, &hx_f16, C_TEXT, 0, 372, ""); lv_obj_set_width(u_note, 960); lv_label_set_long_mode(u_note, LV_LABEL_LONG_MODE_WRAP);
-    button(p, 0, 440, 200, 60, LV_SYMBOL_GPS "  Show on map", map_cb, NULL, false);
-    button(p, 784, 440, 200, 60, LV_SYMBOL_PLUS "  New test", new_cb, NULL, true);
+    u_t0 = text(c, &hx_mono12, C_MUTE, 34, 330, "");
+    u_t1 = text(c, &hx_mono12, C_MUTE, 34 + SUM_CW - 120, 330, ""); lv_obj_set_width(u_t1, 120); lv_obj_set_style_text_align(u_t1, LV_TEXT_ALIGN_RIGHT, 0);
+    u_note = text(c, &hx_f14, C_TEXT, 0, 350, ""); lv_obj_set_width(u_note, FACE_W - 24); lv_label_set_long_mode(u_note, LV_LABEL_LONG_MODE_WRAP);
+    button(p, 0, 426, 200, 56, LV_SYMBOL_GPS "  Show on map", map_cb, NULL, false);
+    button(p, FACE_W - 200, 426, 200, 56, LV_SYMBOL_PLUS "  New test", new_cb, NULL, true);
 }
 static void sum_point(int i, const ft_sample_t *s, const ft_status_t &st, float db) {
     char b[64], w[16], d[16] = "";
@@ -707,22 +765,26 @@ static void tick_cb(lv_timer_t *) {
     else if (face == 2) sum_tick(st);
     else { static uint32_t last; if (now32() - last > 1000) { last = now32(); setup_check(); } }
 }
+// Leaving through the rail closes the view (it covers the page area only, so the rail and top bar still work)
+static void nav_close_cb(lv_event_t *) { if (o_ov && !lv_obj_has_flag(o_ov, LV_OBJ_FLAG_HIDDEN)) close_cb(NULL); }
 static void build(void) {
     o_ov = lv_obj_create(lv_layer_top());
     lv_obj_remove_style_all(o_ov);
-    lv_obj_set_pos(o_ov, 0, 0); lv_obj_set_size(o_ov, 1024, 600);
+    lv_obj_set_pos(o_ov, RAIL_W, TOP_H); lv_obj_set_size(o_ov, CONTENT_W, CONTENT_H);
     lv_obj_set_style_bg_color(o_ov, C_BG, 0); lv_obj_set_style_bg_opa(o_ov, LV_OPA_COVER, 0);
     lv_obj_add_flag(o_ov, LV_OBJ_FLAG_CLICKABLE);                   // swallow taps: nothing under it reacts
     lv_obj_remove_flag(o_ov, LV_OBJ_FLAG_SCROLLABLE);
-    o_title = text(o_ov, &hx_ox24, C_TEXT, 20, 14, "FIELD TEST");
+    o_title = text(o_ov, &hx_ox24, C_TEXT, 12, 6, "FIELD TEST");
     lv_obj_set_style_text_letter_space(o_title, 2, 0);
-    o_sub = text(o_ov, &hx_f14, C_DIM, 20, 46, ""); one_line(o_sub, 860);
-    lv_obj_t *x = button(o_ov, 900, 12, 104, 52, LV_SYMBOL_CLOSE "  Close", close_cb, NULL, false);
+    o_sub = text(o_ov, &hx_f14, C_DIM, 12, 36, ""); one_line(o_sub, 780);
+    lv_obj_t *x = button(o_ov, CONTENT_W - 12 - 104, 6, 104, 48, LV_SYMBOL_CLOSE "  Close", close_cb, NULL, false);
     lv_obj_set_style_text_font(lv_obj_get_child(x, 0), &hx_f16, 0);
-    v_setup = plain(o_ov, 20, 80, 984, 510); build_setup(v_setup);
-    v_live = plain(o_ov, 20, 80, 984, 510); build_live(v_live);
-    v_sum = plain(o_ov, 20, 80, 984, 510); build_sum(v_sum);
+    const int fy = CONTENT_H - 8 - FACE_H;                         // faces sit under the header
+    v_setup = plain(o_ov, 12, fy, FACE_W, FACE_H); build_setup(v_setup);
+    v_live = plain(o_ov, 12, fy, FACE_W, FACE_H); build_live(v_live);
+    v_sum = plain(o_ov, 12, fy, FACE_W, FACE_H); build_sum(v_sum);
     lv_obj_add_flag(v_live, LV_OBJ_FLAG_HIDDEN); lv_obj_add_flag(v_sum, LV_OBJ_FLAG_HIDDEN);
+    for (int i = 0; i < P_COUNT; i++) if (s_nav[i]) lv_obj_add_event_cb(s_nav[i], nav_close_cb, LV_EVENT_CLICKED, NULL);
     o_tm = lv_timer_create(tick_cb, 250, NULL);
 }
 extern "C" void ft_ui_open(void) {

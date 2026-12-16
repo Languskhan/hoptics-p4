@@ -160,24 +160,37 @@ static inline void ft_stats(const ft_sample_t *s, int n, bool have0, int32_t lat
     o->dur_s = s[n - 1].el_s;
 }
 
+// Drop a UTF-8 character left incomplete at the end of s (after a "%.12s" or a truncating snprintf), so a label
+// never ends in half a character. A whole character at the end stays.
+static inline void ft_utf8_trim(char *s) {
+    size_t o = strlen(s), j = o;
+    while (j > 0 && ((unsigned char)s[j - 1] & 0xC0) == 0x80) j--;
+    if (j > 0 && (unsigned char)s[j - 1] >= 0xC0) {
+        unsigned char l = (unsigned char)s[j - 1];
+        size_t len = l >= 0xF0 ? 4 : l >= 0xE0 ? 3 : 2;
+        if (o - (j - 1) < len) s[j - 1] = 0;
+    } else if (j < o && (j == 0 || (unsigned char)s[j - 1] < 0x80)) s[j] = 0;   // stray continuation bytes
+}
+
 // ---------------- CSV ----------------
-// Text field: always quoted, quotes doubled, control characters dropped, and a leading = + - @ (or tab/CR) gets a
-// ' in front so a spreadsheet never runs a mesh name as a formula. Returns false if it had to be cut short.
+// Text field: always quoted, quotes doubled, control characters dropped, and a leading = + - @ (after any dropped
+// control characters) gets a ' in front so a spreadsheet never runs a mesh name as a formula. Returns false if it had to be cut short.
 static inline bool ft_csv_text(char *out, size_t cap, const char *in) {
     if (cap < 3) { if (cap) out[0] = 0; return false; }
     size_t o = 0; bool full = true;
     out[o++] = '"';
-    if (in && (in[0] == '=' || in[0] == '+' || in[0] == '-' || in[0] == '@')) out[o++] = '\'';
     for (const unsigned char *p = (const unsigned char *)(in ? in : ""); *p; p++) {
         if (*p < 0x20 || *p == 0x7F) continue;
-        size_t need = *p == '"' ? 2 : 1;
+        // the first character actually written decides (a dropped control character in front must not hide a '=')
+        bool formula = o == 1 && (*p == '=' || *p == '+' || *p == '-' || *p == '@');
+        size_t need = (*p == '"' ? 2 : 1) + (formula ? 1 : 0);
         if (o + need + 2 > cap) { full = false; break; }           // room for the closing quote and NUL
+        if (formula) out[o++] = '\'';
         if (*p == '"') out[o++] = '"';
         out[o++] = (char)*p;
     }
     // never leave half a UTF-8 sequence at a cut
-    if (!full) while (o > 1 && ((unsigned char)out[o - 1] & 0xC0) == 0x80) o--;
-    if (!full && o > 1 && ((unsigned char)out[o - 1] & 0xC0) == 0xC0) o--;
+    if (!full) { out[o] = 0; ft_utf8_trim(out + 1); o = 1 + strlen(out + 1); }
     out[o++] = '"'; out[o] = 0;
     return full;
 }

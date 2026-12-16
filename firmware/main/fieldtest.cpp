@@ -300,7 +300,7 @@ static void ping(uint32_t now, const ft_cfg_t &c) {
     s_cur.fix = st.gps_fix ? 1 : 0; s_cur.sats = st.sats; s_cur.alt_m = INT16_MIN; s_cur.hdop10 = 255; s_cur.rssi = INT16_MIN;
     if (st.gps_fix) {
         s_cur.lat = (int32_t)lround(st.lat * 1e6); s_cur.lon = (int32_t)lround(st.lon * 1e6);
-        float h = st.hdop * 10; s_cur.hdop10 = (uint8_t)(!(h >= 0) ? 255 : h > 254 ? 254 : h);   // NaN: unknown
+        float h = st.hdop * 10; s_cur.hdop10 = (uint8_t)(!(h >= 0) || st.hdop >= 99 ? 255 : h > 254 ? 254 : h);   // NaN / 99 (the GPS code's "none"): unknown
         float al = s_alt; if (!isnan(al)) s_cur.alt_m = (int16_t)lroundf(al);
     }
     s_cur.heard_total = 0xFF;

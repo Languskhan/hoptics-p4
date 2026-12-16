@@ -211,7 +211,7 @@ static void gps_task(void *) {
                         last_ok = esp_timer_get_time();
                         char *f[22]; int n = nmea_split(line, f, 22); const char *type = f[0] + 3;
                         if (!strcmp(type, "GGA") && n >= 10) {
-                            fix = atoi(f[6]); sats = atoi(f[7]); hdop = (float)atof(f[8]);
+                            fix = atoi(f[6]); sats = atoi(f[7]); hdop = f[8][0] ? (float)atof(f[8]) : 99;   // empty: unknown, not 0.0
                             if (!(hdop >= 0 && hdop < 100)) hdop = 99;                  // "nan", "inf", junk: unknown
                             lat = nmea_deg(f[2], f[3], 90); lon = nmea_deg(f[4], f[5], 180);
                             bool ok = fix > 0 && !isnan(lat) && !isnan(lon);

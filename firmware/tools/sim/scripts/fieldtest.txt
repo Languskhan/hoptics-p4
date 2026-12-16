@@ -5,32 +5,32 @@ wait 400
 shot ft_setup
 inspect 900 470
 # interval 30 s: the cap warning must say pings get skipped
-tap 683 169
+tap 709 199
 wait 1200
 shot ft_setup_30s
-tap 771 169
+tap 793 199
 wait 300
 # dropdown opens on the top layer above the pop-up
-tap 320 141
+tap 377 171
 wait 300
 shot ft_setup_dd
-tap 320 141
+tap 377 171
 wait 300
 # Start
-tap 905 570
+tap 912 564
 wait 600
 expect_toast Field test starting
 shot ft_live
 # Pause / Resume
-tap 110 570
+tap 775 556
 wait 400
 expect_toast Paused: no pings until you resume
 shot ft_paused
-tap 110 570
+tap 775 556
 wait 400
 expect_toast Resumed
 # Stop: confirm dialog
-tap 306 570
+tap 937 556
 wait 400
 shot ft_stop_confirm
 tap 609 347
@@ -38,7 +38,7 @@ wait 400
 expect_toast Field test stopped
 shot ft_summary
 # Show on map
-tap 120 550
+tap 208 564
 wait 600
 expect_page map
 shot ft_map
@@ -51,20 +51,20 @@ inspect 453 25
 tap 200 160
 wait 400
 shot ft_from_legend
-tap 904 550
+tap 603 556
 wait 400
 expect_page map
 # FT chip in the top bar (sits left of the Wi-Fi chip)
 tap 453 25
 wait 400
 shot ft_from_chip
-tap 952 38
+tap 960 82
 wait 300
 # summary -> New test -> set-up
 set ft 3
 fieldtest
 wait 400
-tap 894 550
+tap 912 564
 wait 400
 shot ft_newtest
-tap 952 38
+tap 960 82

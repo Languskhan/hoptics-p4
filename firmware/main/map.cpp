@@ -25,6 +25,7 @@
 #include "fonts.h"
 #include "theme.h"
 #include "ui_fieldtest.h"   // [FT]
+#include "fieldtest_calc.h"  // ft_utf8_trim
 
 static const char *TAG = "MAP";
 #define TS 256
@@ -72,6 +73,10 @@ static hx_contact_t *s_ct; static int s_ct_n;
 static volatile int s_loading;
 
 static void relayout(void);
+// map_focus / map_fit before map_build (no view size yet): kept and applied when the map is built
+static bool s_pend, s_pend_fit; static double s_pend_ll[4];
+extern "C" void map_fit(double lat1, double lon1, double lat2, double lon2);
+extern "C" void map_focus(double lat, double lon);
 
 // ---------------- loader task ----------------
 static bool failed_recently(const tkey_t &k) {
@@ -227,7 +232,7 @@ static void relayout(void) {
     static int lz = -1; static double lcx, lcy;
     bool inv = false;
     if (s_z != lz || s_cx != lcx || s_cy != lcy) { lz = s_z; lcx = s_cx; lcy = s_cy; lv_obj_invalidate(s_view); inv = true; }
-    ft_map_view(ox, oy, s_z);                        // [FT] (moves with the view; the map invalidation above redraws it)
+    ft_map_view(ox, oy, s_z, s_w, s_h);              // [FT] (moves with the view; the map invalidation above redraws it)
     int tx0 = (int)floor(ox / TS), ty0 = (int)floor(oy / TS);
     tkey_t want[NWANT]; int nw = 0;
     for (int r = 0; r < s_rows; r++) for (int c = 0; c < s_cols; c++) {
@@ -250,7 +255,8 @@ static void relayout(void) {
     xSemaphoreTake(s_wlock, portMAX_DELAY); memcpy(s_want, want, sizeof(tkey_t) * nw); s_want_n = nw; xSemaphoreGive(s_wlock);
 
     // markers: your fleet first (bigger, accent colour, always labelled), then everyone else.
-    // A label is skipped if it would overlap one already placed or sit under the zoom buttons.
+    // A label is skipped if it would overlap one already placed or sit under the zoom buttons; someone else's label
+    // also gives way to the field test track and its legend (yours stay: they are always labelled).
     int m = 0, nr = 0, nm = 0;
     EXT_RAM_BSS_ATTR static lv_area_t used[NMARK];
     struct { int x, y; mark_t *k; int used_i; } mp[16];      // fleet markers placed so far (to merge stacked ones)
@@ -268,7 +274,7 @@ static void relayout(void) {
             int j = 0;
             for (; j < nm; j++) if ((mp[j].x - (int)px) * (mp[j].x - (int)px) + (mp[j].y - (int)py) * (mp[j].y - (int)py) < 100) break;
             if (j < nm) {
-                char t[96]; snprintf(t, sizeof t, "%s + %s", lv_label_get_text(mp[j].k->lbl), c->name);
+                char t[96]; snprintf(t, sizeof t, "%s + %s", lv_label_get_text(mp[j].k->lbl), c->name); ft_utf8_trim(t);
                 lv_label_set_text(mp[j].k->lbl, t);
                 if (mp[j].used_i >= 0) {
                     lv_point_t ts; lv_text_get_size(&ts, t, &hx_f14, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
@@ -293,6 +299,7 @@ static void relayout(void) {
             lv_point_t ts; lv_text_get_size(&ts, c->name, &hx_f14, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
             lv_area_t a = {(int32_t)px + 9, (int32_t)py - 10, (int32_t)px + 9 + ts.x + 6, (int32_t)py + 10};
             if (a.x2 > s_w - 76 && a.y1 < 210) show = false;                       // zoom / GPS buttons
+            if (show && !mine && ft_map_busy(a.x1, a.y1, a.x2, a.y2)) show = false;   // [FT]
             for (int j = 0; show && j < nr; j++)
                 if (a.x1 <= used[j].x2 && a.x2 >= used[j].x1 && a.y1 <= used[j].y2 && a.y2 >= used[j].y1) show = false;
             if (show && nr < NMARK) used[nr++] = a;
@@ -391,6 +398,7 @@ extern "C" void map_build(lv_obj_t *page, int w, int h) {
 
     center_on(38.58, -121.49, 9);                    // Sacramento until GPS has a fix
     s_have_center = false;
+    if (s_pend) { s_pend = false; if (s_pend_fit) map_fit(s_pend_ll[0], s_pend_ll[1], s_pend_ll[2], s_pend_ll[3]); else map_focus(s_pend_ll[0], s_pend_ll[1]); }
     xTaskCreatePinnedToCore(loader_task, "maptiles", 8192, NULL, 2, NULL, 0);
 }
 
@@ -401,16 +409,19 @@ extern "C" void map_show(bool v) {
 }
 
 // Centre on one point (Fleet: "Show on map"), at street level or closer if already zoomed in. Counts as a user
-// move, so the GPS auto-centre leaves it alone. Nonsense coordinates are ignored.
-static bool ll_ok(double lat, double lon) { return isfinite(lat) && isfinite(lon) && fabs(lat) <= 85.0511 && fabs(lon) <= 180.0; }
+// move, so the GPS auto-centre leaves it alone. Nonsense coordinates are ignored. Before map_build it is kept for later.
+// (a latitude past the Mercator limit of 85.05 is still shown: lat2px pins it to the top or bottom of the world)
+static bool ll_ok(double lat, double lon) { return isfinite(lat) && isfinite(lon) && fabs(lat) <= 90.0 && fabs(lon) <= 180.0; }
 extern "C" void map_focus(double lat, double lon) {
     if (!ll_ok(lat, lon)) return;
+    if (!s_view) { s_pend = true; s_pend_fit = false; s_pend_ll[0] = lat; s_pend_ll[1] = lon; return; }
     center_on(lat, lon, s_z < 13 ? 13 : s_z); s_user_moved = true;
     if (s_visible) relayout();
 }
 // Fit a box (field test track) in the view with a margin: the closest zoom (up to 16) where it all shows.
 extern "C" void map_fit(double lat1, double lon1, double lat2, double lon2) {
-    if (!ll_ok(lat1, lon1) || !ll_ok(lat2, lon2) || s_w <= 0 || s_h <= 0) return;
+    if (!ll_ok(lat1, lon1) || !ll_ok(lat2, lon2)) return;
+    if (!s_view || s_w <= 0 || s_h <= 0) { s_pend = true; s_pend_fit = true; s_pend_ll[0] = lat1; s_pend_ll[1] = lon1; s_pend_ll[2] = lat2; s_pend_ll[3] = lon2; return; }
     int z = 16;
     for (; z > ZMIN; z--)
         if (fabs(lon2px(lon2, z) - lon2px(lon1, z)) <= s_w - 160 && fabs(lat2px(lat2, z) - lat2px(lat1, z)) <= s_h - 120) break;
