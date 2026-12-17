@@ -1,4 +1,4 @@
-// Live map. Sources: OpenStreetMap, USGS Topo and USGS Imagery Topo (US, public domain). Tiles are only fetched for
+// Live map. Sources: OpenStreetMap, USGS Topo and USGS Imagery (US, public domain). Tiles are only fetched for
 // the area on screen (never bulk), one at a time, with an identifying User-Agent, cached on the SD card per source
 // and shown with the source's credit. Looks (night vision, red, ops) and an MGRS grid are drawn on the console.
 // Security: only the fixed https hosts below (CA-checked), responses size-capped, a tile is cached only after it
@@ -46,7 +46,7 @@ typedef struct { const char *name, *dir, *url, *credit; bool zyx; int zmax; } ms
 static const msrc_t SRC[] = {
     { "Street",       "/sd/tiles",    "https://tile.openstreetmap.org/%d/%d/%d.png", "\xC2\xA9 OpenStreetMap contributors", false, 17 },
     { "USGS Topo",    "/sd/tiles_ut", "https://basemap.nationalmap.gov/arcgis/rest/services/USGSTopo/MapServer/tile/%d/%d/%d", "USGS The National Map", true, 16 },
-    { "USGS Imagery", "/sd/tiles_ui", "https://basemap.nationalmap.gov/arcgis/rest/services/USGSImageryTopo/MapServer/tile/%d/%d/%d", "USGS The National Map: Orthoimagery, US Topo", true, 16 },
+    { "USGS Imagery", "/sd/tiles_ui", "https://basemap.nationalmap.gov/arcgis/rest/services/USGSImageryOnly/MapServer/tile/%d/%d/%d", "USGS The National Map: Orthoimagery", true, 16 },   // (USGSImageryTopo was retired)
 };
 #define NSRC ((int)(sizeof SRC / sizeof SRC[0]))
 enum { LOOK_NORMAL = 0, LOOK_NV, LOOK_RED, LOOK_OPS, NLOOK };
