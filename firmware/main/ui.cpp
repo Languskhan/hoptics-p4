@@ -575,6 +575,7 @@ void ui_start(void) {
     lv_obj_add_flag(s_kb, LV_OBJ_FLAG_HIDDEN);
 
     build_overlays(scr);                               // Wi-Fi picker, OTA prompt, first-boot setup (creates s_setup)
+    radioset_build(scr);                               // radio presets pop-up (above the setup screen when opened from it)
     hx_status_t st; hx_get_status(&st);
     if (st.named || !st.radio_ok) lv_obj_add_flag(s_setup, LV_OBJ_FLAG_HIDDEN);
 

@@ -32,3 +32,7 @@ for f in $M/src/Mesh.cpp $M/src/Dispatcher.cpp $M/src/Packet.cpp $M/src/Utils.cp
          $R/Curve25519.cpp $R/BigNumberUtil.cpp; do g++ $FL -c "$f" -o "$O/$(basename "$f").o"; done
 g++ -fsanitize=address,undefined "$O"/*.o -o "$O/t" 2>/dev/null
 "$O/t"; rc=$?; rm -rf "$O"; [ $rc -eq 0 ] || exit $rc
+# Radio presets and checks
+T=$(mktemp /tmp/hx_radio_test.XXXXXX)
+g++ -std=c++17 -g -fsanitize=address,undefined -fno-sanitize-recover=all -Wall -Wextra radio_test.cpp -o "$T"
+"$T"; rc=$?; rm -f "$T"; [ $rc -eq 0 ] || exit $rc

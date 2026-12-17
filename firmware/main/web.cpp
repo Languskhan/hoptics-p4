@@ -297,8 +297,8 @@ static esp_err_t h_status(httpd_req_t *r) {
     jp(&j, "{\"ver\":"); js(&j, esp_app_get_description()->version);
     jp(&j, ",\"name\":"); js(&j, st.named ? st.name : "");
     jp(&j, ",\"id\":\"%s\",\"up\":%lu", st.pub_hex, (unsigned long)st.uptime_s);
-    jp(&j, ",\"radio\":{\"ok\":%s,\"freq\":%.3f,\"bw\":%.1f,\"sf\":%u,\"cr\":%u,\"pwr\":%d,\"rx\":%lu,\"tx\":%lu,\"err\":%lu,\"err_weak\":%lu,\"err_strong\":%lu,\"noise\":%d,\"air\":%.3f}",
-       st.radio_ok ? "true" : "false", F(st.freq), F(st.bw), st.sf, st.cr, st.tx_power, (unsigned long)st.rx, (unsigned long)st.tx, (unsigned long)st.rx_err, (unsigned long)st.rx_err_weak, (unsigned long)st.rx_err_strong, st.noise_floor, F(air));
+    jp(&j, ",\"radio\":{\"tag\":\"%s\",\"ok\":%s,\"freq\":%.3f,\"bw\":%.1f,\"sf\":%u,\"cr\":%u,\"pwr\":%d,\"rx\":%lu,\"tx\":%lu,\"err\":%lu,\"err_weak\":%lu,\"err_strong\":%lu,\"noise\":%d,\"air\":%.3f}",
+       st.preset < HX_PRESET_N ? HX_PRESETS[st.preset].tag : "CUSTOM", st.radio_ok ? "true" : "false", F(st.freq), F(st.bw), st.sf, st.cr, st.tx_power, (unsigned long)st.rx, (unsigned long)st.tx, (unsigned long)st.rx_err, (unsigned long)st.rx_err_weak, (unsigned long)st.rx_err_strong, st.noise_floor, F(air));
     jp(&j, ",\"gps\":{\"data\":%s,\"view\":%u,\"fix\":%s,\"sats\":%u,\"hdop\":%.1f,\"lat\":%.6f,\"lon\":%.6f,\"share\":%s}", st.gps_data ? "true" : "false", st.gps_view, st.gps_fix ? "true" : "false", st.sats, F(st.hdop), st.gps_fix ? F(st.lat) : 0.0, st.gps_fix ? F(st.lon) : 0.0, hx_get_share_pos() ? "true" : "false");
     jp(&j, ",\"wifi\":{\"ssid\":"); js(&j, ns.ssid); jp(&j, ",\"ip\":"); js(&j, ns.ip); jp(&j, ",\"rssi\":%d}", ns.rssi);
     jp(&j, ",\"heap\":{\"int\":%u,\"ps\":%u,\"int_min\":%u,\"int_big\":%u}", (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
@@ -403,6 +403,61 @@ static esp_err_t h_mqtt_post(httpd_req_t *r) {
     cJSON_Delete(o);
     char out[160]; jb_t j = {out, sizeof out, 0}; out[0] = 0;
     jp(&j, "{\"ok\":%s,\"msg\":", ok ? "true" : "false"); js(&j, ok ? "Saved" : err); jp(&j, "}");
+    return send_json(r, ok ? NULL : "400 Bad Request", out);
+}
+
+// Radio settings: GET = in use + the preset and band lists; POST = change (preset index, or -1 with custom values)
+static esp_err_t h_radio_get(httpd_req_t *r) {
+    if (!session_ok(r)) return deny(r);
+    hx_radio_cfg_t c; hx_radio_get(&c);
+    char *b = (char *)malloc(3072); if (!b) return send_json(r, "503 Service Unavailable", "{}");
+    jb_t j = {b, 3072, 0}; b[0] = 0;
+    jp(&j, "{\"cur\":{\"preset\":%d,\"freq\":%.3f,\"bw\":%.1f,\"sf\":%u,\"cr\":%u,\"tx\":%d,\"ph\":%u,\"band\":%u},\"presets\":[",
+       c.preset < HX_PRESET_N ? (int)c.preset : -1, F(c.freq), F(c.bw), c.sf, c.cr, c.tx, c.path_hash, c.band);
+    for (int i = 0; i < HX_PRESET_N; i++) {
+        const hx_preset_t *p = &HX_PRESETS[i];
+        jp(&j, "%s{\"name\":", i ? "," : ""); js(&j, p->name);
+        jp(&j, ",\"freq\":%.3f,\"bw\":%.1f,\"sf\":%u,\"cr\":%u,\"band\":%u}", F(p->freq), F(p->bw), p->sf, p->cr, p->band);
+    }
+    jp(&j, "],\"bands\":[");
+    for (int i = 0; i < HX_BAND_N; i++) { jp(&j, i ? "," : ""); js(&j, HX_BANDS[i].name); }
+    jp(&j, "],\"tx_min\":%d,\"tx_max\":%d}", HX_TX_MIN, HX_TX_MAX);
+    esp_err_t e = j.o + 1 < 3072 ? send_json(r, NULL, b) : send_json(r, "503 Service Unavailable", "{}");
+    free(b); return e;
+}
+// A whole number in [lo, hi] (a missing key keeps *out).
+static bool jint(const cJSON *o, const char *k, int lo, int hi, int *out) {
+    const cJSON *v = cJSON_GetObjectItemCaseSensitive(o, k);
+    if (!v) return true;
+    if (!cJSON_IsNumber(v) || v->valuedouble != (double)v->valueint || v->valueint < lo || v->valueint > hi) return false;
+    *out = v->valueint; return true;
+}
+static esp_err_t h_radio_post(httpd_req_t *r) {
+    if (!session_ok(r) || !post_ok(r)) return deny(r);
+    if (r->content_len == 0 || r->content_len > 512) return reply_close(r, "400 Bad Request", "{\"ok\":false,\"msg\":\"Bad request\"}");
+    char body[513] = {};
+    int got = 0;
+    while (got < (int)r->content_len) { int k = httpd_req_recv(r, body + got, r->content_len - got); if (k <= 0) return ESP_FAIL; got += k; }
+    cJSON *o = cJSON_ParseWithLength(body, r->content_len);
+    if (!cJSON_IsObject(o)) { cJSON_Delete(o); return send_json(r, "400 Bad Request", "{\"ok\":false,\"msg\":\"Bad request\"}"); }
+    hx_radio_cfg_t c; hx_radio_get(&c);
+    int preset = -1, sf = c.sf, cr = c.cr, tx = c.tx, ph = c.path_hash, band = c.band;
+    char err[96] = "Bad request";
+    bool ok = jint(o, "preset", -1, HX_PRESET_N - 1, &preset) && jint(o, "sf", 0, 255, &sf) && jint(o, "cr", 0, 255, &cr) &&
+              jint(o, "tx", -128, 127, &tx) && jint(o, "ph", 0, 255, &ph) && jint(o, "band", 0, 255, &band);
+    if (ok) {
+        if (preset >= 0) c = hx_radio_from_preset(preset, (int8_t)tx, (uint8_t)ph);
+        else {
+            const cJSON *f = cJSON_GetObjectItemCaseSensitive(o, "freq"), *w = cJSON_GetObjectItemCaseSensitive(o, "bw");
+            if (!cJSON_IsNumber(f) || !cJSON_IsNumber(w)) { ok = false; snprintf(err, sizeof err, "Custom needs freq and bw"); }
+            else { c.preset = HX_PRESET_CUSTOM; c.freq = (float)f->valuedouble; c.bw = (float)w->valuedouble; c.sf = (uint8_t)sf; c.cr = (uint8_t)cr; c.band = (uint8_t)band; }
+            c.tx = (int8_t)tx; c.path_hash = (uint8_t)ph; c.ver = HX_RADIO_VER;
+        }
+        if (ok) ok = hx_radio_set(&c, err, sizeof err);
+    }
+    cJSON_Delete(o);
+    char out[160]; jb_t j = {out, sizeof out, 0}; out[0] = 0;
+    jp(&j, "{\"ok\":%s,\"msg\":", ok ? "true" : "false"); js(&j, ok ? "Retuning now. Saved." : err); jp(&j, "}");
     return send_json(r, ok ? NULL : "400 Bad Request", out);
 }
 
@@ -636,7 +691,7 @@ extern "C" void web_start(void) {
     httpd_ssl_config_t cf = HTTPD_SSL_CONFIG_DEFAULT();
     cf.servercert = (const uint8_t *)crt; cf.servercert_len = strlen(crt) + 1;
     cf.prvtkey_pem = (const uint8_t *)key; cf.prvtkey_len = strlen(key) + 1;
-    cf.httpd.max_uri_handlers = 15;     // [FT] +2
+    cf.httpd.max_uri_handlers = 17;     // [FT] +2, radio +2
     cf.httpd.max_open_sockets = 4;
     cf.httpd.lru_purge_enable = true;    // idle connections can't hold every slot; an upload is always the most recent activity
     cf.httpd.stack_size = 12288;
@@ -653,8 +708,9 @@ extern "C" void web_start(void) {
         {"/api/status", HTTP_GET, h_status, false}, {"/api/ota", HTTP_POST, h_ota, true}, {"/api/ota/cancel", HTTP_POST, h_ota_cancel, false},
         {"/api/mqtt", HTTP_GET, h_mqtt_get, false}, {"/api/tile", HTTP_GET, h_tile, false}, {"/api/mqtt", HTTP_POST, h_mqtt_post, true},
         {"/api/ft", HTTP_GET, h_ft_list, false}, {"/api/ft/file", HTTP_GET, h_ft_file, false},   // [FT]
+        {"/api/radio", HTTP_GET, h_radio_get, false}, {"/api/radio", HTTP_POST, h_radio_post, true},
     };
-    static_assert(sizeof U / sizeof U[0] <= 15, "raise max_uri_handlers");
+    static_assert(sizeof U / sizeof U[0] <= 17, "raise max_uri_handlers");
     bool all = true;
     for (size_t i = 0; i < sizeof U / sizeof U[0]; i++) {
         httpd_uri_t u = {}; u.uri = U[i].uri; u.method = U[i].m;

@@ -162,6 +162,7 @@ const char *reach_hash_name(const uint8_t *h, int hs);
 // How many known contacts' keys start with these bytes (2-byte codes cached per contacts change). >= 2: ambiguous.
 int ui_prefix_users(const uint8_t *h, int hs);
 void ui_trace_contact(const uint8_t pub6[6]);  // opens the trace view and sends a there-and-back trace on its stored route
+void radioset_build(lv_obj_t *scr); void radioset_open(void);   // ui_radioset.cpp: radio presets pop-up
 void ui_discover_open(void);                   // opens "who hears me": asks nearby repeaters (max once a minute)
 // ==== [/B] ====
 // ==== [R] region feed (ui_region.cpp; data from region.cpp) ====

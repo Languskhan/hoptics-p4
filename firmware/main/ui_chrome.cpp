@@ -191,7 +191,9 @@ void chrome_tick(const ui_ctx_t *c) {
     int32_t nw = lv_obj_get_x(s_chips) + cx - 200 - 12; nw = nw < 120 ? 120 : nw > 300 ? 300 : nw;
     if (lv_obj_get_width(s_top_name) != nw) { lv_obj_set_width(s_top_name, nw); lv_obj_set_width(s_top_sub, nw); }
     // sub line: drop "COMPANION" when the chips leave less than its 259 px (mono12), so the frequency still shows
-    if (st.radio_ok) snprintf(b, sizeof b, nw >= 262 ? "%.8s \xC2\xB7 COMPANION \xC2\xB7 SMF %.3f" : "%.8s \xC2\xB7 SMF %.3f", st.pub_hex, st.freq);
+    const char *tag = st.preset < HX_PRESET_N ? HX_PRESETS[st.preset].tag : "CUSTOM";
+    int need = 262 + ((int)strlen(tag) - 3) * 8;                       // mono12 is about 7.2 px a character
+    if (st.radio_ok) snprintf(b, sizeof b, nw >= need ? "%.8s \xC2\xB7 COMPANION \xC2\xB7 %s %.3f" : "%.8s \xC2\xB7 %s %.3f", st.pub_hex, tag, st.freq);
     else snprintf(b, sizeof b, "%.8s \xC2\xB7 LORA RADIO NOT FOUND", st.pub_hex);
     set_text_if(s_top_sub, b);
     text_color_if(s_top_sub, st.radio_ok ? C_DIM : C_BAD);

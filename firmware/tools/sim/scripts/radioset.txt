@@ -1,0 +1,25 @@
+# Radio settings pop-up: open from the Radio card, pick presets, custom values, checks, apply.
+#@ themes 0
+page radio
+shot 60_radio_card
+tap 800 122
+expect_text Radio settings
+expect_text In use: Sac Valley (SMF)
+shot 61_radioset_open
+# USA preset fills 910.525 / 62.5 / SF7
+tap 200 164
+expect_text Frequency, bandwidth and SF must match
+shot 62_radioset_usa
+# an EU preset warns about the module band
+tap 200 308
+expect_text 868 MHz needs an 868 MHz radio module
+shot 63_radioset_eu
+# back to USA and apply
+tap 200 164
+tap 910 551
+expect_text Change radio settings?
+shot 64_radioset_confirm
+tap 660 371
+expect_toast Retuning the radio
+expect_text USA 910.525 MHz
+shot 65_radio_card_usa

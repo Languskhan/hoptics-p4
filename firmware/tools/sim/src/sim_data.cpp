@@ -139,12 +139,21 @@ static void make_messages(void) {
 static uint32_t s_contacts_v = 1;
 void sim_data_init(void) { make_contacts(); make_messages(); }
 
+static hx_radio_cfg_t s_rc = hx_radio_default(); static uint32_t s_rseq = 1;
+extern "C" void hx_radio_get(hx_radio_cfg_t *o) { *o = s_rc; }
+extern "C" bool hx_radio_set(const hx_radio_cfg_t *c, char *err, size_t n) {
+    if (!hx_radio_check(c, err, n)) return false;
+    s_rc = *c; s_rseq++; sim_note("hx_radio_set(%.3f/%.1f/SF%u/CR%u, %d dBm, %u-byte hash)", (double)c->freq, (double)c->bw, c->sf, c->cr, c->tx, c->path_hash);
+    return true;
+}
+extern "C" uint32_t hx_radio_seq(void) { return s_rseq; }
+extern "C" bool hx_radio_chosen(void) { return s_rseq > 1; }
 extern "C" void hx_get_status(hx_status_t *o) {
     memset(o, 0, sizeof *o);
     snprintf(o->name, sizeof o->name, "%s", g_knobs.named ? "Hoptics P4 Console" : "");
     snprintf(o->pub_hex, sizeof o->pub_hex, "A1B2C3D4E5F60718");
     o->radio_ok = g_knobs.radio_ok; o->named = g_knobs.named;
-    o->freq = 909.875f; o->bw = 62.5f; o->sf = 9; o->cr = 5; o->tx_power = 22; o->path_hash = 2;
+    o->freq = s_rc.freq; o->bw = s_rc.bw; o->sf = s_rc.sf; o->cr = s_rc.cr; o->tx_power = s_rc.tx; o->path_hash = s_rc.path_hash; o->preset = s_rc.preset;
     uint32_t n = pk_count();
     o->rx = n * 9 / 10 + 3000; o->tx = n / 23 + 80; o->rx_err = n / 12 + 190; o->rx_err_weak = o->rx_err * 3 / 4; o->rx_err_strong = o->rx_err - o->rx_err_weak;
     o->uptime_s = (uint32_t)(g_sim_ms / 1000); o->airtime_ms = o->tx * 400;

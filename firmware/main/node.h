@@ -4,6 +4,7 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include <stddef.h>
+#include "radio_presets.h"
 
 #define HX_NAME_MAX 32
 #define HX_CONTACTS_MAX 350
@@ -67,6 +68,7 @@ typedef struct {
     char pub_hex[17];            // first 8 bytes of our public key
     bool radio_ok, named;
     float freq, bw; uint8_t sf, cr; int8_t tx_power; uint8_t path_hash;
+    uint8_t preset;              // index into HX_PRESETS (radio_presets.h), or HX_PRESET_CUSTOM
     uint32_t rx, tx, rx_err, airtime_ms, uptime_s;
     uint32_t rx_err_weak, rx_err_strong;   // receive errors split by SNR (weak = far node at the edge of range)
     int16_t noise_floor;
@@ -89,6 +91,12 @@ extern "C" {
 #endif
 // Start the radio + mesh task. Returns false if the SX1262 did not answer.
 bool hx_node_start(void);
+// Radio settings (radio_presets.h). hx_radio_set checks them, then the mesh task retunes in place (no restart)
+// within ~10 s and saves them. false: not accepted, err says why in one sentence.
+void hx_radio_get(hx_radio_cfg_t *out);
+bool hx_radio_set(const hx_radio_cfg_t *c, char *err, size_t n);
+uint32_t hx_radio_seq(void);     // changes when new settings are in use
+bool hx_radio_chosen(void);      // false until someone picks settings (first start: the SMF default is in use)
 
 // Commands (safe from any task). Text is copied; length is clamped.
 void hx_cmd_advert(bool flood);

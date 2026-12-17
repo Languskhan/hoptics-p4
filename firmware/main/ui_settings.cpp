@@ -331,7 +331,7 @@ static void wifi_refresh(uint64_t now_ms) {
 }
 
 // ================= first boot =================
-static lv_obj_t *setup_ta;
+static lv_obj_t *setup_ta, *s_setup_radio;
 static void setup_save_cb(lv_event_t *) {
     const char *t = lv_textarea_get_text(setup_ta);
     if (!t || strlen(t) < 2) { toast("Use at least 2 characters"); return; }
@@ -351,10 +351,19 @@ static void build_setup(lv_obj_t *scr) {
     setup_ta = field(s_setup, 300, 170, 300, "e.g. BLUFFS CONSOLE", 31);
     button(s_setup, 612, 170, 112, 48, "Start", setup_save_cb, NULL, true);
     lv_obj_add_event_cb(setup_ta, setup_save_cb, LV_EVENT_READY, NULL);
+    // radio: SMF until someone picks; anyone outside Sacramento needs their own preset before the mesh hears them
+    text(s_setup, &hx_f14, C_DIM, 300, 236, "Radio preset (must match your local mesh):");
+    s_setup_radio = text(s_setup, &hx_f16, C_TEXT, 300, 256, "");
+    button(s_setup, 300, 284, 210, 48, LV_SYMBOL_SETTINGS " Choose preset", [](lv_event_t *) { kb_hide(); radioset_open(); }, NULL, false);
 }
 void build_overlays(lv_obj_t *scr) { build_wifi_picker(scr); build_ota_prompt(scr); build_setup(scr); }
 void settings_tick(const ui_ctx_t *c) {
     wifi_refresh(c->now_ms);
+    if (c->second && s_setup_radio && !lv_obj_has_flag(s_setup, LV_OBJ_FLAG_HIDDEN)) {
+        char r[96]; const hx_status_t &s = c->st;
+        snprintf(r, sizeof r, "%s, %.3f MHz, SF%u", s.preset < HX_PRESET_N ? HX_PRESETS[s.preset].name : "Custom", (double)s.freq, s.sf);
+        set_text_if(s_setup_radio, r);
+    }
     if (c->second) fps_apply();
     if (s_page != P_SETTINGS || !(c->second || c->page_new)) return;
     const hx_status_t &st = c->st; char buf[320];

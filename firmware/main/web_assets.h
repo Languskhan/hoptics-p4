@@ -38,6 +38,15 @@ static const char WEB_INDEX[] = R"HX(<!doctype html>
   <div class="row"><input id="m_user" placeholder="username" maxlength="63" autocomplete="off"> <input id="m_pass" type="password" placeholder="password" maxlength="95" autocomplete="new-password"> <label><input type="checkbox" id="m_clr"> clear saved password</label></div>
   <button id="m_save">Save</button> <span id="m_msg" class="msg"></span>
  </div>
+ <div class="card"><h3>Radio settings</h3>
+  <p>Frequency, bandwidth and SF must match your local mesh. Coding rate, TX power and path hash size are yours. The radio retunes in place.</p>
+  <div class="row"><select id="r_pre"></select> <label>MHz <input id="r_f" size="9" inputmode="decimal"></label>
+   <label>BW <select id="r_bw"><option>62.5</option><option>125</option><option>250</option><option>500</option></select></label>
+   <label>SF <select id="r_sf"><option>7</option><option>8</option><option>9</option><option>10</option><option>11</option><option>12</option></select></label></div>
+  <div class="row"><label>Band <select id="r_band"></select></label> <label>CR 4/<select id="r_cr"><option>5</option><option>6</option><option>7</option><option>8</option></select></label>
+   <label>TX dBm <input id="r_tx" type="number" size="4"></label> <label>Path hash <select id="r_ph"><option value="1">1 byte</option><option value="2">2 bytes</option><option value="3">3 bytes</option></select></label></div>
+  <button id="r_save">Apply</button> <span id="r_msg" class="msg"></span>
+ </div>
  <div class="card"><h3>Field tests</h3>
   <p>Coverage tests saved on the device's SD card. They hold GPS positions: they never leave the device unless you download them here.</p>
   <button id="ft_r">Refresh</button> <span id="ft_m" class="msg"></span>
@@ -69,7 +78,7 @@ const $=id=>document.getElementById(id);
 const H={'X-Hoptics':'1'};
 let timer=null,busy=false,inst=null,last=null;   // inst: an update waiting for its restart; last: previous status
 function show(logged){$('login').hidden=logged;$('dash').hidden=!logged;$('logout').hidden=!logged;
- if(logged&&!timer){tick();mload();ftload();timer=setInterval(tick,2000);} if(!logged&&timer){clearInterval(timer);timer=null;}}
+ if(logged&&!timer){tick();mload();rload();ftload();timer=setInterval(tick,2000);} if(!logged&&timer){clearInterval(timer);timer=null;}}
 function row(tb,cells){const tr=document.createElement('tr');for(const c of cells){const td=document.createElement('td');td.textContent=c??'-';tr.appendChild(td);}tb.appendChild(tr);}
 function dur(s){return s<3600?Math.floor(s/60)+'m':s<172800?Math.floor(s/3600)+'h':Math.floor(s/86400)+'d';}
 function rs(x){if(!x)return'';const p=[];if(x.mv)p.push((x.mv/1000).toFixed(2)+' V');p.push('up '+dur(x.up));if(x.noise)p.push('noise '+x.noise);
@@ -93,7 +102,7 @@ function render(s){
  let bad=0;const sec=f=>{try{f();}catch(e){bad++;}};   // one odd or missing field only blanks its own part
  sec(()=>{$('hname').textContent=s.name||'';});
  sec(()=>{$('node').textContent=`${s.name||'(unnamed)'}\nID ${s.id}\nVersion ${s.ver}\nUp ${Math.floor(s.up/3600)}h ${Math.floor(s.up/60)%60}m`;});
- sec(()=>{const R=s.radio;$('radio').textContent=`${R.ok?'SMF':'RADIO NOT FOUND'} ${R.freq} MHz / ${R.bw} kHz / SF${R.sf} / CR${R.cr}, ${R.pwr} dBm\nReceived ${R.rx}  Sent ${R.tx}  Errors ${R.err}`+(R.err?` (${R.err_weak} weak signal, ${R.err_strong} strong signal)`:``)+`\nNoise floor ${R.noise?R.noise+' dBm':'not measured yet'}\nMy airtime ${R.air.toFixed(2)}% since restart`;});
+ sec(()=>{const R=s.radio;$('radio').textContent=`${R.ok?R.tag:'RADIO NOT FOUND'} ${R.freq} MHz / ${R.bw} kHz / SF${R.sf} / CR${R.cr}, ${R.pwr} dBm\nReceived ${R.rx}  Sent ${R.tx}  Errors ${R.err}`+(R.err?` (${R.err_weak} weak signal, ${R.err_strong} strong signal)`:``)+`\nNoise floor ${R.noise?R.noise+' dBm':'not measured yet'}\nMy airtime ${R.air.toFixed(2)}% since restart`;});
  sec(()=>{const G=s.gps;$('gps').textContent=G.fix?`Fix, ${G.sats} used of ${G.view} in view, HDOP ${G.hdop.toFixed(1)}\n${G.lat.toFixed(5)}, ${G.lon.toFixed(5)}\n${G.share?'Shared in your adverts (public)':'Not in your adverts (share GPS is off)'}`:(G.data?`Searching for a fix \u00b7 ${G.view} satellites in view`:`No GPS data (check the GPS wiring and power)`);});
  sec(()=>{$('sys').textContent=`Wi-Fi ${s.wifi.ssid} ${s.wifi.ip}${s.wifi.rssi?` (${s.wifi.rssi} dBm)`:''}\nRunning ${s.app.run}, next update to ${s.app.next}\nFree RAM ${Math.round(s.heap.int/1024)} KB (lowest ${Math.round(s.heap.int_min/1024)} KB, biggest block ${Math.round(s.heap.int_big/1024)} KB), PSRAM ${Math.round(s.heap.ps/1024)} KB`+(s.diag?`\nLast restart: ${s.diag.resets[0]||'?'} (restart #${s.diag.boots})`+(s.diag.resets.length>1?`\nBefore that: ${s.diag.resets.slice(1).join(', ')}`:'')+`\nWi-Fi drops ${s.diag.wifi_drops}, rejoins ${s.diag.rejoins}`:'');});
  sec(()=>{const pk=$('pk');pk.replaceChildren();for(const p of s.packets)row(pk,[ago(p.age),p.tx?'TX':'RX',p.type,p.hops,p.via||'-',p.tx?'':p.rssi.toFixed(0),p.tx?'':p.snr.toFixed(1),p.len]);});
@@ -112,6 +121,21 @@ $('m_save').addEventListener('click',async()=>{
   c_url:$('m_url').value.trim(),c_auth:Number($('m_auth').value),c_user:$('m_user').value.trim(),c_pass:$('m_pass').value,c_pass_clear:$('m_clr').checked};
  const r=await fetch('/api/mqtt',{method:'POST',headers:{'X-Hoptics':'1','Content-Type':'application/json'},body:JSON.stringify(b)});
  const j=await r.json().catch(()=>({}));$('m_msg').textContent=j.msg||('Error '+r.status);if(r.ok)mload();});
+let RP=[];
+async function rload(){const r=await fetch('/api/radio',{cache:'no-store'}).catch(()=>null);if(!r||!r.ok)return;const c=await r.json().catch(()=>null);if(!c)return;
+ RP=c.presets||[];const p=$('r_pre');p.replaceChildren();RP.forEach((x,i)=>p.add(new Option(x.name,String(i))));p.add(new Option('Custom','-1'));
+ const b=$('r_band');b.replaceChildren();(c.bands||[]).forEach((x,i)=>b.add(new Option(x,String(i))));
+ $('r_tx').min=c.tx_min;$('r_tx').max=c.tx_max;rfill(c.cur);p.value=String(c.cur.preset);}
+function rfill(x){$('r_f').value=Number(x.freq).toFixed(3);$('r_bw').value=String(x.bw);$('r_sf').value=String(x.sf);$('r_cr').value=String(x.cr);
+ $('r_band').value=String(x.band);if(x.tx!==undefined)$('r_tx').value=x.tx;if(x.ph!==undefined)$('r_ph').value=String(x.ph);}
+$('r_pre').addEventListener('change',()=>{const i=Number($('r_pre').value);if(i>=0&&RP[i])rfill(RP[i]);});
+['r_f','r_bw','r_sf','r_band'].forEach(id=>$(id).addEventListener('change',()=>{$('r_pre').value='-1';}));
+$('r_save').addEventListener('click',async()=>{const i=Number($('r_pre').value);
+ const b={preset:i,freq:Number($('r_f').value),bw:Number($('r_bw').value),sf:Number($('r_sf').value),cr:Number($('r_cr').value),
+  band:Number($('r_band').value),tx:Number($('r_tx').value),ph:Number($('r_ph').value)};
+ if(!confirm('Change the radio settings? Nodes on other settings will not hear this console.'))return;
+ const r=await fetch('/api/radio',{method:'POST',headers:{'X-Hoptics':'1','Content-Type':'application/json'},body:JSON.stringify(b)});
+ const j=await r.json().catch(()=>({}));$('r_msg').textContent=j.msg||('Error '+r.status);if(r.ok)setTimeout(rload,1500);});
 function ban(cls,t,sub){const b=$('ob');b.hidden=!cls;if(!cls)return;b.className='ban '+cls;$('obt').textContent=t;$('obs').textContent=sub||'';$('obs').hidden=!sub;}
 function ota(s){const o=s.ota,m=$('omsg'),c=$('cancel');c.hidden=true;
  if(!o)return;

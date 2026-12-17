@@ -69,16 +69,14 @@
 #include "fieldtest.h"   // [FT]
 #include <sys/time.h>
 #include "node_util.h"   // clean_text, chat send limiter (pure: host-tested)
+#include "radio_presets.h"   // presets + checks (pure: host-tested)
 
 static const char *TAG = "NODE";
 
-// SMF preset (sacmesh.org, same as Hoptics-MC's SMF preset)
-#define HX_FREQ 909.875f
-#define HX_BW 62.5f
-#define HX_SF 9
-#define HX_CR 5
-#define HX_TX_DBM 22
-#define HX_PATH_HASH 2              // SMF uses 2-byte path hashes
+// Radio settings: a preset from radio_presets.h (default SMF, as before presets) or checked custom values, saved in
+// NVS "hxnode"/"radio". The mesh task owns the radio; the UI asks for a change with hx_radio_set().
+static hx_radio_cfg_t s_rcfg;                       // in use (mesh task writes; copies taken under s_lock)
+static volatile uint8_t s_path_hash = 2;            // bytes per hop in our flood paths (read on the mesh task)
 #define PUBLIC_GROUP_PSK "izOH6cXN6mrJ5e26oRXNcg=="
 
 // MeshCore companion timing (examples/companion_radio)
@@ -404,14 +402,14 @@ public:
     }
 
     // ---- sending ----
-    void sendFloodScoped(const ContactInfo &, mesh::Packet *pkt, uint32_t delay_millis) override { capture(pkt); sendFlood(pkt, delay_millis, HX_PATH_HASH); }
-    void sendFloodScoped(const mesh::GroupChannel &, mesh::Packet *pkt, uint32_t delay_millis) override { capture(pkt); sendFlood(pkt, delay_millis, HX_PATH_HASH); }
+    void sendFloodScoped(const ContactInfo &, mesh::Packet *pkt, uint32_t delay_millis) override { capture(pkt); sendFlood(pkt, delay_millis, s_path_hash); }
+    void sendFloodScoped(const mesh::GroupChannel &, mesh::Packet *pkt, uint32_t delay_millis) override { capture(pkt); sendFlood(pkt, delay_millis, s_path_hash); }
 
     bool advert(bool flood, bool have_pos, double lat, double lon) {
         if (!node_name[0]) return false;                    // never advertise before the owner names the node
         mesh::Packet *pkt = have_pos ? createSelfAdvert(node_name, lat, lon) : createSelfAdvert(node_name);
         if (!pkt) return false;
-        if (flood) sendFlood(pkt, (uint32_t)1200, (uint8_t)HX_PATH_HASH); else sendZeroHop(pkt, (uint32_t)0);
+        if (flood) sendFlood(pkt, (uint32_t)1200, (uint8_t)s_path_hash); else sendZeroHop(pkt, (uint32_t)0);
         return true;
     }
 
@@ -754,10 +752,21 @@ public:
     int recvRaw(uint8_t *bytes, int sz) override {
         uint32_t before = getPacketsRecvErrors();
         int n = CustomSX1262Wrapper::recvRaw(bytes, sz);
-        if (getPacketsRecvErrors() != before) { if (getLastSNR() < ERR_WEAK_SNR) err_weak++; else err_strong++; }
+        if (getPacketsRecvErrors() != before) { if (getLastSNR() < weak_snr) err_weak++; else err_strong++; }
         return n;
     }
-    static constexpr float ERR_WEAK_SNR = -7.0f;   // within ~5 dB of SF9's demodulation floor (about -12.5 dB)
+    float weak_snr = -7.0f;                         // set from the SF (hx_weak_snr): ~5.5 dB above the demodulation floor
+    // Safe to retune now: listening, and not in the middle of receiving a packet (not sending either).
+    bool quiet() { return isInRecvMode() && !isReceivingPacket(); }
+    // Retune in place (no restart). The next recvRaw() starts receiving again on the new settings.
+    void apply(const hx_radio_cfg_t &c) {
+        idle();
+        setParams(c.freq, c.bw, c.sf, c.cr);
+        setTxPower(c.tx);
+        weak_snr = hx_weak_snr(c.sf);
+        _num_floor_samples = 0; _floor_sample_sum = 0; _noise_floor = 0;   // noise floor belongs to the old channel
+        idle();
+    }
 };
 static HxRadio s_radio_drv(s_radio, s_board);
 static ArduinoMillis s_ms;
@@ -856,7 +865,7 @@ extern "C" void hx_node_sign(const uint8_t *msg, int len, uint8_t sig[64]) {   /
 extern "C" bool hx_cmd_resend(uint32_t id, bool reset_path) { cmd_t c = {}; c.op = C_RESEND; c.flag = reset_path; memcpy(c.text, &id, 4); return post(c); }
 static void our_pk(hx_msg_t *m, uint8_t route, uint8_t ptype) {
     m->pk.tx = true; m->pk.t_ms = ms_now(); m->pk.route = route; m->pk.ptype = ptype;
-    m->pk.hash_size = HX_PATH_HASH; m->pk.rssi = NAN; m->pk.snr = NAN;
+    m->pk.hash_size = s_path_hash; m->pk.rssi = NAN; m->pk.snr = NAN;
 }
 static uint32_t send_chan_msg(int chan, const char *text, uint8_t tries, uint32_t resend_ms) {
     s_mesh->cap_on = true; s_mesh->cap_got = false;
@@ -953,6 +962,56 @@ extern "C" void hx_cmd_trace(const uint8_t *path, int n, int hs) {
 }
 extern "C" void hx_cmd_trace_contact(const uint8_t pub6[6]) { cmd_t c = {}; c.op = C_TRACE_CONTACT; memcpy(c.pub, pub6, 6); post(c); }
 extern "C" void hx_cmd_discover(void) { cmd_t c = {}; c.op = C_DISCOVER; post(c); }
+
+// ---- radio settings ----
+#define C_RADIO 0x44                                     // payload: hx_radio_cfg_t in text[]
+static_assert(sizeof(hx_radio_cfg_t) <= HX_TEXT_MAX, "radio settings must fit a command");
+static hx_radio_cfg_t s_rpend; static bool s_rpend_on; static uint32_t s_rpend_ms;   // mesh task only
+static volatile uint32_t s_radio_seq;
+static bool s_radio_saved;                               // false: never chosen (the UI suggests picking a preset)
+extern "C" bool hx_radio_chosen(void) { return s_radio_saved || __atomic_load_n(&s_radio_seq, __ATOMIC_RELAXED) > 1; }                    // +1 each time new settings are in use (UI watches it)
+static bool radio_load(hx_radio_cfg_t *c) {
+    nvs_handle_t h; size_t n = sizeof *c;
+    if (nvs_open("hxnode", NVS_READONLY, &h) != ESP_OK) return false;
+    bool ok = nvs_get_blob(h, "radio", c, &n) == ESP_OK && n == sizeof *c;
+    nvs_close(h);
+    char err[96];
+    if (ok && !hx_radio_check(c, err, sizeof err)) { ESP_LOGW(TAG, "saved radio settings ignored: %s", err); ok = false; }
+    return ok;
+}
+static void radio_save(const hx_radio_cfg_t &c) {
+    nvs_handle_t h;
+    if (nvs_open("hxnode", NVS_READWRITE, &h) != ESP_OK) return;
+    nvs_set_blob(h, "radio", &c, sizeof c); nvs_commit(h); nvs_close(h);
+}
+static void radio_publish(const hx_radio_cfg_t &c) {   // into the status snapshot (caller holds no lock)
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    s_rcfg = c;
+    s_st.freq = c.freq; s_st.bw = c.bw; s_st.sf = c.sf; s_st.cr = c.cr; s_st.tx_power = c.tx; s_st.path_hash = c.path_hash;
+    s_st.preset = c.preset;
+    xSemaphoreGive(s_lock);
+    s_path_hash = c.path_hash;
+    __atomic_add_fetch(&s_radio_seq, 1, __ATOMIC_RELAXED);
+}
+extern "C" void hx_radio_get(hx_radio_cfg_t *out) { xSemaphoreTake(s_lock, portMAX_DELAY); *out = s_rcfg; xSemaphoreGive(s_lock); }
+extern "C" uint32_t hx_radio_seq(void) { return __atomic_load_n(&s_radio_seq, __ATOMIC_RELAXED); }
+extern "C" bool hx_radio_set(const hx_radio_cfg_t *c, char *err, size_t n) {
+    if (!hx_radio_check(c, err, n)) return false;
+    cmd_t m = {}; m.op = C_RADIO; memcpy(m.text, c, sizeof *c);
+    if (!post(m)) { if (err && n) snprintf(err, n, "Radio is busy, try again"); return false; }
+    return true;
+}
+// mesh task: retune when the radio is quiet, or after 10 s anyway (a packet in flight is then lost, not the setting)
+static void radio_poll(void) {
+    if (!s_rpend_on) return;
+    if (!s_radio_drv.quiet() && (int32_t)(ms_now() - s_rpend_ms) < 10000) return;
+    s_rpend_on = false;
+    s_radio_drv.apply(s_rpend);
+    radio_save(s_rpend);
+    radio_publish(s_rpend);
+    ESP_LOGI(TAG, "radio now %.3f MHz / %.1f kHz / SF%u / CR%u, %d dBm, %u-byte path hashes",
+             (double)s_rpend.freq, (double)s_rpend.bw, s_rpend.sf, s_rpend.cr, s_rpend.tx, s_rpend.path_hash);
+}
 static void tr_result(uint8_t state) {                    // a trace that never went out
     xSemaphoreTake(s_lock, portMAX_DELAY); s_tr.state = state; s_tr.n = 0; s_tr.snr_n = 0; s_tr.seq++; xSemaphoreGive(s_lock);
 }
@@ -1025,6 +1084,11 @@ static void handle(const cmd_t &c) {
     if (c.op == C_RESEND) { uint32_t id; memcpy(&id, c.text, 4); do_resend(id, c.flag); return; }   // [B]
     if (c.op == C_TRACE || c.op == C_TRACE_CONTACT) { do_trace(c); return; }                      // [B]
     if (c.op == C_DISCOVER) { do_discover(); return; }                                             // [B]
+    if (c.op == C_RADIO) {                               // checked again here: the queue is the trust boundary
+        hx_radio_cfg_t r; memcpy(&r, c.text, sizeof r); char err[96];
+        if (!hx_radio_check(&r, err, sizeof err)) { ESP_LOGW(TAG, "radio change refused: %s", err); return; }
+        s_rpend = r; s_rpend_on = true; s_rpend_ms = ms_now(); radio_poll(); return;
+    }
     switch (c.op) {
     case C_ADVERT: {                                   // the GPS task writes the position under s_lock (doubles can tear)
         if (advert_wait(c.flag)) break;                // a double tap must not send twice
@@ -1086,6 +1150,7 @@ static void mesh_task(void *) {
             xSemaphoreTake(s_lock, portMAX_DELAY); s_st.clock_set = true; xSemaphoreGive(s_lock);
         }
         s_mesh->loop();
+        radio_poll();
         repstat_tick();                                   // [R]
         static int64_t t_dm;
         if (esp_timer_get_time() - t_dm > 500000) { t_dm = esp_timer_get_time(); dm_timeouts(); }
@@ -1114,14 +1179,21 @@ static void mesh_task(void *) {
 extern "C" bool hx_node_start(void) {
     s_lock = xSemaphoreCreateMutex();
     s_q = xQueueCreate(16, sizeof(cmd_t));
-    s_st.freq = HX_FREQ; s_st.bw = HX_BW; s_st.sf = HX_SF; s_st.cr = HX_CR; s_st.tx_power = HX_TX_DBM; s_st.path_hash = HX_PATH_HASH;
+    hx_radio_cfg_t rc;
+    bool saved = radio_load(&rc);
+    if (!saved) rc = hx_radio_default();                  // SMF, what every Console ran before presets
+    s_radio_saved = saved;
+    radio_publish(rc);
     if (!s_radio.std_init(NULL)) { ESP_LOGE(TAG, "SX1262 init failed"); return false; }
     s_st.radio_ok = true;
     s_mesh = new HxMesh(s_radio_drv, s_ms, s_rng, s_rtc, s_pool, s_tables);
     s_mesh->beginNode();                                  // Dispatcher::begin() starts the radio driver
+    s_radio_drv.apply(rc);                                // the build-time LORA_* values are only a starting point
     mesh::Utils::toHex(s_st.pub_hex, s_mesh->self_id.pub_key, 8);
-    ESP_LOGI(TAG, "node %s ready, id %s, SMF %.3f/%.1f/SF%d/CR%d, %d dBm, %d-byte path hashes",
-             s_mesh->node_name[0] ? s_mesh->node_name : "(unnamed)", s_st.pub_hex, HX_FREQ, HX_BW, HX_SF, HX_CR, HX_TX_DBM, HX_PATH_HASH);
+    ESP_LOGI(TAG, "node %s ready, id %s, %s %.3f/%.1f/SF%d/CR%d, %d dBm, %d-byte path hashes%s",
+             s_mesh->node_name[0] ? s_mesh->node_name : "(unnamed)", s_st.pub_hex,
+             rc.preset < HX_PRESET_N ? HX_PRESETS[rc.preset].tag : "custom", (double)rc.freq, (double)rc.bw, rc.sf, rc.cr, rc.tx, rc.path_hash,
+             saved ? "" : " (default)");
     hx_get_share_pos();                                   // load the privacy setting now: the lazy load never races a UI write
     xTaskCreatePinnedToCore(mesh_task, "mesh", 12288, NULL, 6, NULL, 1);
     return true;

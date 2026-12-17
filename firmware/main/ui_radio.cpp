@@ -131,6 +131,12 @@ void build_radio(lv_obj_t *pg) {
     r_g[2] = gauge(pg, 430, "LINK QUALITY");
     lv_obj_t *rc = hud_card(pg, 640, 10, 278, 160, "RADIO", false);
     for (int i = 0; i < 3; i++) { r_set[i] = text(rc, &hx_mono14, C_TEXT, 0, 22 + i * 19, ""); lv_obj_set_width(r_set[i], 258); lv_label_set_long_mode(r_set[i], LV_LABEL_LONG_MODE_CLIP); }
+    lv_obj_set_width(r_set[0], 230);
+    lv_obj_t *ed = text(rc, &hx_f16, C_ACC, 240, 59, LV_SYMBOL_EDIT); no_click(ed);   // tap the settings to change them
+    // the settings lines open the radio settings pop-up (presets, custom values)
+    lv_obj_t *rs = lv_obj_create(rc); lv_obj_remove_style_all(rs); lv_obj_set_pos(rs, 0, 18); lv_obj_set_size(rs, 258, 62);
+    lv_obj_add_flag(rs, LV_OBJ_FLAG_CLICKABLE); lv_obj_set_style_bg_color(rs, C_ACC, LV_STATE_PRESSED); lv_obj_set_style_bg_opa(rs, LV_OPA_20, LV_STATE_PRESSED);
+    lv_obj_add_event_cb(rs, [](lv_event_t *) { radioset_open(); }, LV_EVENT_CLICKED, NULL);
     // Advert = flood advert across the mesh; Zero-hop = only nodes that hear us directly; Nearby = "who hears me"
     lv_obj_t *b[3] = { button(rc, 0, 86, 82, 44, "Advert", advert_cb, (void *)1, true),
                        button(rc, 88, 86, 82, 44, "Zero-hop", advert_cb, NULL, false),
@@ -337,7 +343,7 @@ void radio_tick(const ui_ctx_t *c) {
     snprintf(f2, sizeof f2, "weak %lu \xC2\xB7 strong %lu", (unsigned long)st.rx_err_weak, (unsigned long)st.rx_err_strong);
     gauge_set(&r_g[2], q, !tot ? C_MUTE : q >= 900 ? C_GOOD : q >= 700 ? C_WARN : C_BAD, v, "% decoded", f, f2, C_MUTE);
     // live settings
-    snprintf(f, sizeof f, "FREQ %.3f MHz", st.freq); set_text_if(r_set[0], f);
+    snprintf(f, sizeof f, "%s %.3f MHz", st.preset < HX_PRESET_N ? HX_PRESETS[st.preset].tag : "CUSTOM", st.freq); set_text_if(r_set[0], f);
     snprintf(f, sizeof f, "BW %.1f kHz  SF %u  CR 4/%u", st.bw, st.sf, st.cr); set_text_if(r_set[1], f);
     snprintf(f, sizeof f, "TX %d dBm  %u-byte hash", st.tx_power, (unsigned)(st.path_hash ? st.path_hash : 2)); set_text_if(r_set[2], f);
 }
