@@ -33,7 +33,7 @@ void bg_color_if(lv_obj_t *o, lv_color_t c) { if (!lv_color_eq(lv_obj_get_style_
 lv_color_t snr_color(float snr) { return snr >= 0 ? C_GOOD : snr >= -7 ? C_WARN : C_BAD; }
 
 // ---- small helpers ----
-// Cards: 1 px line border, radius 6, card fill at the theme's card opacity (solid in Classic), HUD corner brackets.
+// Cards: 1 px line border, the theme's radius (6 in the classic themes), card fill at the theme's card opacity (solid in Classic), HUD corner brackets.
 // A card whose content changes every second redraws faster with a solid fill: lv_obj_set_style_bg_opa(card, LV_OPA_COVER, 0).
 lv_obj_t *box(lv_obj_t *p, int x, int y, int w, int h, lv_color_t bg) {
     lv_obj_t *o = lv_obj_create(p);
@@ -41,7 +41,7 @@ lv_obj_t *box(lv_obj_t *p, int x, int y, int w, int h, lv_color_t bg) {
     lv_obj_set_style_bg_color(o, bg, 0);
     lv_obj_set_style_bg_opa(o, lv_color_eq(bg, C_CARD) ? hx_th()->card_opa : (lv_opa_t)LV_OPA_COVER, 0);
     lv_obj_set_style_border_width(o, 1, 0); lv_obj_set_style_border_color(o, C_LINE, 0);
-    lv_obj_set_style_radius(o, 6, 0); lv_obj_set_style_pad_all(o, 12, 0); lv_obj_set_style_shadow_width(o, 0, 0);
+    lv_obj_set_style_radius(o, RAD, 0); lv_obj_set_style_pad_all(o, 12, 0); lv_obj_set_style_shadow_width(o, 0, 0);
     lv_obj_remove_flag(o, LV_OBJ_FLAG_SCROLLABLE);
     hx_hud_corners(o);
     return o;
@@ -60,9 +60,12 @@ lv_obj_t *button(lv_obj_t *p, int x, int y, int w, int h, const char *t, lv_even
     // primary = accent fill; secondary = outlined on a dark fill. Pressed: darker accent / accent outline + tint.
     lv_obj_t *b = lv_button_create(p);
     lv_obj_set_pos(b, x, y); lv_obj_set_size(b, w, h);
-    lv_obj_set_style_radius(b, 6, 0); lv_obj_set_style_shadow_width(b, 0, 0); lv_obj_set_style_bg_opa(b, LV_OPA_COVER, 0);
+    lv_obj_set_style_radius(b, RAD, 0); lv_obj_set_style_shadow_width(b, 0, 0); lv_obj_set_style_bg_opa(b, LV_OPA_COVER, 0);
     if (primary) {
         lv_obj_set_style_bg_color(b, C_ACC, 0); lv_obj_set_style_border_width(b, 0, 0);
+        if (hx_th()->acc2) {                                    // glass themes: accent fades to the second accent
+            lv_obj_set_style_bg_grad_color(b, lv_color_hex(hx_th()->acc2), 0); lv_obj_set_style_bg_grad_dir(b, LV_GRAD_DIR_HOR, 0);
+        }
         lv_obj_set_style_bg_color(b, lv_color_mix(C_ACC, C_BG, 170), LV_STATE_PRESSED);
     } else {
         lv_obj_set_style_bg_color(b, C_BG, 0); lv_obj_set_style_border_width(b, 1, 0); lv_obj_set_style_border_color(b, C_LINE, 0);
@@ -119,7 +122,7 @@ static void confirm_ex(const char *title, const char *msg, const char *yes, conf
     if (ct) { lv_obj_set_style_text_font(ct, &hx_f16, 0); lv_obj_set_style_text_color(ct, C_DIM, 0); lv_obj_remove_flag(ct, LV_OBJ_FLAG_SCROLLABLE); }
     lv_obj_t *bs[2] = { b1, b2 };
     for (int i = 0; i < 2; i++) {
-        lv_obj_set_style_radius(bs[i], 6, 0); lv_obj_set_style_shadow_width(bs[i], 0, 0); lv_obj_set_style_text_font(bs[i], &hx_f18, 0);
+        lv_obj_set_style_radius(bs[i], RAD, 0); lv_obj_set_style_shadow_width(bs[i], 0, 0); lv_obj_set_style_text_font(bs[i], &hx_f18, 0);
         lv_obj_set_style_min_width(bs[i], 130, 0); lv_obj_set_style_bg_opa(bs[i], LV_OPA_COVER, 0);
         lv_obj_set_style_bg_color(bs[i], i ? ac : C_BG, 0); lv_obj_set_style_text_color(bs[i], i ? C_ON_ACC : C_TEXT, 0);
         lv_obj_set_style_border_width(bs[i], i ? 0 : 1, 0); lv_obj_set_style_border_color(bs[i], C_LINE, 0);
@@ -186,7 +189,7 @@ lv_obj_t *field(lv_obj_t *p, int x, int y, int w, const char *placeholder, int m
     lv_obj_set_scrollbar_mode(ta, LV_SCROLLBAR_MODE_OFF);           // one line: a scroll bar only draws over the text
     lv_textarea_set_placeholder_text(ta, placeholder);
     lv_obj_set_style_bg_color(ta, C_BG, 0); lv_obj_set_style_bg_opa(ta, LV_OPA_COVER, 0); lv_obj_set_style_text_color(ta, C_TEXT, 0);
-    lv_obj_set_style_border_width(ta, 1, 0); lv_obj_set_style_radius(ta, 6, 0);
+    lv_obj_set_style_border_width(ta, 1, 0); lv_obj_set_style_radius(ta, RAD, 0);
     lv_obj_set_style_border_color(ta, C_LINE, 0); lv_obj_set_style_text_font(ta, &hx_f18, 0);
     lv_obj_set_style_border_color(ta, C_ACC, LV_STATE_FOCUSED);                     // accent outline while typing
     lv_obj_set_style_border_color(ta, C_ACC, (lv_style_selector_t)LV_PART_CURSOR | LV_STATE_FOCUSED);
@@ -427,7 +430,7 @@ lv_obj_t *card_title(lv_obj_t *o, int x, int y, const char *title) {
 }
 lv_obj_t *hud_card(lv_obj_t *p, int x, int y, int w, int h, const char *title, bool solid) {
     lv_obj_t *o = panel(p, x, y, w, h);
-    lv_obj_set_style_radius(o, 4, 0);
+    lv_obj_set_style_radius(o, hx_th()->radius == 6 ? 4 : RAD, 0);
     if (solid) lv_obj_set_style_bg_opa(o, LV_OPA_COVER, 0);      // else the theme's translucent card fill (from box())
     if (title) card_title(o, 0, 0, title);
     return o;
@@ -628,7 +631,7 @@ void ui_start(void) {
     lv_obj_set_style_bg_color(s_toast, C_CARD, 0); lv_obj_set_style_bg_opa(s_toast, LV_OPA_COVER, 0);
     lv_obj_set_style_border_width(s_toast, 1, 0); lv_obj_set_style_border_color(s_toast, C_ACC, 0);
     lv_obj_set_style_text_color(s_toast, C_TEXT, 0); lv_obj_set_style_text_font(s_toast, &hx_f18, 0);
-    lv_obj_set_style_pad_hor(s_toast, 18, 0); lv_obj_set_style_pad_ver(s_toast, 12, 0); lv_obj_set_style_radius(s_toast, 6, 0);
+    lv_obj_set_style_pad_hor(s_toast, 18, 0); lv_obj_set_style_pad_ver(s_toast, 12, 0); lv_obj_set_style_radius(s_toast, RAD, 0);
     lv_obj_set_style_max_width(s_toast, 900, 0); lv_label_set_long_mode(s_toast, LV_LABEL_LONG_MODE_WRAP);   // long messages wrap on screen
     hx_hud_corners(s_toast);
     lv_obj_align(s_toast, LV_ALIGN_TOP_MID, 0, 60); lv_obj_add_flag(s_toast, LV_OBJ_FLAG_HIDDEN);

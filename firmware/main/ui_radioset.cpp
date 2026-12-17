@@ -135,7 +135,7 @@ void radioset_build(lv_obj_t *scr) {
 
     o_list = lv_list_create(o_ov);
     lv_obj_set_pos(o_list, 20, 80); lv_obj_set_size(o_list, 360, 500);
-    lv_obj_set_style_bg_color(o_list, C_CARD, 0); lv_obj_set_style_border_color(o_list, C_LINE, 0); lv_obj_set_style_radius(o_list, 6, 0);
+    lv_obj_set_style_bg_color(o_list, C_CARD, 0); lv_obj_set_style_border_color(o_list, C_LINE, 0); lv_obj_set_style_radius(o_list, RAD, 0);
     for (int i = 0; i <= HX_PRESET_N; i++) {
         lv_obj_t *b = lv_list_add_button(o_list, NULL, i < HX_PRESET_N ? HX_PRESETS[i].name : "Custom");
         lv_obj_set_style_text_font(b, &hx_f18, 0); lv_obj_set_style_min_height(b, 48, 0);

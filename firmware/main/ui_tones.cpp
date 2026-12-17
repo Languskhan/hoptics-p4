@@ -175,7 +175,7 @@ void tones_build(lv_obj_t *scr) {
     for (int e = 0; e < TE_COUNT; e++) {
         lv_obj_t *b = lv_button_create(t_ov);
         lv_obj_set_pos(b, 20, 80 + e * 76); lv_obj_set_size(b, 300, 66);
-        lv_obj_set_style_radius(b, 6, 0); lv_obj_set_style_shadow_width(b, 0, 0); lv_obj_set_style_border_width(b, 1, 0);
+        lv_obj_set_style_radius(b, RAD, 0); lv_obj_set_style_shadow_width(b, 0, 0); lv_obj_set_style_border_width(b, 1, 0);
         text(b, &hx_f18, C_TEXT, 4, 2, tone_event_name(e));
         t_evsub[e] = text(b, &hx_f14, C_DIM, 4, 28, "");
         lv_obj_add_event_cb(b, event_cb, LV_EVENT_CLICKED, (void *)(intptr_t)e);
@@ -197,7 +197,7 @@ void tones_build(lv_obj_t *scr) {
 
     t_list = lv_list_create(t_ov);
     lv_obj_set_pos(t_list, 340, 80); lv_obj_set_size(t_list, 330, 500);
-    lv_obj_set_style_bg_color(t_list, C_CARD, 0); lv_obj_set_style_border_color(t_list, C_LINE, 0); lv_obj_set_style_radius(t_list, 6, 0);
+    lv_obj_set_style_bg_color(t_list, C_CARD, 0); lv_obj_set_style_border_color(t_list, C_LINE, 0); lv_obj_set_style_radius(t_list, RAD, 0);
 
     lv_obj_t *r = box(t_ov, 690, 80, 314, 500, C_CARD);
     hud_label(r, 0, 0, "TONE");

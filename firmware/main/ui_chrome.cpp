@@ -24,7 +24,7 @@ static chip_t chip_new(lv_obj_t *row, bool dot) {
     c.box = lv_obj_create(row);
     lv_obj_set_size(c.box, LV_SIZE_CONTENT, 28);
     lv_obj_set_style_bg_color(c.box, C_CARD, 0); lv_obj_set_style_bg_opa(c.box, LV_OPA_COVER, 0);
-    lv_obj_set_style_border_width(c.box, 1, 0); lv_obj_set_style_border_color(c.box, C_LINE, 0); lv_obj_set_style_radius(c.box, 4, 0);
+    lv_obj_set_style_border_width(c.box, 1, 0); lv_obj_set_style_border_color(c.box, C_LINE, 0); lv_obj_set_style_radius(c.box, hx_th()->radius == 6 ? 4 : RAD, 0);
     lv_obj_set_style_pad_hor(c.box, 9, 0); lv_obj_set_style_pad_ver(c.box, 0, 0); lv_obj_set_style_pad_column(c.box, 7, 0);
     lv_obj_set_flex_flow(c.box, LV_FLEX_FLOW_ROW);
     lv_obj_set_flex_align(c.box, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
@@ -52,7 +52,7 @@ static void thousands(char *out, size_t n, uint32_t v) {          // 1284 -> "1,
 void build_chrome(lv_obj_t *scr) {
     lv_obj_t *top = s_top = lv_obj_create(scr);
     lv_obj_set_pos(top, 0, 0); lv_obj_set_size(top, 1024, TOP_H);
-    lv_obj_set_style_bg_color(top, C_RAIL, 0); lv_obj_set_style_bg_opa(top, LV_OPA_COVER, 0); lv_obj_set_style_radius(top, 0, 0);
+    lv_obj_set_style_bg_color(top, C_RAIL, 0); lv_obj_set_style_bg_opa(top, hx_th()->chrome_opa, 0); lv_obj_set_style_radius(top, 0, 0);
     lv_obj_set_style_border_width(top, 1, 0); lv_obj_set_style_border_side(top, LV_BORDER_SIDE_BOTTOM, 0); lv_obj_set_style_border_color(top, C_LINE, 0);
     lv_obj_set_style_pad_all(top, 0, 0);
     no_click(top);
@@ -96,7 +96,7 @@ void build_chrome(lv_obj_t *scr) {
 
     lv_obj_t *rail = lv_obj_create(scr);
     lv_obj_set_pos(rail, 0, TOP_H); lv_obj_set_size(rail, RAIL_W, 600 - TOP_H);
-    lv_obj_set_style_bg_color(rail, C_RAIL, 0); lv_obj_set_style_bg_opa(rail, LV_OPA_COVER, 0); lv_obj_set_style_radius(rail, 0, 0);
+    lv_obj_set_style_bg_color(rail, C_RAIL, 0); lv_obj_set_style_bg_opa(rail, hx_th()->chrome_opa, 0); lv_obj_set_style_radius(rail, 0, 0);
     lv_obj_set_style_border_width(rail, 1, 0); lv_obj_set_style_border_side(rail, LV_BORDER_SIDE_RIGHT, 0); lv_obj_set_style_border_color(rail, C_LINE, 0);
     lv_obj_set_style_pad_all(rail, 0, 0); lv_obj_remove_flag(rail, LV_OBJ_FLAG_SCROLLABLE);
     lv_color_t tint = lv_color_mix(C_ACC, C_RAIL, 40);
@@ -105,7 +105,7 @@ void build_chrome(lv_obj_t *scr) {
         lv_obj_set_pos(b, 7, 4 + i * NAV_STEP); lv_obj_set_size(b, RAIL_W - 14, NAV_H);
         lv_obj_set_style_bg_color(b, tint, 0); lv_obj_set_style_bg_opa(b, LV_OPA_TRANSP, 0);
         lv_obj_set_style_bg_opa(b, LV_OPA_COVER, LV_STATE_PRESSED);
-        lv_obj_set_style_border_width(b, 0, 0); lv_obj_set_style_shadow_width(b, 0, 0); lv_obj_set_style_radius(b, 6, 0);
+        lv_obj_set_style_border_width(b, 0, 0); lv_obj_set_style_shadow_width(b, 0, 0); lv_obj_set_style_radius(b, RAD, 0);
         lv_obj_set_style_pad_all(b, 0, 0);
         s_nav_icon[i] = text(b, &hx_f20, C_DIM, 0, 0, NAV_ICON[i]);
         lv_obj_align(s_nav_icon[i], LV_ALIGN_TOP_MID, 0, 9);

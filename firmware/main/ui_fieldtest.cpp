@@ -119,7 +119,7 @@ static lv_obj_t *m_view, *m_leg, *m_leg_t;
 static void leg_build(void) {
     m_leg = lv_obj_create(m_view);
     lv_obj_remove_style_all(m_leg); lv_obj_set_pos(m_leg, 8, 52); lv_obj_set_size(m_leg, 330, 64);
-    lv_obj_set_style_bg_color(m_leg, C_CARD, 0); lv_obj_set_style_bg_opa(m_leg, LV_OPA_90, 0); lv_obj_set_style_radius(m_leg, 6, 0);
+    lv_obj_set_style_bg_color(m_leg, C_CARD, 0); lv_obj_set_style_bg_opa(m_leg, LV_OPA_90, 0); lv_obj_set_style_radius(m_leg, RAD, 0);
     lv_obj_set_style_border_width(m_leg, 1, 0); lv_obj_set_style_border_color(m_leg, C_LINE, 0);
     lv_obj_set_style_border_color(m_leg, C_ACC, LV_STATE_PRESSED);
     lv_obj_remove_flag(m_leg, LV_OBJ_FLAG_SCROLLABLE);
