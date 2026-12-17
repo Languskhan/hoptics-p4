@@ -310,5 +310,9 @@ static uint8_t s_bl = 255;
 extern "C" void hw_backlight(uint8_t pct) { if (pct != s_bl) { s_bl = pct; sim_note("hw_backlight(%u)", pct); } }
 extern "C" uint8_t sim_backlight(void) { return s_bl; }
 extern "C" void hw_beep(uint16_t hz, uint16_t ms) { (void)hz; (void)ms; }
+static int s_notes;
+extern "C" void hw_note(uint16_t hz, uint16_t ms, uint8_t wave, uint8_t vol) { (void)hz; (void)ms; (void)wave; (void)vol; s_notes++; }
+extern "C" void hw_sound_stop(void) { if (s_notes) sim_note("tone: %d notes", s_notes); s_notes = 0; }
+extern "C" bool hw_sound_busy(void) { return false; }
 extern "C" bool hw_sd_ok(void) { return true; }
 extern "C" bool hw_sd_mount(void) { return true; }

@@ -36,3 +36,7 @@ g++ -fsanitize=address,undefined "$O"/*.o -o "$O/t" 2>/dev/null
 T=$(mktemp /tmp/hx_radio_test.XXXXXX)
 g++ -std=c++17 -g -fsanitize=address,undefined -fno-sanitize-recover=all -Wall -Wextra radio_test.cpp -o "$T"
 "$T"; rc=$?; rm -f "$T"; [ $rc -eq 0 ] || exit $rc
+# Notification tones (RTTTL parser, editor generator)
+T=$(mktemp /tmp/hx_tone_test.XXXXXX)
+g++ -std=c++17 -g -fsanitize=address,undefined -fno-sanitize-recover=all -Wall -Wextra tone_test.cpp -o "$T"
+"$T"; rc=$?; rm -f "$T"; [ $rc -eq 0 ] || exit $rc

@@ -138,6 +138,8 @@ void build_settings(lv_obj_t *pg) {
     lv_obj_add_event_cb(sl, bright_cb, LV_EVENT_VALUE_CHANGED, NULL); lv_obj_add_event_cb(sl, bright_cb, LV_EVENT_RELEASED, NULL);
     lv_obj_set_height(sl, 12); lv_obj_set_ext_click_area(sl, 20);
     text(c3, &hx_f16, C_TEXT, 0, 78, "Message chime");
+    lv_obj_t *tb = button(c3, 186, 70, 130, 40, LV_SYMBOL_AUDIO " Tones", [](lv_event_t *) { tones_open(); }, NULL, false);
+    lv_obj_set_style_text_font(lv_obj_get_child(tb, 0), &hx_f16, 0); lv_obj_set_ext_click_area(tb, 4);
     s_sound = pref_get_u8("snd", 1) != 0;
     mk_switch(c3, 336, 70, s_sound, sound_cb);
     text(c3, &hx_f16, C_TEXT, 0, 122, "Show frame rate");

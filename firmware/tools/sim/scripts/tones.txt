@@ -1,0 +1,38 @@
+# Notification tones: open from Settings, pick tones per event, make, save, edit and delete your own.
+#@ themes 0
+page settings
+tap 372 281
+expect_text Notification tones
+expect_text Direct message
+shot 70_tones_open
+# pick Sonar for direct messages
+tap 500 340
+expect_text Tone: Sonar
+# channel event, then Off
+tap 170 189
+tap 500 124
+expect_text This event makes no sound
+shot 71_tones_off
+# new tone: editor opens with C E G
+tap 846 513
+expect_text Make a tone
+shot 72_tone_editor
+tap 500 200
+tap 600 300
+tap 919 516
+expect_toast Saved, and set for Channel message
+expect_text Now plays for: Channel message
+shot 73_tone_saved
+wait 3000
+# edit it again, cancel, then delete it
+tap 936 249
+expect_text Make a tone
+shot 74_tone_edit
+tap 951 58
+tap 863 311
+expect_text Delete this tone?
+shot 75a_tone_delete_ask
+tap 640 338
+expect_toast Tone deleted
+expect_text Tone: Blip
+shot 75_tone_deleted

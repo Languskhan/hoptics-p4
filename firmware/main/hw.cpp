@@ -123,32 +123,40 @@ esp_err_t hw_display_init(void) {
 
 // ---------------- sound ----------------
 static i2s_chan_handle_t s_spk;
-typedef struct { uint16_t hz, ms; } beep_t;
+typedef struct { uint16_t hz, ms; uint8_t wave, vol; } beep_t;   // hz 0 = rest
 static QueueHandle_t s_beep_q;
 
 static void beep_task(void *) {
     const int SR = 16000;
     EXT_RAM_BSS_ATTR static int16_t buf[SR / 10 * 2];                                    // 100 ms stereo chunk
-    beep_t b;
+    beep_t b; bool amp_on = false;
     for (;;) {
         if (xQueueReceive(s_beep_q, &b, portMAX_DELAY) != pdTRUE || !s_spk) continue;
-        gpio_set_level((gpio_num_t)HX_PIN_AMP_EN, 0);
-        vTaskDelay(pdMS_TO_TICKS(15));
+        if (!amp_on) { gpio_set_level((gpio_num_t)HX_PIN_AMP_EN, 0); vTaskDelay(pdMS_TO_TICKS(15)); amp_on = true; }   // notes of one tone run back to back
         int total = SR * b.ms / 1000, done = 0;
+        float amp = 80.0f * (b.vol > 100 ? 100 : b.vol);       // 100 % = 8000 of 32767: loud on this amp, no clipping
+        if (b.wave == HW_WAVE_SQUARE) amp *= 0.45f;             // same loudness by ear as the sine
         while (done < total) {
             int n = total - done; if (n > SR / 10) n = SR / 10;
             for (int i = 0; i < n; i++) {
                 int k = done + i;
                 float env = k < 80 ? k / 80.0f : (total - k < 80 ? (total - k) / 80.0f : 1.0f);
-                int16_t s = (int16_t)(5000 * env * sinf(2 * (float)M_PI * b.hz * k / SR));
+                float ph = b.hz * (float)k / SR; ph -= (int)ph;  // 0..1
+                float w = b.hz == 0 ? 0.0f
+                        : b.wave == HW_WAVE_SQUARE ? (ph < 0.5f ? 1.0f : -1.0f)
+                        : b.wave == HW_WAVE_TRIANGLE ? (ph < 0.5f ? 4 * ph - 1 : 3 - 4 * ph)
+                        : sinf(2 * (float)M_PI * ph);
+                int16_t s = (int16_t)(amp * env * w);
                 buf[2 * i] = s; buf[2 * i + 1] = s;
             }
             size_t w; i2s_channel_write(s_spk, buf, n * 4, &w, pdMS_TO_TICKS(500));
             done += n;
         }
-        memset(buf, 0, sizeof buf); size_t w; i2s_channel_write(s_spk, buf, 1024, &w, pdMS_TO_TICKS(100));
-        vTaskDelay(pdMS_TO_TICKS(40));
-        if (uxQueueMessagesWaiting(s_beep_q) == 0) gpio_set_level((gpio_num_t)HX_PIN_AMP_EN, 1);
+        if (uxQueueMessagesWaiting(s_beep_q) == 0) {           // last note: flush silence, then the amp off
+            memset(buf, 0, sizeof buf); size_t w; i2s_channel_write(s_spk, buf, 1024, &w, pdMS_TO_TICKS(100));
+            vTaskDelay(pdMS_TO_TICKS(40));
+            if (uxQueueMessagesWaiting(s_beep_q) == 0) { gpio_set_level((gpio_num_t)HX_PIN_AMP_EN, 1); amp_on = false; }
+        }
     }
 }
 
@@ -163,14 +171,20 @@ void hw_sound_init(void) {
     sc.gpio_cfg.mclk = I2S_GPIO_UNUSED; sc.gpio_cfg.bclk = (gpio_num_t)HX_PIN_I2S_BCLK; sc.gpio_cfg.ws = (gpio_num_t)HX_PIN_I2S_WS;
     sc.gpio_cfg.dout = (gpio_num_t)HX_PIN_I2S_DOUT; sc.gpio_cfg.din = I2S_GPIO_UNUSED;
     if (i2s_channel_init_std_mode(s_spk, &sc) != ESP_OK || i2s_channel_enable(s_spk) != ESP_OK) { s_spk = NULL; return; }
-    s_beep_q = xQueueCreate(8, sizeof(beep_t));
+    s_beep_q = xQueueCreate(HW_TONE_QUEUE, sizeof(beep_t));
     xTaskCreate(beep_task, "beep", 4096, NULL, 2, NULL);
 }
 
 void hw_beep(uint16_t hz, uint16_t ms) {
     if (!s_beep_q || hz < 100 || hz > 8000 || ms > 2000) return;
-    beep_t b = {hz, ms}; xQueueSend(s_beep_q, &b, 0);
+    beep_t b = {hz, ms, HW_WAVE_SINE, 62}; xQueueSend(s_beep_q, &b, 0);   // 62 % = the level beeps always had
 }
+void hw_note(uint16_t hz, uint16_t ms, uint8_t wave, uint8_t vol) {
+    if (!s_beep_q || (hz && (hz < 100 || hz > 8000)) || ms > 2000 || wave > HW_WAVE_TRIANGLE) return;
+    beep_t b = {hz, ms, wave, vol}; xQueueSend(s_beep_q, &b, 0);
+}
+void hw_sound_stop(void) { if (s_beep_q) xQueueReset(s_beep_q); }   // the note playing now still ends (<= 2 s)
+bool hw_sound_busy(void) { return s_beep_q && uxQueueMessagesWaiting(s_beep_q) > 0; }
 
 // ---------------- GPS (UART1 header) ----------------
 

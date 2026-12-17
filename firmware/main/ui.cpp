@@ -11,6 +11,7 @@
 #include "ui.h"
 #include "esp_attr.h"
 #include "ui_int.h"
+#include "tones.h"
 #include "net.h"
 #include "map.h"
 #include "fonts.h"
@@ -348,6 +349,22 @@ static void ops_update(const hx_status_t *st, uint64_t now_ms) {
         attn_add(C_WARN, "NOISE", "Noise floor is up", sub, P_RADIO);
     }
     if (!st->named) attn_add(C_ACC, "SET UP", "Name this node", "Settings, then Advert on the Radio page", P_SETTINGS);
+    // alert tone: a red item that wasn't there a second ago (not in the first minute: everything is new at start)
+    {
+        static uint32_t prev[ATTN_MAX]; static int prev_n;
+        uint32_t cur[ATTN_MAX]; int cn = 0; bool fresh = false;
+        for (int i = 0; i < s_attn_n && cn < ATTN_MAX; i++) {
+            if (!lv_color_eq(s_attn[i].c, C_BAD)) continue;
+            uint32_t h = 2166136261u;
+            for (const char *p = s_attn[i].tag; *p; p++) h = (h ^ (uint8_t)*p) * 16777619u;
+            for (const char *p = s_attn[i].title; *p; p++) h = (h ^ (uint8_t)*p) * 16777619u;
+            bool seen = false; for (int k = 0; k < prev_n; k++) if (prev[k] == h) seen = true;
+            if (!seen) fresh = true;
+            cur[cn++] = h;
+        }
+        if (fresh && st->uptime_s > 60) tone_event(TE_ALERT);
+        memcpy(prev, cur, sizeof cur); prev_n = cn;
+    }
     (void)now_ms;
 }
 
@@ -524,7 +541,7 @@ static void refresh(lv_timer_t *) {
     int nn = hx_get_messages(nm, 16, s_seen_msg);
     for (int i = 0; i < nn; i++) {
         s_seen_msg = nm[i].id;
-        if (!nm[i].outgoing && s_sound) { if (nm[i].kind == HX_MSG_DM) { hw_beep(988, 90); hw_beep(1319, 140); } else hw_beep(1047, 70); }
+        if (!nm[i].outgoing) tone_event(nm[i].kind == HX_MSG_DM ? TE_DM : TE_CHAN);   // respects the chime switch
     }
     if (c.second) { map_tick(); ops_update(&c.st, c.now_ms); }
     if (c.changed) mine_relay_pull(&c.st);
@@ -576,6 +593,7 @@ void ui_start(void) {
 
     build_overlays(scr);                               // Wi-Fi picker, OTA prompt, first-boot setup (creates s_setup)
     radioset_build(scr);                               // radio presets pop-up (above the setup screen when opened from it)
+    tones_build(scr);                                  // notification tones pop-up + editor
     hx_status_t st; hx_get_status(&st);
     if (st.named || !st.radio_ok) lv_obj_add_flag(s_setup, LV_OBJ_FLAG_HIDDEN);
 
