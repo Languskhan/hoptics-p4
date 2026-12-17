@@ -337,3 +337,6 @@ extern "C" void devices_set_on(uint8_t a, bool on) {
     s_dvv++; sim_note("devices_set_on(0x%02X, %d)", a, on);
 }
 extern "C" bool devices_weather(int32_t *t, int32_t *h, uint32_t *p) { *t = 1630; *h = 4800; *p = 101420; return true; }
+static bool s_cmp;
+extern "C" void hx_companion_enable(bool on) { s_cmp = on; sim_note("hx_companion_enable(%d)", on); }
+extern "C" void hx_companion_status(hx_cmp_status_t *o) { o->on = s_cmp; o->app = s_cmp; o->rx = s_cmp ? 42 : 0; o->tx = s_cmp ? 57 : 0; }

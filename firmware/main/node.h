@@ -98,7 +98,11 @@ bool hx_radio_set(const hx_radio_cfg_t *c, char *err, size_t n);
 uint32_t hx_radio_seq(void);     // changes when new settings are in use
 bool hx_radio_chosen(void);
 void hx_node_set_time_rtc(uint32_t t);   // from the clock chip at start (ignored once GPS or internet time set it)
-bool hx_node_time_trusted(void);        // GPS or internet time has set the clock      // false until someone picks settings (first start: the SMF default is in use)
+bool hx_node_time_trusted(void);        // GPS or internet time has set the clock
+// MeshCore companion protocol on the UART 5V IN port (J10). Off until the owner turns it on (saved).
+typedef struct { bool on, app; uint32_t rx, tx; } hx_cmp_status_t;   // app: a client said hello since the port opened
+void hx_companion_enable(bool on);
+void hx_companion_status(hx_cmp_status_t *out);      // false until someone picks settings (first start: the SMF default is in use)
 
 // Commands (safe from any task). Text is copied; length is clamped.
 void hx_cmd_advert(bool flood);

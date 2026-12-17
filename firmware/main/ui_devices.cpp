@@ -3,7 +3,8 @@
 #include "devices.h"
 #include "devices_calc.h"
 
-static lv_obj_t *d_ov, *d_list, *d_empty;
+static lv_obj_t *d_ov, *d_list, *d_empty, *d_cmp, *d_cmp_sw;
+static uint32_t d_cmp_ms;                              // when the switch was flipped (the mesh task applies it a moment later)
 static uint32_t d_seen = (uint32_t)-1;
 typedef struct { lv_obj_t *row, *name, *val, *sw; uint8_t addr; } drow_t;
 static drow_t d_row[DEV_MAX]; static int d_rows;
@@ -42,6 +43,14 @@ static void fill(void) {
 }
 void devices_tick(void) {
     if (!d_ov || lv_obj_has_flag(d_ov, LV_OBJ_FLAG_HIDDEN)) return;
+    hx_cmp_status_t cs; hx_companion_status(&cs);
+    char b[96];
+    if (!cs.on) snprintf(b, sizeof b, "Off");
+    else snprintf(b, sizeof b, "%s\n%lu in \xC2\xB7 %lu out", cs.app ? "App connected" : "Waiting for an app", (unsigned long)cs.rx, (unsigned long)cs.tx);
+    set_text_if(d_cmp, b); text_color_if(d_cmp, cs.on ? (cs.app ? C_GOOD : C_WARN) : C_MUTE);
+    if (cs.on != lv_obj_has_state(d_cmp_sw, LV_STATE_CHECKED) && lv_tick_elaps(d_cmp_ms) > 3000) {
+        if (cs.on) lv_obj_add_state(d_cmp_sw, LV_STATE_CHECKED); else lv_obj_remove_state(d_cmp_sw, LV_STATE_CHECKED);
+    }
     uint32_t v = devices_version(); if (v == d_seen) return;
     d_seen = v; fill();
 }
@@ -60,13 +69,22 @@ void devices_build(lv_obj_t *scr) {
     button(d_ov, 712, 14, 140, 48, LV_SYMBOL_REFRESH " Rescan", [](lv_event_t *) { devices_rescan(); toast("Looking for devices..."); }, NULL, false);
     button(d_ov, 862, 14, 140, 48, "Close", [](lv_event_t *) { lv_obj_add_flag(d_ov, LV_OBJ_FLAG_HIDDEN); }, NULL, false);
     d_list = lv_obj_create(d_ov);
-    lv_obj_set_pos(d_list, 20, 80); lv_obj_set_size(d_list, 984, 400);
+    lv_obj_set_pos(d_list, 0, 72); lv_obj_set_size(d_list, 984, 364);   // the companion card sits under it
     lv_obj_set_style_bg_color(d_list, C_CARD, 0); lv_obj_set_style_border_color(d_list, C_LINE, 0); lv_obj_set_style_radius(d_list, 6, 0);
     lv_obj_set_style_pad_all(d_list, 8, 0); lv_obj_set_flex_flow(d_list, LV_FLEX_FLOW_COLUMN);
-    d_empty = text(d_ov, &hx_f16, C_DIM, 40, 100, "Nothing found on the I2C port yet.");
-    lv_obj_t *h = text(d_ov, &hx_f14, C_MUTE, 20, 492,
-        "Ports: I2C OUT (sensors: weather BME280, light, power monitor...)  \xC2\xB7  UART 5V IN (Flipper, Cardputer, serial gadgets)\n"
-        "UART0 OUT (GPS)  \xC2\xB7  2x12 header (spare GPIO). Weather sensors and the clock chip are read now; other parts show as found.");
-    lv_obj_set_width(h, 984); lv_label_set_long_mode(h, LV_LABEL_LONG_MODE_WRAP);
+    d_empty = text(d_ov, &hx_f16, C_DIM, 20, 80, "Nothing found on the I2C port yet.");
+    // companion port: the MeshCore app / meshcore-cli / a Flipper or Cardputer uses this console as its radio
+    lv_obj_t *cp = box(d_ov, 0, 452, 984, 96, C_CARD);
+    hud_label(cp, 0, 0, "COMPANION PORT \xC2\xB7 UART 5V IN");
+    lv_obj_t *ch = text(cp, &hx_f14, C_DIM, 0, 22, "MeshCore companion protocol, 115200 baud (TX GPIO34, RX GPIO33, 5 V levels).\n"
+                                              "Same send limits as the screen. Keys are never shared over it.");
+    lv_obj_set_width(ch, 700);
+    d_cmp = text(cp, &hx_f14, C_TEXT, 720, 4, ""); lv_obj_set_width(d_cmp, 150);
+    d_cmp_sw = lv_switch_create(cp); lv_obj_set_pos(d_cmp_sw, 880, 16); lv_obj_set_size(d_cmp_sw, 64, 34); lv_obj_set_ext_click_area(d_cmp_sw, 6);
+    lv_obj_add_event_cb(d_cmp_sw, [](lv_event_t *) {
+        bool on = lv_obj_has_state(d_cmp_sw, LV_STATE_CHECKED);
+        hx_companion_enable(on); d_cmp_ms = lv_tick_get();
+        toast(on ? "Companion port on: plug a MeshCore client into UART 5V IN" : "Companion port off");
+    }, LV_EVENT_VALUE_CHANGED, NULL);
     lv_obj_add_flag(d_ov, LV_OBJ_FLAG_HIDDEN);
 }

@@ -264,6 +264,12 @@ static inline void bump_heard(void) { __atomic_add_fetch(&s_ver_heard, 1, __ATOM
 // ==== [/B] ====
 
 // ---------------- the mesh ----------------
+// [CMP] companion port hooks (companion.inc, included below)
+static void cmp_on_dm(const ContactInfo &from, mesh::Packet *pkt, uint32_t ts, const char *text);
+static void cmp_on_chan(int idx, mesh::Packet *pkt, uint32_t ts, const char *text);
+static void cmp_on_ack(const uint8_t *data);
+static void cmp_on_advert(const ContactInfo &c, bool is_new);
+static void cmp_on_path(const ContactInfo &c);
 class HxMesh : public BaseChatMesh {
 public:
     HxMesh(mesh::Radio &radio, mesh::MillisecondClock &ms, mesh::RNG &rng, mesh::RTCClock &rtc,
@@ -432,9 +438,11 @@ protected:
     void onDiscoveredContact(ContactInfo &ci, bool is_new, uint8_t, const uint8_t *) override {
         if (s_st.clock_set) { hh_t *e = hh_get(ci.id.pub_key, true); e->relays = ci.type == 2 || ci.type == 3; hh_mark(e, getRTCClock()->getCurrentTime()); }   // [C]
         contacts_dirty = true; bump_contacts();
+        cmp_on_advert(ci, is_new);                                         // [CMP]
     }
-    void onContactPathUpdated(const ContactInfo &) override { contacts_dirty = true; bump_contacts(); }
+    void onContactPathUpdated(const ContactInfo &c) override { contacts_dirty = true; bump_contacts(); cmp_on_path(c); }
     ContactInfo *processAck(const uint8_t *data) override {
+        cmp_on_ack(data);
         uint32_t ack; memcpy(&ack, data, 4);
         xSemaphoreTake(s_lock, portMAX_DELAY);
         for (int i = 0; i < s_msg_count; i++) {
@@ -447,12 +455,13 @@ protected:
         xSemaphoreGive(s_lock);
         return checkConnectionsAck(data);
     }
-    void onMessageRecv(const ContactInfo &from, mesh::Packet *pkt, uint32_t ts, const char *text) override { storeDm(from, pkt, text); }
-    void onSignedMessageRecv(const ContactInfo &from, mesh::Packet *pkt, uint32_t ts, const uint8_t *, const char *text) override { storeDm(from, pkt, text); }
+    void onMessageRecv(const ContactInfo &from, mesh::Packet *pkt, uint32_t ts, const char *text) override { storeDm(from, pkt, text); cmp_on_dm(from, pkt, ts, text); }
+    void onSignedMessageRecv(const ContactInfo &from, mesh::Packet *pkt, uint32_t ts, const uint8_t *, const char *text) override { storeDm(from, pkt, text); cmp_on_dm(from, pkt, ts, text); }
     void onCommandDataRecv(const ContactInfo &, mesh::Packet *, uint32_t, const char *) override {}
     void onCLICommandRecv(const ContactInfo &, mesh::Packet *, uint32_t, const char *, char *reply) override { reply[0] = 0; }
     void onChannelMessageRecv(const mesh::GroupChannel &ch, mesh::Packet *pkt, uint32_t ts, const char *text) override {
         int idx = findChannelIdx(ch);
+        cmp_on_chan(idx, pkt, ts, text);
         xSemaphoreTake(s_lock, portMAX_DELAY);
         hx_msg_t *m = msg_push_locked();
         m->kind = HX_MSG_CHAN; m->chan = (int8_t)idx; m->t = getRTCClock()->getCurrentTime();
@@ -895,10 +904,12 @@ static uint32_t send_chan_msg(int chan, const char *text, uint8_t tries, uint32_
     if (got) s_mesh->track(id, s_mesh->cap_hash);
     return id;
 }
+static int s_dm_last_r; static uint32_t s_dm_last_ack, s_dm_last_est;   // [CMP] the last send's result (mesh task)
 static uint32_t send_dm_msg(const uint8_t pub[6], const char *text, uint8_t tries, uint32_t resend_ms) {
     uint32_t ack = 0, est = 0;
     s_mesh->cap_on = true; s_mesh->cap_got = false;
     int r = s_mesh->sendDm(pub, text, ack, est, tries);                 // attempt number = resend count (max 3)
+    s_dm_last_r = r; s_dm_last_ack = ack; s_dm_last_est = est;
     s_mesh->cap_on = false;
     bool got = r == MSG_SEND_SENT_FLOOD && s_mesh->cap_got;
     xSemaphoreTake(s_lock, portMAX_DELAY);
@@ -1089,11 +1100,13 @@ static uint32_t advert_wait(bool flood) {
 }
 extern "C" uint32_t hx_advert_wait_ms(bool flood) { return advert_wait(flood); }
 
+static void cmp_open(bool on);                          // [CMP]
 static void handle(const cmd_t &c) {
     char text[HX_TEXT_MAX]; memcpy(text, c.text, sizeof text); text[sizeof text - 1] = 0;
     if (c.op == C_RESEND) { uint32_t id; memcpy(&id, c.text, 4); do_resend(id, c.flag); return; }   // [B]
     if (c.op == C_TRACE || c.op == C_TRACE_CONTACT) { do_trace(c); return; }                      // [B]
     if (c.op == C_DISCOVER) { do_discover(); return; }                                             // [B]
+    if (c.op == 0x45) { cmp_open(c.flag); return; }                                                 // [CMP] C_CMP
     if (c.op == C_RADIO) {                               // checked again here: the queue is the trust boundary
         hx_radio_cfg_t r; memcpy(&r, c.text, sizeof r); char err[96];
         if (!hx_radio_check(&r, err, sizeof err)) { ESP_LOGW(TAG, "radio change refused: %s", err); return; }
@@ -1145,6 +1158,8 @@ static void airtime_roll(uint32_t tx_ms, uint32_t rx_ms, uint64_t now_ms) {
 
 void hx_contacts_refresh(void);
 static void dm_timeouts(void);
+#include "companion.inc"                              // [CMP] companion protocol on the J10 port
+
 static void mesh_task(void *) {
     int64_t t_save = esp_timer_get_time(), t_ref = 0;
     uint32_t seen = (uint32_t)-1;
@@ -1161,6 +1176,7 @@ static void mesh_task(void *) {
         }
         s_mesh->loop();
         radio_poll();
+        cmp_poll();                                       // [CMP] companion port
         repstat_tick();                                   // [R]
         static int64_t t_dm;
         if (esp_timer_get_time() - t_dm > 500000) { t_dm = esp_timer_get_time(); dm_timeouts(); }
@@ -1205,6 +1221,7 @@ extern "C" bool hx_node_start(void) {
              rc.preset < HX_PRESET_N ? HX_PRESETS[rc.preset].tag : "custom", (double)rc.freq, (double)rc.bw, rc.sf, rc.cr, rc.tx, rc.path_hash,
              saved ? "" : " (default)");
     hx_get_share_pos();                                   // load the privacy setting now: the lazy load never races a UI write
+    cmp_start();                                          // [CMP] companion port (opens only if the owner turned it on)
     xTaskCreatePinnedToCore(mesh_task, "mesh", 12288, NULL, 6, NULL, 1);
     return true;
 }
