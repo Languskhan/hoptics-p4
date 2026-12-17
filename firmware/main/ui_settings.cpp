@@ -1,3 +1,4 @@
+#include "esp_ota_ops.h"
 #include "ui_int.h"
 #include "esp_timer.h"
 #include "esp_app_desc.h"
@@ -47,6 +48,13 @@ static void sound_cb(lv_event_t *e) {
 #define TH_MAX 9                                         // 3 x 3 chips fit the theme card
 static lv_obj_t *s_th_chip[TH_MAX], *s_th_note;
 static void restart_timer_cb(lv_timer_t *) { esp_restart(); }
+// After a Wi-Fi update the new version checks itself (radio, screen, Wi-Fi) for up to a minute before it is kept.
+// A restart during that check counts as a failed start and the bootloader brings the old version back, so a theme
+// change waits until the check is done (the choice is saved either way).
+static bool update_checking(void) {
+    esp_ota_img_states_t st;
+    return esp_ota_get_state_partition(esp_ota_get_running_partition(), &st) == ESP_OK && st == ESP_OTA_IMG_PENDING_VERIFY;
+}
 static void restart_do(void) {
     hx_cmd_save_now();                                   // contacts and channels to flash first (mesh task)
     mine_flush();                                        // fleet relay times too (normally saved every 15 min)
@@ -73,6 +81,7 @@ static void theme_cb(lv_event_t *e) {
     if (i == hx_theme_saved() && hx_theme_at(i) == hx_th()) { toast("That theme is already in use"); return; }
     hx_theme_save(i); theme_marks();
     if (hx_theme_at(i) == hx_th()) { toast("Back to the theme in use"); return; }
+    if (update_checking()) { toast("Saved. The new update is still checking itself: tap the theme again in a minute to restart"); return; }
     confirm("Restart now to apply?", "The new colours need a restart. Contacts and settings are saved first; it takes about 15 seconds.", "Restart", restart_do);
 }
 // ---- frame rate overlay (LVGL performance monitor, built in with CONFIG_LV_USE_PERF_MONITOR) ----
