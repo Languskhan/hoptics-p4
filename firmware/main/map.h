@@ -1,5 +1,6 @@
-// Hoptics P4 live map: OpenStreetMap tiles fetched over Wi-Fi only for what is on screen, cached on the
-// SD card (/sd/tiles/z/x/y.png) so they work offline after that. Shows this node and contacts with a position.
+// Hoptics P4 live map: OpenStreetMap or USGS tiles fetched over Wi-Fi only for what is on screen, cached on the
+// SD card (one folder per source) so they work offline after that. Shows this node and contacts with a position,
+// with looks (night vision, red, ops) and an MGRS grid with a tap-for-grid-reference readout.
 #pragma once
 #include "lvgl.h"
 

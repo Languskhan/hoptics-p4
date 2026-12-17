@@ -1,0 +1,22 @@
+# Map style panel: sources, looks, MGRS grid and tap readout.
+#@ themes 0
+page map
+shot 90_map
+tap 684 283
+expect_text Night vision
+shot 91_map_style_panel
+tap 435 120
+expect_text USGS The National Map
+tap 534 196
+tap 602 305
+shot 92_map_style_set
+tap 684 283
+tap 450 420
+expect_text Tapped
+expect_text 10S
+shot 93_map_grid_tap
+tap 684 283
+tap 302 120
+tap 336 196
+tap 602 305
+expect_text OpenStreetMap
