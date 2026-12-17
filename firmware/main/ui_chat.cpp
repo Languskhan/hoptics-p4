@@ -58,6 +58,20 @@ static void contact_for(const uint8_t pub6[6], const hx_contact_t **out) {
 
 // ---- long-press menu (built once, on the top layer) ----
 static lv_obj_t *mn_ov, *mn_card, *mn_resend, *mn_info;
+// Channel messages carry the sender's name as plain text (no signature), so a name is a claim. Flag only the cases
+// worth a second look: our own name on someone else's message, a name no contact uses, or one two contacts share.
+// 0 = nothing to flag. why: the long-press explanation.
+static const char *chan_name_tag(const hx_msg_t *m, const char **why) {
+    static hx_status_t st; hx_get_status(&st);
+    if (!m->from[0]) { *why = "This message has no sender name. Channel names are typed text, not checked."; return "no name"; }
+    if (st.named && !strcmp(m->from, st.name)) { *why = "Someone else used this console's name. Channel names are typed text: anyone with the channel key can type any name."; return "uses your name"; }
+    int n = 0;
+    for (int i = 0; i < s_oc_n; i++) if (!strcmp(s_oc[i].name, m->from)) n++;
+    if (n == 1) { *why = "The name matches one of your contacts. Channel names are typed text, so this is likely, not proven."; return NULL; }
+    if (n > 1) { *why = "More than one of your contacts uses this name, so it can't tell which one sent it."; return "name shared"; }
+    *why = "No contact you've heard uses this name. Channel names are typed text: anyone with the channel key can type any name.";
+    return "unknown name";
+}
 static uint32_t s_menu_id, s_pending_id;
 static void menu_hide(void) { if (mn_ov) lv_obj_add_flag(mn_ov, LV_OBJ_FLAG_HIDDEN); }
 // The mesh task allows chat sends 1 s apart and 10 a minute (it refuses the rest). Ask it first and say so here,
@@ -132,7 +146,8 @@ static void bubble_cb(lv_event_t *e) {
     if (!mn_ov) menu_build();
     s_menu_id = m->id;
     if (m->outgoing) lv_obj_remove_flag(mn_resend, LV_OBJ_FLAG_HIDDEN); else lv_obj_add_flag(mn_resend, LV_OBJ_FLAG_HIDDEN);
-    bool unv = !m->outgoing && m->kind == HX_MSG_CHAN;                      // explain the "unverified" tag
+    bool unv = !m->outgoing && m->kind == HX_MSG_CHAN;                      // explain the sender name
+    if (unv) { const char *why = ""; chan_name_tag(m, &why); lv_label_set_text(mn_info, why); }
     if (unv) lv_obj_remove_flag(mn_info, LV_OBJ_FLAG_HIDDEN); else lv_obj_add_flag(mn_info, LV_OBJ_FLAG_HIDDEN);
     lv_point_t pt = {512, 300};
     lv_indev_t *in = lv_indev_active(); if (in) lv_indev_get_point(in, &pt);
@@ -187,9 +202,12 @@ static void bubble(const hx_msg_t *m, const hx_status_t *st, uint32_t now_ms) {
         lv_obj_t *nr = meta_row(b);
         lv_obj_t *fl = text(nr, &hx_ox14, C_ACC, 0, 0, m->from[0] ? m->from : "?");
         lv_obj_set_style_pad_top(fl, 3, 0);                     // room for accents on capitals (Ñ, Ü) from the fallback font
-        // channel names aren't authenticated (anyone with the key can type any name): a quiet tag, explained
-        // in the long-press menu. DMs are tied to the sender's key.
-        if (m->kind == HX_MSG_CHAN) { lv_obj_t *u = mono(nr, C_FAINT, "unverified"); lv_obj_set_style_pad_top(u, 2, 0); }
+        // channel names aren't authenticated (anyone with the key can type any name): a tag only when the name
+        // looks off, explained in the long-press menu. DMs are tied to the sender's key.
+        if (m->kind == HX_MSG_CHAN) {
+            const char *why; const char *tag = chan_name_tag(m, &why);
+            if (tag) { lv_obj_t *u = mono(nr, strcmp(tag, "unknown name") ? C_WARN : C_FAINT, tag); lv_obj_set_style_pad_top(u, 2, 0); }
+        }
     }
     lv_obj_t *l = lv_label_create(b);
     lv_label_set_text(l, m->text); lv_label_set_long_mode(l, LV_LABEL_LONG_MODE_WRAP);
