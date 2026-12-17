@@ -76,12 +76,12 @@ shot 25_chat_menu
 tap 3 300                          # tap outside closes it
 expect_no_text Packet details
 longpress 600 170
-tap 600 218                        # Packet details
+tap 600 311                        # Packet details
 expect_text MESSAGE REACH
 shot 26_msg_reach
 close
 longpress 600 170
-tap 600 165                        # Copy to input box
+tap 600 257                        # Copy to input box
 expect_text 52 / 140
 page chats
 longpress 820 340                  # our own post: Resend asks first (everyone sees it twice)

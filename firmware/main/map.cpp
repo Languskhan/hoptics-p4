@@ -30,6 +30,7 @@ bool map_banner_busy(int x1, int y1, int x2, int y2);   // ui_home.cpp: the atte
 #include "fonts.h"
 #include "theme.h"
 #include "ui_fieldtest.h"   // [FT]
+#include "area.h"          // quakes and fires from the Area desk
 #include "fieldtest_calc.h"  // ft_utf8_trim
 
 static const char *TAG = "MAP";
@@ -53,16 +54,16 @@ enum { LOOK_NORMAL = 0, LOOK_NV, LOOK_RED, LOOK_OPS, NLOOK };
 static const char *LOOK_NAME[NLOOK] = { "Normal", "Night vision", "Red", "Ops dark" };
 static volatile int s_src, s_look;               // UI writes (LVGL lock), loader reads
 static volatile uint32_t s_gen;                  // +1 on a source/look change: tiles from before are dropped
-static bool s_grid;
+static bool s_grid, s_haz = true;                 // s_haz: quake and fire markers (Area desk data)
 static void prefs_load(void) {
-    nvs_handle_t h; uint8_t a = 0, b = 0, g = 0;
-    if (nvs_open("hxui", NVS_READONLY, &h) == ESP_OK) { nvs_get_u8(h, "msrc", &a); nvs_get_u8(h, "mlook", &b); nvs_get_u8(h, "mgrid", &g); nvs_close(h); }
-    s_src = a < NSRC ? a : 0; s_look = b < NLOOK ? b : 0; s_grid = g == 1;
+    nvs_handle_t h; uint8_t a = 0, b = 0, g = 0, hz = 1;      // markers on unless turned off
+    if (nvs_open("hxui", NVS_READONLY, &h) == ESP_OK) { nvs_get_u8(h, "msrc", &a); nvs_get_u8(h, "mlook", &b); nvs_get_u8(h, "mgrid", &g); nvs_get_u8(h, "mhaz", &hz); nvs_close(h); }
+    s_src = a < NSRC ? a : 0; s_look = b < NLOOK ? b : 0; s_grid = g == 1; s_haz = hz != 0;
 }
 static void prefs_save(void) {
     nvs_handle_t h;
     if (nvs_open("hxui", NVS_READWRITE, &h) == ESP_OK) {
-        nvs_set_u8(h, "msrc", (uint8_t)s_src); nvs_set_u8(h, "mlook", (uint8_t)s_look); nvs_set_u8(h, "mgrid", s_grid ? 1 : 0);
+        nvs_set_u8(h, "msrc", (uint8_t)s_src); nvs_set_u8(h, "mlook", (uint8_t)s_look); nvs_set_u8(h, "mgrid", s_grid ? 1 : 0); nvs_set_u8(h, "mhaz", s_haz ? 1 : 0);
         nvs_commit(h); nvs_close(h);
     }
 }
@@ -298,6 +299,59 @@ static lv_color_t type_color(uint8_t t) {
 static void vis(lv_obj_t *o, bool on) {
     if (on == lv_obj_has_flag(o, LV_OBJ_FLAG_HIDDEN)) { if (on) lv_obj_remove_flag(o, LV_OBJ_FLAG_HIDDEN); else lv_obj_add_flag(o, LV_OBJ_FLAG_HIDDEN); }
 }
+// ---- quakes and fires from the Area desk (its last refresh; nothing is fetched here) ----
+// A quake is a ring sized by magnitude, a fire a filled dot; each with a short label. Under your nodes' markers.
+#define HZ_N (2 * AR_N)
+static struct { lv_obj_t *dot, *lbl; } s_hz[HZ_N];
+EXT_RAM_BSS_ATTR static ar_snap_t s_ar;
+static bool s_ar_ok;
+static void haz_build(void) {
+    for (int i = 0; i < HZ_N; i++) {
+        lv_obj_t *d = lv_obj_create(s_view); lv_obj_set_style_radius(d, LV_RADIUS_CIRCLE, 0); lv_obj_set_style_pad_all(d, 0, 0);
+        lv_obj_remove_flag(d, (lv_obj_flag_t)(LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE)); lv_obj_add_flag(d, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_t *l = lv_label_create(s_view); lv_obj_set_style_text_font(l, &hx_mono12, 0);
+        lv_obj_set_style_bg_color(l, lv_color_hex(hx_th()->bg), 0); lv_obj_set_style_bg_opa(l, LV_OPA_70, 0); lv_obj_set_style_pad_hor(l, 3, 0);
+        lv_obj_remove_flag(l, LV_OBJ_FLAG_CLICKABLE); lv_obj_add_flag(l, LV_OBJ_FLAG_HIDDEN);
+        s_hz[i] = {d, l};
+    }
+}
+static void haz_place(double ox, double oy, int world) {
+    int k = 0;
+    if (s_haz && s_ar_ok) {
+        for (int pass = 0; pass < 2; pass++) {
+            int n = pass ? s_ar.f_n : s_ar.q_n;
+            for (int i = 0; i < n && i < AR_N && k < HZ_N; i++) {
+                float la = pass ? s_ar.f[i].lat : s_ar.q[i].lat, lo = pass ? s_ar.f[i].lon : s_ar.q[i].lon;
+                if (!(la >= -85 && la <= 85 && lo >= -180 && lo <= 180)) continue;       // skips NaN too
+                double px = lon2px(lo, s_z) - ox, py = lat2px(la, s_z) - oy;
+                if (px < 0 && px + world < s_w) px += world; else if (px > s_w && px - world >= 0) px -= world;
+                if (px < -20 || py < -20 || px > s_w + 20 || py > s_h + 20) continue;
+                lv_obj_t *d = s_hz[k].dot, *l = s_hz[k].lbl; k++;
+                char t[32];
+                if (!pass) {                                       // quake: ring, 14..40 px by magnitude
+                    float m = s_ar.q[i].mag; int sz = (int)(14 + (m > 0 ? m : 0) * 5); if (sz > 40) sz = 40;
+                    lv_obj_set_size(d, sz, sz); lv_obj_set_pos(d, (int)px - sz / 2, (int)py - sz / 2);
+                    lv_obj_set_style_bg_opa(d, LV_OPA_20, 0); lv_obj_set_style_bg_color(d, MC(0xFFB13B, warn), 0);
+                    lv_obj_set_style_border_color(d, MC(0xFFB13B, warn), 0); lv_obj_set_style_border_width(d, 3, 0);
+                    snprintf(t, sizeof t, "M%.1f", (double)m);
+                    lv_obj_set_style_text_color(l, MC(0xFFD08A, warn), 0);
+                    lv_obj_set_pos(l, (int)px + sz / 2 + 2, (int)py - 8);
+                } else {                                           // fire: filled dot
+                    lv_obj_set_size(d, 16, 16); lv_obj_set_pos(d, (int)px - 8, (int)py - 8);
+                    lv_obj_set_style_bg_opa(d, LV_OPA_COVER, 0); lv_obj_set_style_bg_color(d, MC(0xFF5A3C, bad), 0);
+                    lv_obj_set_style_border_color(d, MC(0xFFE0B0, text), 0); lv_obj_set_style_border_width(d, 2, 0);
+                    char nm[18]; snprintf(nm, sizeof nm, "%s", s_ar.f[i].name); ft_utf8_trim(nm);
+                    if (s_ar.f[i].pct >= 0) snprintf(t, sizeof t, "%s %d%%", nm, s_ar.f[i].pct); else snprintf(t, sizeof t, "%s", nm);
+                    lv_obj_set_style_text_color(l, MC(0xFFB49C, bad), 0);
+                    lv_obj_set_pos(l, (int)px + 11, (int)py - 8);
+                }
+                if (strcmp(lv_label_get_text(l), t)) lv_label_set_text(l, t);
+                vis(d, true); vis(l, true);
+            }
+        }
+    }
+    for (; k < HZ_N; k++) { vis(s_hz[k].dot, false); vis(s_hz[k].lbl, false); }
+}
 static void relayout(void) {
     if (!s_view) return;
     const int world = TS << s_z;
@@ -308,6 +362,7 @@ static void relayout(void) {
     bool inv = false;
     if (s_z != lz || s_cx != lcx || s_cy != lcy) { lz = s_z; lcx = s_cx; lcy = s_cy; lv_obj_invalidate(s_view); inv = true; }
     ft_map_view(ox, oy, s_z, s_w, s_h);              // [FT] (moves with the view; the map invalidation above redraws it)
+    haz_place(ox, oy, world);
     int tx0 = (int)floor(ox / TS), ty0 = (int)floor(oy / TS);
     tkey_t want[NWANT]; int nw = 0;
     for (int r = 0; r < s_rows; r++) for (int c = 0; c < s_cols; c++) {
@@ -536,7 +591,7 @@ static void tap_cb(lv_event_t *) {
 }
 
 // ---------------- map style panel ----------------
-static lv_obj_t *s_srcb[NSRC], *s_lookb[NLOOK], *s_gridsw;
+static lv_obj_t *s_srcb[NSRC], *s_lookb[NLOOK], *s_gridsw, *s_hazsw;
 static void style_changed(void) {
     __atomic_add_fetch(&s_gen, 1, __ATOMIC_RELAXED);
     for (int i = 0; i < NCACHE; i++) if (s_tiles[i].valid) { lv_image_cache_drop(&s_tiles[i].dsc); s_tiles[i].valid = false; }
@@ -549,6 +604,7 @@ static void style_marks(void) {
     for (int i = 0; i < NSRC; i++) { bool on = i == s_src; lv_obj_set_style_border_color(s_srcb[i], on ? MC(0x5CC8F0, acc) : MC(0x1F2C3A, line), 0); lv_obj_set_style_border_width(s_srcb[i], on ? 3 : 1, 0); }
     for (int i = 0; i < NLOOK; i++) { bool on = i == s_look; lv_obj_set_style_border_color(s_lookb[i], on ? MC(0x5CC8F0, acc) : MC(0x1F2C3A, line), 0); lv_obj_set_style_border_width(s_lookb[i], on ? 3 : 1, 0); }
     if (s_grid != lv_obj_has_state(s_gridsw, LV_STATE_CHECKED)) { if (s_grid) lv_obj_add_state(s_gridsw, LV_STATE_CHECKED); else lv_obj_remove_state(s_gridsw, LV_STATE_CHECKED); }
+    if (s_haz != lv_obj_has_state(s_hazsw, LV_STATE_CHECKED)) { if (s_haz) lv_obj_add_state(s_hazsw, LV_STATE_CHECKED); else lv_obj_remove_state(s_hazsw, LV_STATE_CHECKED); }
 }
 static lv_obj_t *chip(lv_obj_t *p, int x, int y, int w, const char *t, lv_event_cb_t cb, int i) {
     lv_obj_t *b = lv_button_create(p); lv_obj_set_pos(b, x, y); lv_obj_set_size(b, w, 44);
@@ -563,7 +619,7 @@ static void look_cb(lv_event_t *e) { int i = (int)(intptr_t)lv_event_get_user_da
 static void panel_cb(lv_event_t *) { vis(s_panel, lv_obj_has_flag(s_panel, LV_OBJ_FLAG_HIDDEN)); if (!lv_obj_has_flag(s_panel, LV_OBJ_FLAG_HIDDEN)) { style_marks(); lv_obj_move_foreground(s_panel); } }
 static void build_panel(lv_obj_t *page, int w) {
     s_panel = lv_obj_create(page);
-    lv_obj_set_size(s_panel, 420, 300); lv_obj_set_pos(s_panel, w - 68 - 430, 12);
+    lv_obj_set_size(s_panel, 420, 348); lv_obj_set_pos(s_panel, w - 68 - 430, 12);
     lv_obj_set_style_bg_color(s_panel, MC(0x0B0F14, bg), 0); lv_obj_set_style_bg_opa(s_panel, LV_OPA_90, 0);
     lv_obj_set_style_border_color(s_panel, MC(0x1F2C3A, line), 0); lv_obj_set_style_radius(s_panel, 10, 0); lv_obj_set_style_pad_all(s_panel, 12, 0);
     lv_obj_remove_flag(s_panel, LV_OBJ_FLAG_SCROLLABLE);
@@ -575,8 +631,13 @@ static void build_panel(lv_obj_t *page, int w) {
     lv_obj_set_pos(t3, 0, 218); lv_obj_set_style_text_font(t3, &hx_f16, 0); lv_obj_set_style_text_color(t3, MC(0xFFFFFF, text), 0);
     s_gridsw = lv_switch_create(s_panel); lv_obj_set_pos(s_gridsw, 330, 210); lv_obj_set_size(s_gridsw, 64, 34); lv_obj_set_ext_click_area(s_gridsw, 6);
     lv_obj_add_event_cb(s_gridsw, [](lv_event_t *) { s_grid = lv_obj_has_state(s_gridsw, LV_STATE_CHECKED); prefs_save(); relayout(); }, LV_EVENT_VALUE_CHANGED, NULL);
-    lv_obj_t *n = lv_label_create(s_panel); lv_label_set_text(n, "USGS maps cover the US only.");
-    lv_obj_set_pos(n, 0, 254); lv_obj_set_style_text_font(n, &hx_f14, 0); lv_obj_set_style_text_color(n, MC(0x7A8A9A, dim), 0);
+    lv_obj_t *t4 = lv_label_create(s_panel); lv_label_set_text(t4, "Quakes and fires (Area desk)");
+    lv_obj_set_pos(t4, 0, 262); lv_obj_set_style_text_font(t4, &hx_f16, 0); lv_obj_set_style_text_color(t4, MC(0xFFFFFF, text), 0);
+    s_hazsw = lv_switch_create(s_panel); lv_obj_set_pos(s_hazsw, 330, 254); lv_obj_set_size(s_hazsw, 64, 34); lv_obj_set_ext_click_area(s_hazsw, 6);
+    lv_obj_add_event_cb(s_hazsw, [](lv_event_t *) { s_haz = lv_obj_has_state(s_hazsw, LV_STATE_CHECKED); prefs_save(); relayout(); }, LV_EVENT_VALUE_CHANGED, NULL);
+    lv_obj_t *n = lv_label_create(s_panel); lv_label_set_text(n, "USGS maps cover the US only. Quakes and fires come from the Area desk (Alerts).");
+    lv_obj_set_width(n, 396); lv_label_set_long_mode(n, LV_LABEL_LONG_MODE_WRAP);
+    lv_obj_set_pos(n, 0, 298); lv_obj_set_style_text_font(n, &hx_f14, 0); lv_obj_set_style_text_color(n, MC(0x7A8A9A, dim), 0);
     lv_obj_add_flag(s_panel, LV_OBJ_FLAG_HIDDEN);
 }
 
@@ -605,6 +666,7 @@ extern "C" void map_build(lv_obj_t *page, int w, int h) {
         lv_obj_set_style_bg_opa(s_glb[i], LV_OPA_60, 0); lv_obj_set_style_pad_hor(s_glb[i], 2, 0); lv_obj_add_flag(s_glb[i], LV_OBJ_FLAG_HIDDEN);
     }
     ft_map_attach(s_view);                           // [FT] field test points: above the tiles, under the markers
+    haz_build();                                     // quakes and fires: under your nodes' markers
     for (int i = 0; i < NMARK; i++) {
         lv_obj_t *d = lv_obj_create(s_view); lv_obj_set_size(d, 12, 12); lv_obj_set_style_radius(d, 6, 0);
         lv_obj_set_style_border_color(d, lv_color_hex(hx_th()->bg), 0); lv_obj_set_style_border_width(d, 2, 0);
@@ -682,7 +744,12 @@ extern "C" void map_tick(void) {
     static int n = 0;
     hx_status_t st; hx_get_status(&st);
     if (!s_have_center && !s_user_moved && st.gps_fix) { center_on(st.lat, st.lon, 12); relayout(); }
-    if (++n % 5 == 0) { s_ct_n = hx_get_contacts(s_ct, HX_CONTACTS_MAX); relayout(); }
+    if (++n % 5 == 0) {
+        s_ct_n = hx_get_contacts(s_ct, HX_CONTACTS_MAX);
+        static uint32_t arv; uint32_t v = area_version();
+        if (v != arv) { arv = v; s_ar_ok = area_get(&s_ar); }
+        relayout();
+    }
     net_status_t ns; net_get_status(&ns);
     char b[96];
     int left = s_loading;

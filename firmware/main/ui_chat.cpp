@@ -10,6 +10,7 @@
 static void chat_open_chan(int idx);
 static void mark_conv_read(void);
 static void counter_update(void);
+static bool send_text(const char *t);
 static int c_chan = 0; static uint8_t c_peer[6]; static char c_title[48] = "Public";
 static lv_obj_t *c_list, *c_view, *c_input, *c_head, *c_stats, *c_count, *c_send;
 static size_t s_name_len;                     // our node name length (channel posts carry "Name: ")
@@ -105,15 +106,63 @@ static void do_resend_ui(const hx_msg_t *m, bool reset) {
     if (!hx_cmd_resend(m->id, reset)) { toast("Busy, try again"); return; }
     toast(reset ? "Finding a new route and sending again" : m->kind == HX_MSG_CHAN ? "Posting it now" : "Sending again");
 }
+// The sender of a channel message, as a contact we can DM: only when exactly one chat contact uses that name
+// (channel names are typed text, so a name shared by two contacts can't say which one it was).
+static const hx_contact_t *chan_sender_contact(const hx_msg_t *m) {
+    const hx_contact_t *hit = NULL;
+    if (!m->from[0]) return NULL;
+    for (int i = 0; i < s_oc_n; i++) if (s_oc[i].type == 1 && !strcmp(s_oc[i].name, m->from)) { if (hit) return NULL; hit = &s_oc[i]; }
+    return hit;
+}
+// "@[Name] ": the mention the MeshCore apps use for a reply in a channel. Empty for a DM (the chat is already theirs).
+static void mention_of(char *o, size_t n, const hx_msg_t *m) {
+    o[0] = 0;
+    if (m->kind == HX_MSG_CHAN && !m->outgoing && m->from[0]) snprintf(o, n, "@[%s] ", m->from);
+}
+static void open_input(void) {                                         // put the cursor at the end and bring the keyboard up
+    lv_textarea_set_cursor_pos(c_input, LV_TEXTAREA_CURSOR_LAST);
+    lv_obj_add_state(c_input, LV_STATE_FOCUSED);
+    lv_obj_send_event(c_input, LV_EVENT_CLICKED, NULL);
+    counter_update();
+}
+enum { A_RESEND, A_COPY, A_INFO, A_REPLY, A_DM, A_REACT };
+static const char *const REACT[] = {"\xF0\x9F\x91\x8D", "\xE2\x9D\xA4", "\xF0\x9F\x98\x82", "\xF0\x9F\x99\x8F", "\xE2\x9C\x85"};   // thumbs up, heart, laugh, thanks, done
+#define N_REACT 5
 static void menu_cb(lv_event_t *e) {
     int act = (int)(intptr_t)lv_event_get_user_data(e);
     menu_hide();
     const hx_msg_t *m = msg_by_id(s_menu_id);
     if (!m) { toast("That message is no longer in the history"); return; }
-    if (act == 0) do_resend_ui(m, false);
-    else if (act == 1) { lv_textarea_set_text(c_input, m->text); counter_update(); }
-    else ui_reach_open_msg(m);
+    if (act == A_RESEND) do_resend_ui(m, false);
+    else if (act == A_COPY) { lv_textarea_set_text(c_input, m->text); counter_update(); }
+    else if (act == A_INFO) ui_reach_open_msg(m);
+    else if (act == A_REPLY) {
+        char at[HX_NAME_MAX + 6]; mention_of(at, sizeof at, m);
+        const char *cur = lv_textarea_get_text(c_input);
+        if (at[0] && !(cur && strstr(cur, at))) {                      // keep what was already typed after the mention
+            char buf[HX_TEXT_MAX + 1]; snprintf(buf, sizeof buf, "%s%s", at, cur ? cur : "");
+            lv_textarea_set_text(c_input, buf);
+        }
+        open_input();
+    } else if (act == A_DM) {
+        const hx_contact_t *c = chan_sender_contact(m);
+        if (!c) { toast("No single contact uses that name"); return; }
+        char at[HX_NAME_MAX + 6]; mention_of(at, sizeof at, m);
+        const char *cur = lv_textarea_get_text(c_input);
+        if (cur && at[0] && !strncmp(cur, at, strlen(at))) {          // a private chat needs no @mention
+            char rest[HX_TEXT_MAX + 1]; snprintf(rest, sizeof rest, "%s", cur + strlen(at));   // copy first: cur is the box's own buffer
+            lv_textarea_set_text(c_input, rest); counter_update();
+        }
+        ui_open_dm(c->pub, c->name);
+        toast("Private chat with the contact who uses this name (channel names aren't checked)");
+    } else if (act >= A_REACT && act < A_REACT + N_REACT) {
+        char at[HX_NAME_MAX + 6], t[HX_NAME_MAX + 16];
+        mention_of(at, sizeof at, m);
+        snprintf(t, sizeof t, "%s%s", at, REACT[act - A_REACT]);
+        if (send_text(t)) toast("Reaction sent");
+    }
 }
+static lv_obj_t *mn_react, *mn_reply, *mn_dm;
 static void menu_bg_cb(lv_event_t *e) { if (lv_event_get_target(e) == mn_ov) menu_hide(); }
 static void menu_build(void) {
     mn_ov = lv_obj_create(lv_layer_top());
@@ -122,17 +171,31 @@ static void menu_build(void) {
     lv_obj_remove_flag(mn_ov, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_add_event_cb(mn_ov, menu_bg_cb, LV_EVENT_CLICKED, NULL);   // tap anywhere else closes
     mn_card = lv_obj_create(mn_ov);
-    lv_obj_set_size(mn_card, 260, LV_SIZE_CONTENT);
+    lv_obj_set_size(mn_card, 280, LV_SIZE_CONTENT);
     lv_obj_set_style_bg_color(mn_card, C_CARD, 0); lv_obj_set_style_border_color(mn_card, C_ACC, 0); lv_obj_set_style_border_width(mn_card, 1, 0);
     lv_obj_set_style_radius(mn_card, 8, 0); lv_obj_set_style_pad_all(mn_card, 8, 0); lv_obj_set_style_pad_row(mn_card, 6, 0);
     lv_obj_set_flex_flow(mn_card, LV_FLEX_FLOW_COLUMN); lv_obj_remove_flag(mn_card, LV_OBJ_FLAG_SCROLLABLE);
     mn_info = text(mn_card, &hx_f14, C_DIM, 0, 0, "Channel names aren't checked: anyone with the channel key can type any name.");
-    lv_obj_set_width(mn_info, 244); lv_label_set_long_mode(mn_info, LV_LABEL_LONG_MODE_WRAP);
-    static const char *lab[3] = {LV_SYMBOL_REFRESH "  Resend", LV_SYMBOL_EDIT "  Copy to input box", LV_SYMBOL_LIST "  Packet details"};
-    for (int i = 0; i < 3; i++) {
-        lv_obj_t *b = button(mn_card, 0, 0, 244, 48, lab[i], menu_cb, (void *)(intptr_t)i, false);
+    lv_obj_set_width(mn_info, 264); lv_label_set_long_mode(mn_info, LV_LABEL_LONG_MODE_WRAP);
+    mn_react = lv_obj_create(mn_card);                                  // quick reactions: sent as a reply right away
+    lv_obj_set_size(mn_react, 264, 48);
+    lv_obj_set_style_bg_opa(mn_react, LV_OPA_TRANSP, 0); lv_obj_set_style_border_width(mn_react, 0, 0); lv_obj_set_style_pad_all(mn_react, 0, 0);
+    lv_obj_set_flex_flow(mn_react, LV_FLEX_FLOW_ROW); lv_obj_set_flex_align(mn_react, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_remove_flag(mn_react, LV_OBJ_FLAG_SCROLLABLE);
+    for (int i = 0; i < N_REACT; i++) {
+        lv_obj_t *b = button(mn_react, 0, 0, 48, 48, REACT[i], menu_cb, (void *)(intptr_t)(A_REACT + i), false);
+        lv_obj_set_style_text_font(lv_obj_get_child(b, 0), &hx_f20, 0);
+        lv_obj_center(lv_obj_get_child(b, 0));
+    }
+    static const struct { int act; const char *lab; } row[] = {
+        {A_REPLY, LV_SYMBOL_NEW_LINE "  Reply"}, {A_DM, LV_SYMBOL_ENVELOPE "  Message privately"},
+        {A_RESEND, LV_SYMBOL_REFRESH "  Resend"}, {A_COPY, LV_SYMBOL_EDIT "  Copy to input box"}, {A_INFO, LV_SYMBOL_LIST "  Packet details"}};
+    for (unsigned i = 0; i < sizeof row / sizeof row[0]; i++) {
+        lv_obj_t *b = button(mn_card, 0, 0, 264, 48, row[i].lab, menu_cb, (void *)(intptr_t)row[i].act, false);
         lv_obj_t *l = lv_obj_get_child(b, 0); lv_obj_align(l, LV_ALIGN_LEFT_MID, 6, 0);
-        if (!i) mn_resend = b;
+        if (row[i].act == A_RESEND) mn_resend = b;
+        if (row[i].act == A_REPLY) mn_reply = b;
+        if (row[i].act == A_DM) mn_dm = b;
     }
     lv_obj_add_flag(mn_ov, LV_OBJ_FLAG_HIDDEN);
 }
@@ -145,17 +208,20 @@ static void bubble_cb(lv_event_t *e) {
     if (!m) return;
     if (!mn_ov) menu_build();
     s_menu_id = m->id;
-    if (m->outgoing) lv_obj_remove_flag(mn_resend, LV_OBJ_FLAG_HIDDEN); else lv_obj_add_flag(mn_resend, LV_OBJ_FLAG_HIDDEN);
+    show_if(mn_resend, m->outgoing);
+    show_if(mn_react, !m->outgoing);
+    show_if(mn_reply, !m->outgoing);
+    show_if(mn_dm, !m->outgoing && m->kind == HX_MSG_CHAN && chan_sender_contact(m));
     bool unv = !m->outgoing && m->kind == HX_MSG_CHAN;                      // explain the sender name
     if (unv) { const char *why = ""; chan_name_tag(m, &why); lv_label_set_text(mn_info, why); }
-    if (unv) lv_obj_remove_flag(mn_info, LV_OBJ_FLAG_HIDDEN); else lv_obj_add_flag(mn_info, LV_OBJ_FLAG_HIDDEN);
+    show_if(mn_info, unv);
     lv_point_t pt = {512, 300};
     lv_indev_t *in = lv_indev_active(); if (in) lv_indev_get_point(in, &pt);
     lv_obj_update_layout(mn_card);                                          // real height with the rows now shown
     int h = (int)lv_obj_get_height(mn_card);
-    int x = pt.x - 130, y = pt.y - h / 2;
+    int x = pt.x - 140, y = pt.y - h / 2;
     if (x < 8) x = 8;
-    if (x > 1024 - 268) x = 1024 - 268;
+    if (x > 1024 - 288) x = 1024 - 288;
     if (y < 8) y = 8;
     if (y > 600 - h - 8) y = 600 - h - 8;
     lv_obj_set_pos(mn_card, x, y);
@@ -197,6 +263,10 @@ static void bubble(const hx_msg_t *m, const hx_status_t *st, uint32_t now_ms) {
     lv_obj_remove_flag(b, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_add_event_cb(b, bubble_cb, LV_EVENT_ALL, (void *)(uintptr_t)m->id);
     lv_obj_set_style_border_color(b, C_ACC, LV_STATE_PRESSED); lv_obj_set_style_border_opa(b, LV_OPA_COVER, LV_STATE_PRESSED);   // held: menu coming
+    if (!m->outgoing && st->named) {                                    // someone mentioned this console: "@[Name]"
+        char at[HX_NAME_MAX + 4]; snprintf(at, sizeof at, "@[%s]", st->name);
+        if (strstr(m->text, at)) { lv_obj_set_style_border_color(b, C_WARN, 0); lv_obj_set_style_border_width(b, 2, 0); }
+    }
 
     if (!m->outgoing) {
         lv_obj_t *nr = meta_row(b);
@@ -443,24 +513,29 @@ static void counter_update(void) {
     lv_obj_set_style_text_color(c_count, len > lim ? C_BAD : len + 10 > lim ? C_WARN : C_MUTE, 0);
 }
 static void input_cb(lv_event_t *) { counter_update(); }
-static void send_cb(lv_event_t *e) {
-    const char *t = lv_textarea_get_text(c_input);
-    if (!t || !t[0]) { toast("Type a message first"); return; }
+// Send text into the open conversation. All sends from this screen go through here: the name check, the size
+// check, the mesh send limit and a 1.5 s guard against double taps.
+static bool send_text(const char *t) {
+    if (!t || !t[0]) { toast("Type a message first"); return false; }
     hx_status_t st; hx_get_status(&st);
-    if (!st.named) { toast("Name this node first (Settings)"); return; }
+    if (!st.named) { toast("Name this node first (Settings)"); return false; }
     s_name_len = strnlen(st.name, HX_NAME_MAX);
     // Refuse instead of letting the radio cut the message (possibly mid-letter) while the screen shows it whole.
     size_t lim = conv_limit(), len = strlen(t);
     if (len > lim) {
         char m[72]; snprintf(m, sizeof m, "Too long for one mesh message (%u of %u; emoji count as 4)", (unsigned)len, (unsigned)lim);
-        toast(m); return;
+        toast(m); return false;
     }
-    if (chat_slow()) return;                                          // the text stays in the box for later
+    if (chat_slow()) return false;
     // a double tap (or SEND plus the keyboard's Enter) must not post twice: one send per 1.5 s from this screen
     static uint32_t last_ms; uint32_t now = (uint32_t)(esp_timer_get_time() / 1000);
-    if (last_ms && now - last_ms < 1500) { toast("Sent a moment ago. Wait a second before the next one."); return; }
+    if (last_ms && now - last_ms < 1500) { toast("Sent a moment ago. Wait a second before the next one."); return false; }
     last_ms = now ? now : 1;
-    if (!(c_chan >= 0 ? hx_cmd_send_chan(c_chan, t) : hx_cmd_send_dm(c_peer, t))) { last_ms = 0; toast("Busy, try again"); return; }   // the text stays
+    if (!(c_chan >= 0 ? hx_cmd_send_chan(c_chan, t) : hx_cmd_send_dm(c_peer, t))) { last_ms = 0; toast("Busy, try again"); return false; }
+    return true;
+}
+static void send_cb(lv_event_t *) {
+    if (!send_text(lv_textarea_get_text(c_input))) return;           // on a refusal the text stays in the box
     lv_textarea_set_text(c_input, "");
     counter_update();
 }
