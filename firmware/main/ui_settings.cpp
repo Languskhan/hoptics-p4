@@ -172,6 +172,8 @@ void build_settings(lv_obj_t *pg) {
 
     lv_obj_t *c4 = box(pg, 464, 318, 440, 218, C_CARD);
     hud_label(c4, 0, 0, "ABOUT");
+    lv_obj_t *dv = button(c4, 412 - 128, -8, 128, 40, "Devices " LV_SYMBOL_RIGHT, [](lv_event_t *) { devices_open(); }, NULL, false);
+    lv_obj_set_style_text_font(lv_obj_get_child(dv, 0), &hx_f16, 0); lv_obj_set_ext_click_area(dv, 4);
     s_about = text(c4, &hx_f14, C_TEXT, 0, 24, "");
     lv_obj_set_width(s_about, 412); lv_label_set_long_mode(s_about, LV_LABEL_LONG_MODE_WRAP);
 }

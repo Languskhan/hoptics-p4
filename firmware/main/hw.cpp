@@ -35,6 +35,7 @@ static const char *TAG = "HW";
 // ---------------- display ----------------
 static lv_display_t *s_disp;
 static i2c_master_bus_handle_t s_i2c;
+void *hw_i2c_bus(void) { return s_i2c; }                 // devices.cpp (the bus is thread-safe in ESP-IDF 5)
 
 void hw_backlight(uint8_t pct) {
     if (pct > 100) pct = 100;

@@ -316,3 +316,24 @@ extern "C" void hw_sound_stop(void) { if (s_notes) sim_note("tone: %d notes", s_
 extern "C" bool hw_sound_busy(void) { return false; }
 extern "C" bool hw_sd_ok(void) { return true; }
 extern "C" bool hw_sd_mount(void) { return true; }
+
+// ---------------- devices.h ----------------
+#include "devices.h"
+#include "devices_calc.h"
+static dev_info_t s_dv[5]; static int s_dvn; static uint32_t s_dvv = 1;
+static void dv_init(void) {
+    if (s_dvn) return;
+    struct { uint8_t a, k; const char *n, *v; bool ok; } d[] = {
+        {0x14, DK_BUILTIN, "Touch screen (built in)", "Part of the board", true}, {0x18, DK_BUILTIN, "Audio codec (built in)", "Part of the board", true},
+        {0x2F, DK_BUILTIN, "Power chip (built in)", "Part of the board", true}, {0x51, DK_CLOCK, "Real-time clock PCF8563", "10:31:05  17 Dec 2026", true},
+        {0x76, DK_WEATHER, "Weather sensor (BME280/BMP280)", "61.3 F  48 %  1014.2 hPa", true} };
+    for (auto &x : d) { dev_info_t *o = &s_dv[s_dvn++]; memset(o, 0, sizeof *o); o->addr = x.a; o->kind = x.k; snprintf(o->name, sizeof o->name, "%s", x.n); snprintf(o->value, sizeof o->value, "%s", x.v); o->ok = x.ok; o->on = true; }
+}
+extern "C" int devices_get(dev_info_t *out, int max) { dv_init(); int n = s_dvn < max ? s_dvn : max; memcpy(out, s_dv, n * sizeof *out); return n; }
+extern "C" uint32_t devices_version(void) { return s_dvv; }
+extern "C" void devices_rescan(void) { sim_note("devices_rescan()"); s_dvv++; }
+extern "C" void devices_set_on(uint8_t a, bool on) {
+    for (int i = 0; i < s_dvn; i++) if (s_dv[i].addr == a) { s_dv[i].on = on; snprintf(s_dv[i].value, sizeof s_dv[i].value, "%s", on ? "61.3 F  48 %  1014.2 hPa" : "Off"); }
+    s_dvv++; sim_note("devices_set_on(0x%02X, %d)", a, on);
+}
+extern "C" bool devices_weather(int32_t *t, int32_t *h, uint32_t *p) { *t = 1630; *h = 4800; *p = 101420; return true; }

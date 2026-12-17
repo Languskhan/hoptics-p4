@@ -832,6 +832,7 @@ static uint32_t build_epoch(void) {
 }
 static bool time_plausible(uint32_t t) { uint32_t b = build_epoch(); return t >= b && t <= b + 5u * 365u * 86400u; }
 static volatile int64_t s_gps_set_us;                              // when GPS last set the clock (0 = never)
+static volatile bool s_time_trusted;                               // GPS or internet time has set it (worth saving to the clock chip)
 static void set_time_any(uint32_t t);
 // Internet time is unauthenticated: use it only when GPS hasn't set the clock in the last hour, and once the
 // clock is set, ignore jumps of more than an hour (GPS can still correct anything).
@@ -839,14 +840,23 @@ extern "C" void hx_node_set_time_ntp(uint32_t t) {
     if (!time_plausible(t)) { ESP_LOGW(TAG, "ignoring internet time %lu (implausible)", (unsigned long)t); return; }
     if (s_gps_set_us && esp_timer_get_time() - s_gps_set_us < 3600LL * 1000000) return;
     time_t now = time(NULL);
-    if (now > 1700000000 && ((time_t)t - now > 3600 || now - (time_t)t > 3600)) { ESP_LOGW(TAG, "ignoring internet time jump of %lld s", (long long)((time_t)t - now)); return; }
+    // the one-hour jump limit only protects a clock that GPS or internet time set (the clock chip may have drifted)
+    if (s_time_trusted && now > 1700000000 && ((time_t)t - now > 3600 || now - (time_t)t > 3600)) { ESP_LOGW(TAG, "ignoring internet time jump of %lld s", (long long)((time_t)t - now)); return; }
+    s_time_trusted = true;
     set_time_any(t);
 }
 extern "C" void hx_node_set_time(uint32_t t) {                    // from GPS
     if (!time_plausible(t)) return;
     s_gps_set_us = esp_timer_get_time();
+    s_time_trusted = true;
     set_time_any(t);
 }
+// From the board's clock chip at start: only when nothing better has set the clock yet.
+extern "C" void hx_node_set_time_rtc(uint32_t t) {
+    if (!time_plausible(t) || s_time_trusted) return;
+    set_time_any(t);
+}
+extern "C" bool hx_node_time_trusted(void) { return s_time_trusted; }
 static void set_time_any(uint32_t t) {
     s_gps_time = t;
     time_t now = time(NULL);

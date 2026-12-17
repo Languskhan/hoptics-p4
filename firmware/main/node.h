@@ -96,7 +96,9 @@ bool hx_node_start(void);
 void hx_radio_get(hx_radio_cfg_t *out);
 bool hx_radio_set(const hx_radio_cfg_t *c, char *err, size_t n);
 uint32_t hx_radio_seq(void);     // changes when new settings are in use
-bool hx_radio_chosen(void);      // false until someone picks settings (first start: the SMF default is in use)
+bool hx_radio_chosen(void);
+void hx_node_set_time_rtc(uint32_t t);   // from the clock chip at start (ignored once GPS or internet time set it)
+bool hx_node_time_trusted(void);        // GPS or internet time has set the clock      // false until someone picks settings (first start: the SMF default is in use)
 
 // Commands (safe from any task). Text is copied; length is clamped.
 void hx_cmd_advert(bool flood);

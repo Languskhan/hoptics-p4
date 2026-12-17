@@ -543,7 +543,7 @@ static void refresh(lv_timer_t *) {
         s_seen_msg = nm[i].id;
         if (!nm[i].outgoing) tone_event(nm[i].kind == HX_MSG_DM ? TE_DM : TE_CHAN);   // respects the chime switch
     }
-    if (c.second) { map_tick(); ops_update(&c.st, c.now_ms); }
+    if (c.second) { map_tick(); ops_update(&c.st, c.now_ms); devices_tick(); }
     if (c.changed) mine_relay_pull(&c.st);
 
     advert_btns_tick();
@@ -594,6 +594,7 @@ void ui_start(void) {
     build_overlays(scr);                               // Wi-Fi picker, OTA prompt, first-boot setup (creates s_setup)
     radioset_build(scr);                               // radio presets pop-up (above the setup screen when opened from it)
     tones_build(scr);                                  // notification tones pop-up + editor
+    devices_build(scr);                                // I2C add-ons pop-up
     hx_status_t st; hx_get_status(&st);
     if (st.named || !st.radio_ok) lv_obj_add_flag(s_setup, LV_OBJ_FLAG_HIDDEN);
 

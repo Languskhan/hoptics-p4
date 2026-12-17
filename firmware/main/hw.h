@@ -8,6 +8,7 @@
 extern "C" {
 #endif
 esp_err_t hw_display_init(void);     // LDOs, EK79007 panel, LVGL port, GT911 touch
+void *hw_i2c_bus(void);              // i2c_master_bus_handle_t of the touch / I2C_OUT bus (NULL before the display)
 void hw_backlight(uint8_t pct);      // 0..100
 void hw_sound_init(void);
 void hw_beep(uint16_t hz, uint16_t ms);   // non-blocking (queued)
