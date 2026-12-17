@@ -10,6 +10,7 @@
 #include "esp_timer.h"
 #include "nvs.h"
 #include "hw.h"
+#include "esp_lvgl_port.h"
 #include "node.h"
 
 static const char *TAG = "DEV";
@@ -22,21 +23,32 @@ static bool s_have_w; static int32_t s_t100, s_h100; static uint32_t s_pa;
 #define I2C_HZ 100000
 #define I2C_MS 50
 
-static bool rd(uint8_t a, uint8_t reg, uint8_t *buf, size_t n) {
+// Every transaction runs under the LVGL lock: the touch screen is read inside LVGL on the same bus, so the two
+// never overlap. The screen waits at most I2C_MS for one of ours. A bus left stuck is reset.
+static bool xfer(uint8_t a, const uint8_t *w, size_t wn, uint8_t *r, size_t rn) {
+    i2c_master_bus_handle_t bus = (i2c_master_bus_handle_t)hw_i2c_bus();
+    if (!bus || !lvgl_port_lock(500)) return false;
     i2c_master_dev_handle_t d; i2c_device_config_t c = {};
     c.dev_addr_length = I2C_ADDR_BIT_LEN_7; c.device_address = a; c.scl_speed_hz = I2C_HZ;
-    if (i2c_master_bus_add_device((i2c_master_bus_handle_t)hw_i2c_bus(), &c, &d) != ESP_OK) return false;
-    bool ok = i2c_master_transmit_receive(d, &reg, 1, buf, n, I2C_MS) == ESP_OK;
-    i2c_master_bus_rm_device(d);
+    bool ok = false;
+    if (i2c_master_bus_add_device(bus, &c, &d) == ESP_OK) {
+        esp_err_t e = r ? i2c_master_transmit_receive(d, w, wn, r, rn, I2C_MS) : i2c_master_transmit(d, w, wn, I2C_MS);
+        ok = e == ESP_OK;
+        if (e == ESP_ERR_TIMEOUT) { i2c_master_bus_reset(bus); ESP_LOGW(TAG, "I2C timeout at 0x%02X: bus reset", a); }
+        i2c_master_bus_rm_device(d);
+    }
+    lvgl_port_unlock();
     return ok;
 }
-static bool wr(uint8_t a, const uint8_t *buf, size_t n) {          // buf[0] = register
-    i2c_master_dev_handle_t d; i2c_device_config_t c = {};
-    c.dev_addr_length = I2C_ADDR_BIT_LEN_7; c.device_address = a; c.scl_speed_hz = I2C_HZ;
-    if (i2c_master_bus_add_device((i2c_master_bus_handle_t)hw_i2c_bus(), &c, &d) != ESP_OK) return false;
-    bool ok = i2c_master_transmit(d, buf, n, I2C_MS) == ESP_OK;
-    i2c_master_bus_rm_device(d);
-    return ok;
+static bool rd(uint8_t a, uint8_t reg, uint8_t *buf, size_t n) { return xfer(a, &reg, 1, buf, n); }
+static bool wr(uint8_t a, const uint8_t *buf, size_t n) { return xfer(a, buf, n, NULL, 0); }
+static bool probe(uint8_t a) {
+    i2c_master_bus_handle_t bus = (i2c_master_bus_handle_t)hw_i2c_bus();
+    if (!bus || !lvgl_port_lock(500)) return false;
+    esp_err_t e = i2c_master_probe(bus, a, I2C_MS);
+    if (e == ESP_ERR_TIMEOUT) i2c_master_bus_reset(bus);
+    lvgl_port_unlock();
+    return e == ESP_OK;
 }
 static void set_val(int i, bool ok, const char *v) {
     xSemaphoreTake(s_lk, portMAX_DELAY);
@@ -53,9 +65,12 @@ static bool off_saved(uint8_t a) {
 
 static void scan(void) {
     dev_info_t f[DEV_MAX]; int n = 0;
-    i2c_master_bus_handle_t bus = (i2c_master_bus_handle_t)hw_i2c_bus();
-    for (uint8_t a = 0x03; a <= 0x77 && n < DEV_MAX; a++) {
-        if (i2c_master_probe(bus, a, I2C_MS) != ESP_OK) continue;
+    // only the addresses of parts we know (a sweep of all 117 pokes chips that dislike it, and holds the bus longer)
+    for (int ki = 0; ki < DEV_KNOWN_N && n < DEV_MAX; ki++) {
+        uint8_t a = DEV_KNOWN[ki].addr;
+        bool dup = false; for (int j = 0; j < n; j++) if (f[j].addr == a) dup = true;
+        if (dup || !probe(a)) continue;
+        vTaskDelay(pdMS_TO_TICKS(5));                                // let the screen in between probes
         const dev_known_t *k = dev_lookup(a);
         dev_info_t *d = &f[n++]; memset(d, 0, sizeof *d);
         d->addr = a; d->kind = k ? k->kind : (uint8_t)DK_OTHER;

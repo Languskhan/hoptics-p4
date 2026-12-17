@@ -99,6 +99,7 @@ esp_err_t hw_display_init(void) {
     ib.clk_source = I2C_CLK_SRC_DEFAULT; ib.glitch_ignore_cnt = 7; ib.flags.enable_internal_pullup = true;
     ESP_RETURN_ON_ERROR(i2c_new_master_bus(&ib, &s_i2c), TAG, "i2c");
     esp_lcd_panel_io_i2c_config_t io = ESP_LCD_TOUCH_IO_I2C_GT911_CONFIG();
+    io.transaction_timeout_ms = 50;     // the default waits forever: a stuck I2C bus would freeze the whole screen
     io.dev_addr = ESP_LCD_TOUCH_IO_I2C_GT911_ADDRESS_BACKUP;   // this board answers at 0x14; 0x5D is the fallback
     io.scl_speed_hz = 400000;
     esp_lcd_touch_config_t tcfg = {};
