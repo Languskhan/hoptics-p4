@@ -12,6 +12,8 @@
 #include "esp_attr.h"
 #include "ui_int.h"
 #include "tones.h"
+#include "area.h"
+#include <time.h>
 #include "net.h"
 #include "map.h"
 #include "fonts.h"
@@ -349,6 +351,27 @@ static void ops_update(const hx_status_t *st, uint64_t now_ms) {
         attn_add(C_WARN, "NOISE", "Noise floor is up", sub, P_RADIO);
     }
     if (!st->named) attn_add(C_ACC, "SET UP", "Name this node", "Settings, then Advert on the Radio page", P_SETTINGS);
+    // area desk: severe weather, a strong nearby quake in the last 6 h, a wildfire within 50 km, a geomagnetic storm
+    {
+        static ar_snap_t ar; static uint32_t arv = (uint32_t)-1; static bool arh;
+        uint32_t v = area_version(); if (v != arv) { arv = v; arh = area_get(&ar); }
+        int64_t now = st->clock_set ? (int64_t)st->clock : 0;                // 0: clock unknown, skip the time checks
+        if (arh) {
+            for (int i = 0; i < ar.al_n; i++) if (ar.al[i].sev >= AR_SEV_MODERATE && (!ar.al[i].ends || !now || ar.al[i].ends > now)) {
+                attn_add(ar.al[i].sev >= AR_SEV_SEVERE ? C_BAD : C_WARN, "WEATHER", ar.al[i].event, ar.al[i].headline, P_ALERTS); break;   // the worst one
+            }
+            for (int i = 0; i < ar.q_n; i++) if (ar.q[i].mag >= 4.0f && ar.q[i].km <= 200 && now && now - ar.q[i].t < 6 * 3600) {
+                char t[72], sb[64]; snprintf(t, sizeof t, "M%.1f earthquake, %.0f km away", ar.q[i].mag, ar.q[i].km); snprintf(sb, sizeof sb, "%s", ar.q[i].place);
+                attn_add(C_WARN, "QUAKE", t, sb, P_ALERTS); break;
+            }
+            for (int i = 0; i < ar.f_n; i++) if (ar.f[i].km <= 50) {
+                char t[72], sb[64]; snprintf(t, sizeof t, "%.24s fire, %.0f km away", ar.f[i].name, ar.f[i].km);
+                if (ar.f[i].pct >= 0) snprintf(sb, sizeof sb, "%.0f acres, %d%% contained", ar.f[i].acres, ar.f[i].pct); else snprintf(sb, sizeof sb, "Active wildfire nearby");
+                attn_add(C_WARN, "FIRE", t, sb, P_ALERTS); break;
+            }
+            if (ar.kp_ok && ar_g(ar.kp) >= 2) { char t[72]; snprintf(t, sizeof t, "Geomagnetic storm G%d (Kp %.1f)", ar_g(ar.kp), ar.kp); attn_add(C_WARN, "SPACE WX", t, "HF degraded, GPS may wander", P_ALERTS); }
+        }
+    }
     // alert tone: a red item that wasn't there a second ago (not in the first minute: everything is new at start)
     {
         static uint32_t prev[ATTN_MAX]; static int prev_n;
@@ -543,7 +566,7 @@ static void refresh(lv_timer_t *) {
         s_seen_msg = nm[i].id;
         if (!nm[i].outgoing) tone_event(nm[i].kind == HX_MSG_DM ? TE_DM : TE_CHAN);   // respects the chime switch
     }
-    if (c.second) { map_tick(); ops_update(&c.st, c.now_ms); devices_tick(); }
+    if (c.second) { map_tick(); ops_update(&c.st, c.now_ms); devices_tick(); area_tick(); }
     if (c.changed) mine_relay_pull(&c.st);
 
     advert_btns_tick();
@@ -595,6 +618,7 @@ void ui_start(void) {
     radioset_build(scr);                               // radio presets pop-up (above the setup screen when opened from it)
     tones_build(scr);                                  // notification tones pop-up + editor
     devices_build(scr);                                // I2C add-ons pop-up
+    area_build(scr);                                   // area desk pop-up
     hx_status_t st; hx_get_status(&st);
     if (st.named || !st.radio_ok) lv_obj_add_flag(s_setup, LV_OBJ_FLAG_HIDDEN);
 

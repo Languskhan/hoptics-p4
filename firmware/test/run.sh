@@ -52,3 +52,7 @@ g++ -std=c++17 -g -fsanitize=address,undefined -fno-sanitize-recover=all -Wall -
 T=$(mktemp /tmp/hx_mgrs_test.XXXXXX)
 g++ -std=c++17 -g -fsanitize=address,undefined -fno-sanitize-recover=all -Wall -Wextra mgrs_test.cpp -o "$T"
 "$T"; rc=$?; rm -f "$T"; [ $rc -eq 0 ] || exit $rc
+# Area desk parsers (NWS, USGS, WFIGS, SWPC)
+T=$(mktemp /tmp/hx_area_test.XXXXXX)
+g++ -std=c++17 -g -fsanitize=address,undefined -fno-sanitize-recover=all -Wall -Wextra -I$J -DFIXDIR=\"$PWD/fixtures\" area_test.cpp /tmp/hx_cjson.o -o "$T"
+"$T"; rc=$?; rm -f "$T"; [ $rc -eq 0 ] || exit $rc

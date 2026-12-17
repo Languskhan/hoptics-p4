@@ -1,0 +1,6 @@
+{"@context":["https://geojson.org/geojson-ld/geojson-context.jsonld",{"@version":"1.1"}],"type":"FeatureCollection","features":[
+{"id":"a1","type":"Feature","geometry":null,"properties":{"@id":"a1","areaDesc":"Sacramento Valley","status":"Actual","messageType":"Alert","event":"Wind Advisory","severity":"Moderate","urgency":"Expected","headline":"Wind Advisory issued December 17 at 2:10AM PST until December 17 at 6:00PM PST by NWS Sacramento CA","onset":"2026-12-17T10:00:00-08:00","expires":"2026-12-17T18:00:00-08:00","ends":"2026-12-17T18:00:00-08:00"}},
+{"id":"a2","type":"Feature","geometry":null,"properties":{"status":"Actual","event":"Flood Warning","severity":"Severe","headline":"Flood Warning for the American River","expires":"2026-12-18T04:00:00-08:00","ends":null}},
+{"id":"a3","type":"Feature","geometry":null,"properties":{"status":"Test","event":"Test Message","severity":"Unknown","headline":"This is a test"}},
+{"id":"a4","type":"Feature","geometry":null,"properties":{"status":"Actual","event":"Frost Advisory","severity":"Minor","headline":"Frost \u0007Advisory\nwith\tcontrol chars"}},
+{"id":"a5","type":"Feature","properties":"not an object"}],"title":"Current watches, warnings, and advisories","updated":"2026-12-17T10:00:00+00:00"}

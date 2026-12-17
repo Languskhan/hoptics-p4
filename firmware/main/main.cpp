@@ -6,6 +6,7 @@
 #include "node.h"
 #include "hw.h"
 #include "devices.h"
+#include "area.h"
 #include "ui.h"
 #include "net.h"
 #include "mqtt_obs.h"
@@ -34,7 +35,8 @@ extern "C" void app_main(void) {
     hw_sound_init();
     hw_gps_start();
     net_start();
-    mqtt_obs_start();                                              // observer uploads (off until turned on)
+    mqtt_obs_start();
+    area_start();                                                  // area desk feeds (Wi-Fi only, can be turned off)                                              // observer uploads (off until turned on)
     ESP_LOGI("MAIN", "Hoptics P4 Console %s started, radio %s", esp_app_get_description()->version, radio ? "OK" : "NOT FOUND");
 
     // After a Wi-Fi update the bootloader waits for this app to confirm itself, or the previous version comes back.

@@ -1,0 +1,17 @@
+# Area desk: opens from Alerts, switch on, the four feeds, then its items on the Alerts page.
+#@ themes 0
+page alerts
+expect_text Area desk
+tap 782 80
+expect_text Off. Turn on
+tap 612 38
+expect_toast Area desk on
+wait 1200
+expect_text Wind Advisory
+expect_text Ridge Fire
+expect_text Kp 1.3
+shot 96_area_desk
+tap 928 38
+wait 1500
+expect_text WEATHER
+shot 95_alerts_area_items

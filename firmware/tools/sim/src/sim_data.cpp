@@ -341,3 +341,25 @@ static bool s_cmp;
 extern "C" void hx_companion_enable(bool on) { s_cmp = on; sim_note("hx_companion_enable(%d)", on); }
 extern "C" void hx_companion_status(hx_cmp_status_t *o) { o->on = s_cmp; o->app = s_cmp; o->rx = s_cmp ? 42 : 0; o->tx = s_cmp ? 57 : 0; }
 extern "C" bool hw_touch_two(int *, int *, int *, int *) { return false; }
+
+// ---------------- area.h ----------------
+#include "area.h"
+static bool s_ar_on = false;                 // off until a script turns it on (keeps other scripts' alerts unchanged)
+extern "C" bool area_get(ar_snap_t *o) {
+    if (!s_ar_on) return false;
+    memset(o, 0, sizeof *o); o->lat = 38.6; o->lon = -121.5; o->updated = now_unix() - 240;
+    o->al_ok = true; o->al_n = 2;
+    snprintf(o->al[0].event, sizeof o->al[0].event, "Wind Advisory"); o->al[0].sev = AR_SEV_MODERATE; o->al[0].ends = now_unix() + 6 * 3600;
+    snprintf(o->al[0].headline, sizeof o->al[0].headline, "Wind Advisory until 6:00PM PST by NWS Sacramento CA");
+    snprintf(o->al[1].event, sizeof o->al[1].event, "Frost Advisory"); o->al[1].sev = AR_SEV_MINOR; o->al[1].ends = now_unix() + 30 * 3600;
+    o->q_ok = true; o->q_n = 2;
+    o->q[0] = { 2.3f, 38.83f, -122.78f, 112, "5 km WNW of Cobb, CA", now_unix() - 3600 };
+    o->q[1] = { 4.1f, 39.24f, -120.18f, 132, "10 km S of Truckee, CA", now_unix() - 7200 };
+    o->f_ok = true; o->f_n = 1; o->f[0] = { 4200, 39.0f, -120.5f, 96, 35, "Ridge Fire", now_unix() - 86400 };
+    o->kp_ok = true; o->kp = 1.3f; o->kp_max24 = 3.7f;
+    return true;
+}
+extern "C" void area_get_status(ar_status_t *o) { memset(o, 0, sizeof *o); o->on = s_ar_on; o->wifi = true; o->version = s_ar_on ? 1 : 2; snprintf(o->where, sizeof o->where, "your GPS"); }
+extern "C" uint32_t area_version(void) { return s_ar_on ? 1 : 2; }
+extern "C" int area_refresh(void) { sim_note("area_refresh()"); return s_ar_on ? 0 : -1; }
+extern "C" void area_set_on(bool on) { s_ar_on = on; sim_note("area_set_on(%d)", on); }
