@@ -53,14 +53,7 @@ $(BUILD)/emoji.o: $(wildcard $(EMOJI)) $(SIM)/Makefile
 	@if [ -f "$(EMOJI)" ]; then cp "$(EMOJI)" $(BUILD)/emoji/emoji20.bin; else printf 'none' > $(BUILD)/emoji/emoji20.bin; fi
 	cd $(BUILD)/emoji && ld -r -b binary -z noexecstack -o ../emoji.o emoji20.bin
 
-# theme background pictures (main/art/*.jpg), embedded the same way as on the board
-ART := $(wildcard $(FW)/main/art/*.jpg)
-$(BUILD)/art.o: $(ART) $(SIM)/Makefile
-	@mkdir -p $(BUILD)/art
-	cp $(ART) $(BUILD)/art/
-	cd $(BUILD)/art && ld -r -b binary -z noexecstack -o ../art.o $(notdir $(ART))
-
-$(BUILD)/hx_sim: $(FW_OBJ) $(SIM_OBJ) $(BUILD)/emoji.o $(BUILD)/art.o $(BUILD)/liblvgl.a
+$(BUILD)/hx_sim: $(FW_OBJ) $(SIM_OBJ) $(BUILD)/emoji.o $(BUILD)/liblvgl.a
 	$(CXX) -o $@ $^ -lz -lm
 
 clean:

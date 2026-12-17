@@ -458,7 +458,7 @@ void build_contacts(lv_obj_t *pg) {
         fx -= F_W[i];
         lv_obj_t *b = lv_button_create(sb);
         lv_obj_set_pos(b, fx, 0); lv_obj_set_size(b, F_W[i], 44);
-        lv_obj_set_style_radius(b, RAD, 0); lv_obj_set_style_shadow_width(b, 0, 0); lv_obj_set_style_pad_all(b, 0, 0);
+        lv_obj_set_style_radius(b, 6, 0); lv_obj_set_style_shadow_width(b, 0, 0); lv_obj_set_style_pad_all(b, 0, 0);
         lv_obj_set_style_bg_color(b, lv_color_mix(C_ACC, C_CARD, 50), 0); lv_obj_set_style_bg_opa(b, i == k_filter ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
         lv_obj_set_style_border_width(b, 1, 0); lv_obj_set_style_border_color(b, i == k_filter ? C_ACC : C_LINE, 0);
         lv_obj_t *l = lv_label_create(b); lv_label_set_text(l, F_NAME[i]); lv_obj_center(l);
@@ -541,7 +541,7 @@ void build_contacts(lv_obj_t *pg) {
         r->mbtn = lv_button_create(o);
         lv_obj_set_size(r->mbtn, 64, 40); lv_obj_align(r->mbtn, LV_ALIGN_RIGHT_MID, -4, 0);
         lv_obj_set_style_bg_color(r->mbtn, C_BG, 0); lv_obj_set_style_bg_opa(r->mbtn, LV_OPA_COVER, 0);
-        lv_obj_set_style_border_width(r->mbtn, 1, 0); lv_obj_set_style_radius(r->mbtn, RAD, 0); lv_obj_set_style_shadow_width(r->mbtn, 0, 0);
+        lv_obj_set_style_border_width(r->mbtn, 1, 0); lv_obj_set_style_radius(r->mbtn, 6, 0); lv_obj_set_style_shadow_width(r->mbtn, 0, 0);
         lv_obj_set_ext_click_area(r->mbtn, 4);                       // 48 px touch height
         r->mlbl = lv_label_create(r->mbtn); lv_obj_center(r->mlbl);
         lv_obj_set_style_text_font(r->mlbl, &hx_ox14, 0); lv_label_set_text(r->mlbl, "");

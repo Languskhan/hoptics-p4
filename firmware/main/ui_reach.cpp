@@ -165,7 +165,7 @@ static void build(void) {
 static void chip(lv_obj_t *p, const char *code, const char *name, bool end, bool warn) {
     lv_obj_t *c = lv_obj_create(p);
     lv_obj_set_size(c, 118, 74);
-    lv_obj_set_style_bg_color(c, C_BG, 0); lv_obj_set_style_radius(c, RAD, 0); lv_obj_set_style_pad_all(c, 8, 0);
+    lv_obj_set_style_bg_color(c, C_BG, 0); lv_obj_set_style_radius(c, 6, 0); lv_obj_set_style_pad_all(c, 8, 0);
     lv_obj_set_style_border_width(c, 1, 0); lv_obj_set_style_border_color(c, warn ? C_WARN : end ? C_ACC : C_LINE, 0);
     no_click(c);
     lv_obj_t *a = text(c, &hx_mono14, warn ? C_WARN : end ? C_TEXT : C_ACC, 0, 0, code);
@@ -410,7 +410,7 @@ void ui_discover_open(void) {
 }
 static lv_obj_t *disc_row(const hx_disc_t *r, const hx_status_t *st, uint32_t now) {
     lv_obj_t *o = plain(t_list, 0, 0, 790, 54);
-    lv_obj_set_style_bg_color(o, C_BG, 0); lv_obj_set_style_bg_opa(o, LV_OPA_COVER, 0); lv_obj_set_style_radius(o, RAD, 0);
+    lv_obj_set_style_bg_color(o, C_BG, 0); lv_obj_set_style_bg_opa(o, LV_OPA_COVER, 0); lv_obj_set_style_radius(o, 6, 0);
     lv_obj_set_style_border_width(o, 1, 0); lv_obj_set_style_border_color(o, C_LINE, 0);
     no_click(o);
     char t[64];

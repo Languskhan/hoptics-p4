@@ -155,7 +155,7 @@ static void close_cb(lv_event_t *e) {
 static lv_obj_t *chip(lv_obj_t *p, int x, int y, int w, const char *t, lv_event_cb_t cb, intptr_t ud) {
     lv_obj_t *b = lv_button_create(p);
     lv_obj_set_pos(b, x, y); lv_obj_set_size(b, w, 44);
-    lv_obj_set_style_radius(b, RAD, 0); lv_obj_set_style_shadow_width(b, 0, 0); lv_obj_set_style_pad_all(b, 0, 0);
+    lv_obj_set_style_radius(b, 6, 0); lv_obj_set_style_shadow_width(b, 0, 0); lv_obj_set_style_pad_all(b, 0, 0);
     lv_obj_set_style_bg_color(b, lv_color_mix(C_ACC, C_CARD, 50), 0); lv_obj_set_style_bg_opa(b, LV_OPA_TRANSP, 0);
     lv_obj_set_style_bg_color(b, lv_color_mix(C_ACC, C_CARD, 90), LV_STATE_PRESSED); lv_obj_set_style_bg_opa(b, LV_OPA_COVER, LV_STATE_PRESSED);
     lv_obj_set_style_border_width(b, 1, 0); lv_obj_set_style_border_color(b, C_LINE, 0);
@@ -211,7 +211,7 @@ static void build_popup(void) {
 
     lv_obj_t *sb = lv_obj_create(d_card);                                 // live state, in a quiet panel
     lv_obj_set_pos(sb, 0, 340); lv_obj_set_size(sb, 798, 76);
-    lv_obj_set_style_bg_color(sb, C_BG, 0); lv_obj_set_style_bg_opa(sb, LV_OPA_COVER, 0); lv_obj_set_style_radius(sb, RAD, 0);
+    lv_obj_set_style_bg_color(sb, C_BG, 0); lv_obj_set_style_bg_opa(sb, LV_OPA_COVER, 0); lv_obj_set_style_radius(sb, 6, 0);
     lv_obj_set_style_border_width(sb, 1, 0); lv_obj_set_style_border_color(sb, C_LINE, 0); lv_obj_set_style_pad_hor(sb, 12, 0); lv_obj_set_style_pad_ver(sb, 8, 0);
     no_click(sb);
     d_state = text(sb, &hx_f16, C_TEXT, 0, 0, "");

@@ -40,7 +40,6 @@
 #define C_BAD   lv_color_hex(hx_th()->bad)
 #define C_MINE  lv_color_hex(hx_th()->mine)
 #define C_ON_ACC lv_color_hex(hx_th()->on_acc)       // text drawn on an accent-coloured fill
-#define RAD ((int32_t)hx_th()->radius)                // corner radius of cards, buttons and fields in this theme
 
 // ---- layout ----
 #define RAIL_W 96

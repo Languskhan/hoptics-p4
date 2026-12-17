@@ -45,8 +45,7 @@ static void sound_cb(lv_event_t *e) {
     pref_save_u8("snd", s_sound ? 1 : 0);
 }
 // ---- theme picker: saved now, used from the next start (restyling every widget live would cost far more) ----
-#define TH_MAX 9                                         // 3 x 3 chips fit the theme card
-static lv_obj_t *s_th_chip[TH_MAX], *s_th_note;
+static lv_obj_t *s_th_chip[8], *s_th_note;
 static void restart_timer_cb(lv_timer_t *) { esp_restart(); }
 // After a Wi-Fi update the new version checks itself (radio, screen, Wi-Fi) for up to a minute before it is kept.
 // A restart during that check counts as a failed start and the bootloader brings the old version back, so a theme
@@ -64,7 +63,7 @@ static void restart_do(void) {
 }
 static void theme_marks(void) {
     int sv = hx_theme_saved();
-    for (int i = 0; i < hx_theme_count() && i < TH_MAX; i++) {
+    for (int i = 0; i < hx_theme_count() && i < 8; i++) {
         bool on = i == sv;
         lv_obj_set_style_border_color(s_th_chip[i], on ? C_ACC : C_LINE, 0);
         lv_obj_set_style_bg_opa(s_th_chip[i], on ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
@@ -160,24 +159,23 @@ void build_settings(lv_obj_t *pg) {
 
     lv_obj_t *c5 = box(pg, 464, 126, 440, 182, C_CARD);
     hud_label(c5, 0, 0, "THEME");
-    int n = hx_theme_count(); if (n > TH_MAX) n = TH_MAX;
+    int n = hx_theme_count(); if (n > 8) n = 8;
     for (int i = 0; i < n; i++) {
         const hx_theme_t *t = hx_theme_at(i);
         lv_obj_t *b = lv_button_create(c5);
-        lv_obj_set_pos(b, (i % 3) * 138, 24 + (i / 3) * 40); lv_obj_set_size(b, 130, 34);
-        lv_obj_set_style_radius(b, RAD, 0); lv_obj_set_style_shadow_width(b, 0, 0); lv_obj_set_style_pad_all(b, 0, 0);
+        lv_obj_set_pos(b, (i % 3) * 138, 26 + (i / 3) * 52); lv_obj_set_size(b, 130, 44);
+        lv_obj_set_style_radius(b, 6, 0); lv_obj_set_style_shadow_width(b, 0, 0); lv_obj_set_style_pad_all(b, 0, 0);
         lv_obj_set_style_border_width(b, 1, 0); lv_obj_set_style_bg_color(b, lv_color_mix(C_ACC, C_CARD, 50), 0);
         lv_obj_t *sw = lv_obj_create(b);                            // swatch: that theme's background with its accent
-        lv_obj_set_pos(sw, 9, 8); lv_obj_set_size(sw, 18, 18); no_click(sw);
+        lv_obj_set_pos(sw, 10, 13); lv_obj_set_size(sw, 18, 18); no_click(sw);
         lv_obj_set_style_bg_color(sw, lv_color_hex(t->bg), 0); lv_obj_set_style_bg_opa(sw, LV_OPA_COVER, 0);
-        lv_obj_set_style_border_width(sw, 3, 0); lv_obj_set_style_border_color(sw, hx_th()->night ? C_DIM : lv_color_hex(t->acc), 0);
-        lv_obj_set_style_radius(sw, t->art ? LV_RADIUS_CIRCLE : 3, 0);      // round swatch = a theme with a background picture
+        lv_obj_set_style_border_width(sw, 3, 0); lv_obj_set_style_border_color(sw, hx_th()->night ? C_DIM : lv_color_hex(t->acc), 0); lv_obj_set_style_radius(sw, 3, 0);
         if (t != hx_th()) lv_obj_set_style_border_opa(sw, LV_OPA_40, 0);   // other themes dimmed (Night red shows no other accents)
-        lv_obj_t *l = text(b, &hx_f14, C_DIM, 34, 0, t->name); lv_obj_align(l, LV_ALIGN_LEFT_MID, 34, 0);
+        lv_obj_t *l = text(b, &hx_f14, C_DIM, 36, 0, t->name); lv_obj_align(l, LV_ALIGN_LEFT_MID, 36, 0);
         lv_obj_add_event_cb(b, theme_cb, LV_EVENT_CLICKED, (void *)(intptr_t)i);
         s_th_chip[i] = b;
     }
-    s_th_note = text(c5, &hx_f14, C_MUTE, 0, 140, "");
+    s_th_note = text(c5, &hx_f14, C_MUTE, 0, 134, "");
     one_line(s_th_note, 412);
     theme_marks();
 
@@ -260,7 +258,7 @@ static void build_wifi_picker(lv_obj_t *scr) {
     w_scanlbl = text(s_wifi, &hx_f16, C_DIM, 20, 50, "");
     w_list = lv_list_create(s_wifi);
     lv_obj_set_pos(w_list, 20, 80); lv_obj_set_size(w_list, 480, 500);
-    lv_obj_set_style_bg_color(w_list, C_CARD, 0); lv_obj_set_style_border_color(w_list, C_LINE, 0); lv_obj_set_style_radius(w_list, RAD, 0);
+    lv_obj_set_style_bg_color(w_list, C_CARD, 0); lv_obj_set_style_border_color(w_list, C_LINE, 0); lv_obj_set_style_radius(w_list, 6, 0);
     w_sel = text(s_wifi, &hx_f18, C_TEXT, 520, 84, "");
     one_line(w_sel, 480);
     w_pass = field(s_wifi, 520, 120, 330, "Wi-Fi password", 63);

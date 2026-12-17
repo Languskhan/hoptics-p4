@@ -70,7 +70,7 @@ void devices_build(lv_obj_t *scr) {
     button(d_ov, 862, 14, 140, 48, "Close", [](lv_event_t *) { lv_obj_add_flag(d_ov, LV_OBJ_FLAG_HIDDEN); }, NULL, false);
     d_list = lv_obj_create(d_ov);
     lv_obj_set_pos(d_list, 0, 72); lv_obj_set_size(d_list, 984, 364);   // the companion card sits under it
-    lv_obj_set_style_bg_color(d_list, C_CARD, 0); lv_obj_set_style_border_color(d_list, C_LINE, 0); lv_obj_set_style_radius(d_list, RAD, 0);
+    lv_obj_set_style_bg_color(d_list, C_CARD, 0); lv_obj_set_style_border_color(d_list, C_LINE, 0); lv_obj_set_style_radius(d_list, 6, 0);
     lv_obj_set_style_pad_all(d_list, 8, 0); lv_obj_set_flex_flow(d_list, LV_FLEX_FLOW_COLUMN);
     d_empty = text(d_ov, &hx_f16, C_DIM, 20, 80, "Nothing found on the I2C port yet.");
     // companion port: the MeshCore app / meshcore-cli / a Flipper or Cardputer uses this console as its radio

@@ -126,7 +126,7 @@ static lv_obj_t *alert_card(const char *icon, lv_color_t c, const char *tag, con
     lv_obj_t *ib = lv_obj_create(k);
     lv_obj_set_pos(ib, 20, 20); lv_obj_set_size(ib, 52, 52);
     lv_obj_set_style_bg_color(ib, lv_color_mix(c, C_CARD, 40), 0); lv_obj_set_style_bg_opa(ib, LV_OPA_COVER, 0);
-    lv_obj_set_style_border_width(ib, 1, 0); lv_obj_set_style_border_color(ib, c, 0); lv_obj_set_style_radius(ib, RAD, 0);
+    lv_obj_set_style_border_width(ib, 1, 0); lv_obj_set_style_border_color(ib, c, 0); lv_obj_set_style_radius(ib, 6, 0);
     lv_obj_set_style_pad_all(ib, 0, 0); no_click(ib);
     lv_obj_t *il = text(ib, &hx_f24, c, 0, 0, icon); lv_obj_center(il);
     lv_obj_t *tg = text(k, &hx_mono12, c, 92, 14, tag); lv_obj_set_style_text_letter_space(tg, 1, 0);
