@@ -340,3 +340,4 @@ extern "C" bool devices_weather(int32_t *t, int32_t *h, uint32_t *p) { *t = 1630
 static bool s_cmp;
 extern "C" void hx_companion_enable(bool on) { s_cmp = on; sim_note("hx_companion_enable(%d)", on); }
 extern "C" void hx_companion_status(hx_cmp_status_t *o) { o->on = s_cmp; o->app = s_cmp; o->rx = s_cmp ? 42 : 0; o->tx = s_cmp ? 57 : 0; }
+extern "C" bool hw_touch_two(int *, int *, int *, int *) { return false; }

@@ -406,7 +406,33 @@ static void clamp(void) {
     if (s_cy < 0) s_cy = 0;
     if (s_cy > world) s_cy = world;
 }
+// Pinch: two fingers zoom in or out one level each time their spread grows past x1.6 or shrinks past /1.6, holding
+// the point between them still; moving both fingers pans. After a pinch the map ignores the remaining finger
+// until it lifts (LVGL only follows one finger, which would otherwise jump).
+static bool s_pinch, s_pinched; static double s_pd0, s_pmx, s_pmy;
+static void zoom_at(int d, double mx, double my) {                 // mx,my: point in the view that stays put
+    int nz = s_z + d; if (nz < ZMIN || nz > ZMAX || nz > SRC[s_src].zmax) return;
+    double wx = s_cx - s_w / 2.0 + mx, wy = s_cy - s_h / 2.0 + my;
+    if (d > 0) { wx *= 2; wy *= 2; } else { wx /= 2; wy /= 2; }
+    s_z = nz; s_cx = wx - mx + s_w / 2.0; s_cy = wy - my + s_h / 2.0;
+    clamp(); relayout();
+}
+static bool pinch_step(void) {
+    int x0, y0, x1, y1;
+    if (!hw_touch_two(&x0, &y0, &x1, &y1)) { s_pinch = false; return s_pinched; }
+    lv_area_t a; lv_obj_get_coords(s_view, &a);
+    double mx = (x0 + x1) / 2.0 - a.x1, my = (y0 + y1) / 2.0 - a.y1, d = hypot((double)(x1 - x0), (double)(y1 - y0));
+    if (d < 20) return true;
+    if (!s_pinch) { s_pinch = true; s_pinched = true; s_pd0 = d; s_pmx = mx; s_pmy = my; s_dragged = true; return true; }
+    s_cx -= mx - s_pmx; s_cy -= my - s_pmy; s_pmx = mx; s_pmy = my;        // both fingers moving: pan
+    if (d > s_pd0 * 1.6) { s_pd0 = d; zoom_at(1, mx, my); }
+    else if (d < s_pd0 / 1.6) { s_pd0 = d; zoom_at(-1, mx, my); }
+    else { clamp(); relayout(); }
+    s_user_moved = true;
+    return true;
+}
 static void drag_cb(lv_event_t *) {
+    if (pinch_step()) return;
     lv_point_t v; lv_indev_get_vect(lv_indev_active(), &v);
     if (!v.x && !v.y) return;
     s_cx -= v.x; s_cy -= v.y; s_user_moved = true; s_dragged = true; clamp(); relayout();
@@ -497,7 +523,7 @@ static void grid_draw(double ox, double oy) {
     } else lv_obj_add_flag(s_cross, LV_OBJ_FLAG_HIDDEN);
     readout();
 }
-static void press_cb(lv_event_t *) { s_dragged = false; }
+static void press_cb(lv_event_t *) { s_dragged = false; s_pinch = false; s_pinched = false; }
 static void tap_cb(lv_event_t *) {
     if (s_dragged) return;
     lv_point_t p; lv_indev_get_point(lv_indev_active(), &p);

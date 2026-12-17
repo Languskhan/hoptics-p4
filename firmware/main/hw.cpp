@@ -35,6 +35,18 @@ static const char *TAG = "HW";
 // ---------------- display ----------------
 static lv_display_t *s_disp;
 static i2c_master_bus_handle_t s_i2c;
+// Two-finger state for pinch zoom: written in the touch read (LVGL task), read by the map (LVGL task too)
+static uint8_t s_tn; static uint16_t s_tx[2], s_ty[2]; static int64_t s_tt;
+static void touch_points(esp_lcd_touch_handle_t, uint16_t *x, uint16_t *y, uint16_t *, uint8_t *n, uint8_t max) {
+    uint8_t k = *n < max ? *n : max;
+    s_tn = k; for (int i = 0; i < 2 && i < k; i++) { s_tx[i] = x[i]; s_ty[i] = y[i]; }
+    s_tt = esp_timer_get_time();
+}
+bool hw_touch_two(int *x0, int *y0, int *x1, int *y1) {
+    if (s_tn < 2 || esp_timer_get_time() - s_tt > 120000) return false;   // no read with two fingers just now
+    *x0 = s_tx[0]; *y0 = s_ty[0]; *x1 = s_tx[1]; *y1 = s_ty[1];
+    return true;
+}
 void *hw_i2c_bus(void) { return s_i2c; }                 // devices.cpp (the bus is thread-safe in ESP-IDF 5)
 
 void hw_backlight(uint8_t pct) {
@@ -103,6 +115,7 @@ esp_err_t hw_display_init(void) {
     io.dev_addr = ESP_LCD_TOUCH_IO_I2C_GT911_ADDRESS_BACKUP;   // this board answers at 0x14; 0x5D is the fallback
     io.scl_speed_hz = 400000;
     esp_lcd_touch_config_t tcfg = {};
+    tcfg.process_coordinates = touch_points;         // keeps the first two fingers for pinch zoom (LVGL sees one)
     tcfg.x_max = HX_LCD_H; tcfg.y_max = HX_LCD_V; tcfg.rst_gpio_num = (gpio_num_t)HX_PIN_TP_RST; tcfg.int_gpio_num = (gpio_num_t)HX_PIN_TP_INT;
     // The GT911 picks its I2C address from the INT pin level while it leaves reset. Without driving INT the
     // address is random after some resets (touch dead). Passing driver_data makes the driver do that sequence.
