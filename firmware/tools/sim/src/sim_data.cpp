@@ -136,7 +136,7 @@ static void make_messages(void) {
 }
 
 // ---------------- node.h ----------------
-static uint32_t s_contacts_v = 1;
+static uint32_t s_contacts_v = 0;   // starts at 0 like the board (contacts loaded at boot bump nothing)
 void sim_data_init(void) { make_contacts(); make_messages(); }
 
 static hx_radio_cfg_t s_rc = hx_radio_default(); static uint32_t s_rseq = 1;

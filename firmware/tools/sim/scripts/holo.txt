@@ -5,6 +5,7 @@ tap 684 347
 wait 600
 expect_text HOLO TERRAIN
 expect_text Height 8x
+expect_text Galt Water Tower
 shot holo_open
 tap 944 152
 wait 400

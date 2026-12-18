@@ -190,7 +190,7 @@ static volatile int s_ready = -1;                            // frame index fini
 static volatile bool s_dirty, s_fast;
 static TaskHandle_t s_task; static bool s_inline;            // inline: the simulator (no background tasks)
 static lv_timer_t *s_tm; static bool s_links = true;
-static uint32_t s_cver;
+static uint32_t s_cver; static volatile bool s_rebuild = true;   // rebuild the node list (on open, and when contacts change)
 static struct { int n; float lat[PK_PTS], lon[PK_PTS]; int64_t t0; bool on; } s_pk[N_PK];
 static uint32_t s_pk_last;                                   // newest packet time already traced
 
@@ -244,7 +244,7 @@ static void render_into(int fb) {
     cam_t c = s_cam; bool fast = s_fast;
     s_dirty = false;
     uint32_t cv = hx_contacts_version();
-    if (cv != s_cver) { s_cver = cv; nodes_build(); }
+    if (s_rebuild || cv != s_cver) { s_rebuild = false; s_cver = cv; nodes_build(); }
     render(s_fb[fb], &c, fast ? 4 : 2);
     s_next = c;                                              // read by the LVGL side only after s_ready is set
     s_ready = fb;
@@ -483,5 +483,5 @@ extern "C" void holo_open(void) {
     vis(s_ov, true); lv_obj_move_foreground(s_ov);
     lv_timer_resume(s_tm);
     static hx_pkt_t p1; if (hx_get_packets(&p1, 1) == 1) s_pk_last = p1.t_ms;   // trace only packets from now on
-    s_cver = 0; want(false);
+    s_rebuild = true; want(false);
 }
