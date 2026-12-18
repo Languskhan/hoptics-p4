@@ -34,6 +34,12 @@ static uint32_t h_up_since[MQTT_SLOTS];          // our uptime (s) when we first
 // ---- attention ----
 static lv_obj_t *h_att, *h_att_btn[3], *h_att_bar[3], *h_att_tag[3], *h_att_title[3], *h_att_sub[3], *h_att_foot; static int h_att_shown = -1;
 // ---- radar ----
+// Radar dot colour by node type (Hoptics Scope's scheme): repeater cyan (the theme accent), companion violet,
+// room pink, sensor lime. The night theme keeps everything in its own palette.
+static lv_color_t type_col(uint8_t type) {
+    if (hx_th()->night) return C_ACC;
+    switch (type) { case 2: return C_ACC; case 3: return lv_color_hex(0xFF7AD9); case 4: return lv_color_hex(0xC8F25C); default: return lv_color_hex(0xB98CFF); }
+}
 #define H_DOTS 80
 #define H_LBLS 6
 #define RAD_R 180
@@ -168,6 +174,15 @@ void build_home(lv_obj_t *pg) {
     lv_obj_set_size(h_me, 12, 12); lv_obj_set_pos(h_me, RAD_CX - 6, RAD_CY - 6); lv_obj_set_style_radius(h_me, LV_RADIUS_CIRCLE, 0);
     lv_obj_set_style_bg_color(h_me, C_ACC, 0); lv_obj_set_style_border_color(h_me, C_TEXT, 0); lv_obj_set_style_border_width(h_me, 2, 0); no_click(h_me);
     lv_obj_t *op = text(r, &hx_mono12, C_MUTE, 0, 0, "tap for map"); lv_obj_align(op, LV_ALIGN_BOTTOM_RIGHT, -12, -8);
+    if (!hx_th()->night) {                                          // legend for the type colours, in the corner outside the rings
+        static const struct { uint8_t type; const char *t; int x, y; } LG[] = {{2, "RPT", 12, 378}, {3, "ROOM", 58, 378}, {1, "COMP", 12, 394}, {4, "SENS", 58, 394}};
+        for (const auto &g : LG) {
+            lv_obj_t *d = lv_obj_create(r); lv_obj_set_size(d, 7, 7); lv_obj_set_pos(d, g.x, g.y + 4);
+            lv_obj_set_style_radius(d, (g.type == 3 || g.type == 4) ? 2 : LV_RADIUS_CIRCLE, 0); lv_obj_set_style_border_width(d, 0, 0);
+            lv_obj_set_style_bg_color(d, type_col(g.type), 0); no_click(d);
+            text(r, &hx_mono12, C_MUTE, g.x + 10, g.y, g.t);
+        }
+    }
 
     // ---- needs attention (height follows how many items there are) ----
     h_att = hud_card(pg, 420, 124, 498, 60, "NEEDS ATTENTION", true);
@@ -401,14 +416,16 @@ static void radar_render(const hx_status_t *st) {
             if (dx * dx + dy * dy > (RAD_R + 4.0) * (RAD_R + 4.0)) continue;
             uint32_t ag = age_s(st, (mine && s_mine_relay[mi] > c->last_heard) ? s_mine_relay[mi] : c->last_heard);
             bool recent = ag <= 3600, known = ag != UINT32_MAX;
-            lv_color_t col = !mine ? (recent ? C_ACC : C_FAINT)
+            lv_color_t col = !mine ? (recent ? type_col(c->type) : lv_color_mix(type_col(c->type), C_CARD, 100))   // older than an hour: dimmed
                            : (infra(c->type) && known && ag > MINE_DOWN_S) ? C_BAD
                            : (infra(c->type) && known && ag > MINE_QUIET_S) ? C_WARN : (infra(c->type) && !known) ? C_MUTE : C_GOOD;
-            int sz = mine ? 10 : 7, x = RAD_CX + (int)dx, y = RAD_CY - (int)dy;
+            int sz = mine ? 10 : infra(c->type) ? 8 : 6, x = RAD_CX + (int)dx, y = RAD_CY - (int)dy;
+            int rad = (c->type == 3 || c->type == 4) ? 2 : LV_RADIUS_CIRCLE;   // rooms and sensors square, the rest round
             lv_obj_t *d = h_dot[k++]; shown++;
             if (!inv && (lv_obj_has_flag(d, LV_OBJ_FLAG_HIDDEN) || lv_obj_get_style_x(d, 0) != x - sz / 2 || lv_obj_get_style_y(d, 0) != y - sz / 2 ||
                          lv_obj_get_style_width(d, 0) != sz || !lv_color_eq(lv_obj_get_style_bg_color(d, 0), col))) { lv_obj_invalidate(h_radar); inv = true; }
             lv_obj_set_size(d, sz, sz); lv_obj_set_pos(d, x - sz / 2, y - sz / 2);
+            if (lv_obj_get_style_radius(d, 0) != rad) { lv_obj_set_style_radius(d, rad, 0); if (!inv) { lv_obj_invalidate(h_radar); inv = true; } }
             bg_color_if(d, col);
             if (lv_obj_get_style_outline_width(d, 0) != (mine ? 2 : 0)) lv_obj_set_style_outline_width(d, mine ? 2 : 0, 0);
             if (mine && !lv_color_eq(lv_obj_get_style_outline_color(d, 0), col)) lv_obj_set_style_outline_color(d, col, 0);
