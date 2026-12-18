@@ -1,0 +1,19 @@
+# Holo Terrain: slide, turn and tilt glide to the new view.
+#@ themes 0
+page map
+tap 684 347
+wait 600
+expect_text Galt Water Tower
+drag 400 300 300 200
+wait 800
+shot hm_slide
+tap 912 268
+tap 912 268
+wait 800
+shot hm_turn
+tap 912 326
+wait 800
+shot hm_tilt
+tap 944 384
+wait 800
+expect_text Galt Water Tower

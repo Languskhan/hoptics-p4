@@ -56,9 +56,10 @@ static inline void to_km(float lat, float lon, float *x, float *y) {
 }
 
 // ---------------- camera and projection ----------------
-typedef struct { float yaw, pitch, dist, exag; } cam_t;
-static const cam_t CAM0 = {0.f, 0.70f, 270.f, 8.f};
+typedef struct { float yaw, pitch, dist, exag, cx, cy; } cam_t;   // cx, cy: the ground point it looks at (km from the middle)
+static const cam_t CAM0 = {0.f, 0.70f, 270.f, 8.f, 0.f, 0.f};
 static inline bool proj(const cam_t *c, float x, float y, float z, float *sx, float *sy, float *dp) {
+    x -= c->cx; y -= c->cy;
     float cy = cosf(c->yaw), sy_ = sinf(c->yaw);
     float X = x * cy - y * sy_, Y = x * sy_ + y * cy;
     float cp = cosf(c->pitch), sp = sinf(c->pitch), Z = z * c->exag / 1000.f;
@@ -163,6 +164,7 @@ static void render(uint16_t *px, const cam_t *c, int step) {
         tri(px, a->x, a->y, e->x, e->y, d->x, d->y, fill);
         int al = (int)((.22f + t * .45f) * (1 - fog * .7f) * 180);
         uint16_t wire = hsl(190 - t * 60, 1.f, .55f + t * .15f);
+        if (step > 2) continue;                              // while moving: no wire, for speed
         seg(px, a->x, a->y, b->x, b->y, wire, al);
         if ((q & 1) == 0) seg(px, a->x, a->y, d->x, d->y, wire, al / 2);
     }
@@ -185,9 +187,9 @@ static lv_point_precise_t s_pilp[N_NODE][2], s_lp[N_LINK][3];
 static float s_heat[N_LINK];
 static uint16_t *s_fb[2]; static lv_image_dsc_t s_dsc;
 static int s_front = -1;                                     // frame on screen (-1 none)
-static cam_t s_cam = CAM0, s_shown, s_next;               // wanted / on screen / of the frame waiting to show                          // wanted camera / camera of the frame on screen
+static cam_t s_cam = CAM0, s_view = CAM0, s_shown, s_next;   // target (input moves it) / eased toward it and drawn /               // wanted / on screen / of the frame waiting to show                          // wanted camera / camera of the frame on screen
 static volatile int s_ready = -1;                            // frame index finished by the task, waiting to show
-static volatile bool s_dirty, s_fast;
+static volatile bool s_dirty, s_fast; static bool s_touching, s_gliding;
 static TaskHandle_t s_task; static bool s_inline;            // inline: the simulator (no background tasks)
 static lv_timer_t *s_tm; static bool s_links = true;
 static uint32_t s_cver; static volatile bool s_rebuild = true;   // rebuild the node list (on open, and when contacts change)
@@ -241,11 +243,11 @@ static void nodes_build(void) {
 }
 
 static void render_into(int fb) {
-    cam_t c = s_cam; bool fast = s_fast;
+    cam_t c = s_view; bool fast = s_fast;
     s_dirty = false;
     uint32_t cv = hx_contacts_version();
     if (s_rebuild || cv != s_cver) { s_rebuild = false; s_cver = cv; nodes_build(); }
-    render(s_fb[fb], &c, fast ? 4 : 2);
+    render(s_fb[fb], &c, fast ? 5 : 2);
     s_next = c;                                              // read by the LVGL side only after s_ready is set
     s_ready = fb;
 }
@@ -353,6 +355,17 @@ static void tick_cb(lv_timer_t *) {
         overlay();
         if (s_dirty) want(s_fast);
     }
+    {                                                         // glide the drawn camera toward the target
+        float dy = s_cam.yaw - s_view.yaw, dp = s_cam.pitch - s_view.pitch, dd = s_cam.dist - s_view.dist;
+        float dx = s_cam.cx - s_view.cx, dz = s_cam.cy - s_view.cy;
+        bool far = fabsf(dy) > .002f || fabsf(dp) > .002f || fabsf(dd) > .3f || fabsf(dx) > .05f || fabsf(dz) > .05f;
+        s_view.exag = s_cam.exag;
+        if (far) {
+            const float k = .35f;
+            s_view.yaw += dy * k; s_view.pitch += dp * k; s_view.dist += dd * k; s_view.cx += dx * k; s_view.cy += dz * k;
+            s_gliding = true; want(true);
+        } else if (s_gliding) { s_view = s_cam; s_gliding = false; if (!s_touching) want(false); }   // settled: full detail
+    }
     static int n; bool moved = false;
     if (++n % 10 == 0) { packets_poll(); if (hx_contacts_version() != s_cver) want(false); }
     int64_t now = esp_timer_get_time();
@@ -375,31 +388,53 @@ static void tick_cb(lv_timer_t *) {
 }
 
 // ---------------- input ----------------
-static float s_pinch0; static bool s_pinching;
+// One finger slides the map; two fingers pinch to zoom and twist to turn. Input moves the target camera; the
+// drawn one glides after it (tick_cb), so frames step smoothly instead of jumping.
+static float s_pinch0, s_ang0; static bool s_pinching;
+static void clamp_cam(void) {
+    s_cam.pitch = fminf(fmaxf(s_cam.pitch, .2f), 1.35f);
+    s_cam.dist = fminf(fmaxf(s_cam.dist, 60.f), 420.f);
+    s_cam.cx = fminf(fmaxf(s_cam.cx, -KX / 2), KX / 2); s_cam.cy = fminf(fmaxf(s_cam.cy, -KY / 2), KY / 2);
+}
 static void drag_cb(lv_event_t *e) {
     lv_event_code_t code = lv_event_get_code(e);
-    if (code == LV_EVENT_RELEASED || code == LV_EVENT_PRESS_LOST) { s_pinching = false; want(false); return; }
+    if (code == LV_EVENT_PRESSED) { s_touching = true; return; }
+    if (code == LV_EVENT_RELEASED || code == LV_EVENT_PRESS_LOST) { s_touching = false; s_pinching = false; if (!s_gliding) want(false); return; }
     int x0, y0, x1, y1;
-    if (hw_touch_two(&x0, &y0, &x1, &y1)) {                   // two fingers: zoom
-        float d = hypotf((float)(x1 - x0), (float)(y1 - y0));
-        if (s_pinching && d > 20 && s_pinch0 > 20) { s_cam.dist = fminf(fmaxf(s_cam.dist * s_pinch0 / d, 70.f), 420.f); want(true); }
-        s_pinch0 = d; s_pinching = true; return;
+    if (hw_touch_two(&x0, &y0, &x1, &y1)) {
+        float d = hypotf((float)(x1 - x0), (float)(y1 - y0)), ang = atan2f((float)(y1 - y0), (float)(x1 - x0));
+        if (s_pinching && d > 20 && s_pinch0 > 20) {
+            s_cam.dist *= s_pinch0 / d;
+            float da = ang - s_ang0; if (da > (float)M_PI) da -= 2 * (float)M_PI; if (da < -(float)M_PI) da += 2 * (float)M_PI;
+            s_cam.yaw += da;
+            clamp_cam();
+        }
+        s_pinch0 = d; s_ang0 = ang; s_pinching = true; return;
     }
     if (s_pinching) return;                                  // the finger left after a pinch: ignore until lift
     lv_point_t v; lv_indev_get_vect(lv_indev_active(), &v);
     if (!v.x && !v.y) return;
-    s_cam.yaw -= v.x * .006f; s_cam.pitch += v.y * .004f;
-    s_cam.pitch = fminf(fmaxf(s_cam.pitch, .2f), 1.35f);
-    want(true);
+    // slide: the ground under the finger follows it (scale at the look-at point)
+    float f = 900.f / s_cam.dist, sp = fmaxf(sinf(s_cam.pitch), .3f);
+    float X = -v.x / f, Y = v.y / (f * sp);
+    float c = cosf(s_cam.yaw), sn = sinf(s_cam.yaw);
+    s_cam.cx += X * c + Y * sn; s_cam.cy += -X * sn + Y * c;
+    clamp_cam();
+}
+static void turn_cb(lv_event_t *e) {
+    intptr_t k = (intptr_t)lv_event_get_user_data(e);
+    if (k == 1) s_cam.yaw += .35f; else if (k == 2) s_cam.yaw -= .35f;
+    else if (k == 3) s_cam.pitch += .15f; else s_cam.pitch -= .15f;
+    clamp_cam();
 }
 static void close_cb(lv_event_t *) { vis(s_ov, false); if (s_tm) lv_timer_pause(s_tm); }
-static void reset_cb(lv_event_t *) { s_cam = CAM0; want(false); }
+static void reset_cb(lv_event_t *) { float ex = s_cam.exag; s_cam = CAM0; s_cam.exag = ex; }
 static void zoom_cb(lv_event_t *e) {
-    s_cam.dist = fminf(fmaxf(s_cam.dist * ((intptr_t)lv_event_get_user_data(e) > 0 ? 0.8f : 1.25f), 70.f), 420.f);
-    want(false);
+    s_cam.dist *= (intptr_t)lv_event_get_user_data(e) > 0 ? 0.75f : 1.33f;
+    clamp_cam();
 }
 static void exag_cb(lv_event_t *) {
-    s_cam.exag = s_cam.exag == 8 ? 14 : s_cam.exag == 14 ? 1 : s_cam.exag == 1 ? 4 : 8;
+    s_cam.exag = s_cam.exag == 8 ? 14 : s_cam.exag == 14 ? 1 : s_cam.exag == 1 ? 4 : 8; s_view.exag = s_cam.exag;
     char b[24]; snprintf(b, sizeof b, "Height %dx", (int)s_cam.exag); lv_label_set_text(lv_obj_get_child(s_hbtn, 0), b);
     want(false);
 }
@@ -438,6 +473,7 @@ static bool build(void) {
     lv_obj_remove_flag(s_ov, LV_OBJ_FLAG_SCROLLABLE);
     s_img = lv_image_create(s_ov); lv_obj_set_pos(s_img, 0, 0); lv_image_set_src(s_img, &s_dsc);
     lv_obj_add_flag(s_img, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(s_img, drag_cb, LV_EVENT_PRESSED, NULL);
     lv_obj_add_event_cb(s_img, drag_cb, LV_EVENT_PRESSING, NULL);
     lv_obj_add_event_cb(s_img, drag_cb, LV_EVENT_RELEASED, NULL);
     lv_obj_add_event_cb(s_img, drag_cb, LV_EVENT_PRESS_LOST, NULL);
@@ -464,14 +500,18 @@ static bool build(void) {
     lv_obj_t *t = text(s_ov, &hx_f14, lv_color_hex(0x8FB4FF), 20, 14, "HOPTICS · HOLO TERRAIN · CHICO TO GALT");
     lv_obj_set_style_text_letter_space(t, 2, 0);
     s_status = text(s_ov, &hx_f14, lv_color_hex(0xA9BDE6), 20, 36, "");
-    text(s_ov, &hx_f14, lv_color_hex(0x7D8DB0), 20, 574, "Real elevation, true distances (Height 1x = true scale). Paths: line of sight within 45 km. Drag to turn, pinch to zoom.");
+    text(s_ov, &hx_f14, lv_color_hex(0x7D8DB0), 20, 574, "Real elevation, true distances (Height 1x = true scale). Paths: line of sight within 45 km. Drag to move, pinch to zoom, twist to turn.");
     int x = SW - 144;
     hbtn(s_ov, x, 12, 128, LV_SYMBOL_CLOSE "  Close", close_cb, 0);
     hbtn(s_ov, x, 70, 60, LV_SYMBOL_PLUS, zoom_cb, 1);
     hbtn(s_ov, x + 68, 70, 60, LV_SYMBOL_MINUS, zoom_cb, -1);
     s_hbtn = hbtn(s_ov, x, 128, 128, "Height 8x", exag_cb, 0);
     s_lbtn = hbtn(s_ov, x, 186, 128, "Paths", links_cb, 0); lv_obj_set_style_border_color(s_lbtn, C_ACC, 0);
-    hbtn(s_ov, x, 244, 128, LV_SYMBOL_REFRESH "  Reset view", reset_cb, 0);
+    hbtn(s_ov, x, 244, 60, LV_SYMBOL_LEFT, turn_cb, 1);           // turn
+    hbtn(s_ov, x + 68, 244, 60, LV_SYMBOL_RIGHT, turn_cb, 2);
+    hbtn(s_ov, x, 302, 60, LV_SYMBOL_UP, turn_cb, 3);             // tilt: look down more / toward the horizon
+    hbtn(s_ov, x + 68, 302, 60, LV_SYMBOL_DOWN, turn_cb, 4);
+    hbtn(s_ov, x, 360, 128, LV_SYMBOL_REFRESH "  Reset view", reset_cb, 0);
     vis(s_ov, false);
     s_tm = lv_timer_create(tick_cb, 40, NULL); lv_timer_pause(s_tm);
     if (xTaskCreatePinnedToCore(task_fn, "holo", 6144, NULL, 2, &s_task, 1) != pdPASS) s_task = NULL;
