@@ -349,8 +349,8 @@ static void chat_render(void) {
     }
     if (!total) {                                                    // empty conversation: say what to do here
         lv_obj_t *e = text(c_view, &hx_f16, C_MUTE, 0, 0, c_chan >= 0
-            ? "No messages here yet. Type below to post to everyone on this channel.\n\nLong-press any message for Resend, Copy and Packet details."
-            : "No messages yet. Type below to send a direct message.\n\nLong-press any message for Resend, Copy and Packet details.");
+            ? "No messages here yet. Type below to post to everyone on this channel.\n\nLong-press any message to reply, react, copy or see packet details."
+            : "No messages yet. Type below to send a direct message.\n\nLong-press any message to reply, react, copy or see packet details.");
         lv_obj_set_width(e, LV_PCT(100)); lv_label_set_long_mode(e, LV_LABEL_LONG_MODE_WRAP);
     }
     char st[64] = "";

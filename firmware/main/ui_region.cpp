@@ -83,9 +83,16 @@ static const hx_contact_t *contact_of(const uint8_t *pub) {
 static const char *role_name(uint8_t r) { return r == RG_ROLE_ROOM ? "Room" : r == RG_ROLE_REPEATER ? "Repeater" : r == RG_ROLE_CHAT ? "Companion" : r == RG_ROLE_SENSOR ? "Sensor" : "Node"; }
 
 // ---------------- order + list ----------------
+// For region SMF the list keeps to the SMF area (Chico to Galt, valley to foothills): far repeaters that SMF observers
+// happen to hear (the Bay Area, Reno) are left out. Nodes with no position stay. Other region codes are not filtered.
+static bool in_list(const rg_node_t *n) {
+    if (!n->pos_ok || strcmp(g_s->code, "SMF")) return true;
+    return n->lat > 38.20f && n->lat < 39.85f && n->lon > -122.15f && n->lon < -120.55f;
+}
+static int g_far;                                                     // left out by in_list (shown in the status)
 static void order(void) {
-    g_on = g_have ? g_s->n : 0;
-    for (int i = 0; i < g_on; i++) g_ord[i] = (uint8_t)i;           // snapshot is busiest first already
+    g_on = 0; g_far = 0;
+    for (int i = 0; g_have && i < g_s->n; i++) { if (in_list(&g_s->nodes[i])) g_ord[g_on++] = (uint8_t)i; else g_far++; }   // busiest first already
     if (g_sort == 1)                                                  // best signal: with an SNR, highest first
         for (int i = 1; i < g_on; i++) {
             uint8_t t = g_ord[i]; int j = i; const rg_node_t *a = &g_s->nodes[t];
@@ -519,7 +526,9 @@ static void status_fill(const rg_status_t *st, const net_status_t *ns) {
         c = C_WARN; snprintf(b, sizeof b, "No Wi-Fi connection. The feed refreshes when Wi-Fi is back.");
         empty = "Waiting for Wi-Fi. The region feed loads as soon as it connects."; ebtn = LV_SYMBOL_WIFI "  Wi-Fi settings";
     } else if (st->state == RG_ST_LOADING) {
-        c = C_ACC; snprintf(b, sizeof b, "Loading from %s...", host);
+        c = C_ACC;
+        if (g_have && a != UINT32_MAX) snprintf(b, sizeof b, "Refreshing from %s (showing data from %lu min ago)...", host, (unsigned long)(a / 60));
+        else snprintf(b, sizeof b, "Loading from %s...", host);
         empty = "Loading what the region's observers hear...";
     } else if (st->state == RG_ST_ERROR) {
         c = C_BAD; snprintf(b, sizeof b, "Couldn't refresh: %s.%s", st->err, nx);
@@ -532,7 +541,9 @@ static void status_fill(const rg_status_t *st, const net_status_t *ns) {
     } else if (st->err[0]) {
         c = C_WARN; snprintf(b, sizeof b, "Partly updated. %s.%s", st->err, nx);
     } else {
-        c = C_GOOD; snprintf(b, sizeof b, "Live: what %s observers hear.%s", code, nx);
+        c = C_GOOD;
+        if (g_far) snprintf(b, sizeof b, "Live: what %s observers hear. %d outside the area hidden.%s", code, g_far, nx);
+        else snprintf(b, sizeof b, "Live: what %s observers hear.%s", code, nx);
     }
     set_text_if(g_stat, b); bg_color_if(g_dot, c);
     // list empty state: only when there is nothing to show

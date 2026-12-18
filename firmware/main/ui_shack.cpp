@@ -45,8 +45,9 @@ static void shack_fill(void) {
     } else { set_text_if(k_utc, "--:--:--"); set_text_if(k_utcd, "UTC  clock not set yet (GPS or Wi-Fi)"); set_text_if(k_loc, ""); }
     set_text_if(k_call, s_call[0] ? s_call : "No callsign");
     char g[7];
-    if (st.gps_fix && ar_grid(st.lat, st.lon, g)) { snprintf(b, sizeof b, "Grid %s", g); set_text_if(k_grid, b); }
-    else set_text_if(k_grid, "Grid: waiting for a GPS fix");
+    double la, lo; bool live;
+    if (area_my_pos(&la, &lo, &live) && ar_grid(la, lo, g)) { snprintf(b, sizeof b, live ? "Grid %s" : "Grid %s (last GPS fix)", g); set_text_if(k_grid, b); }
+    else set_text_if(k_grid, "Grid: waiting for a first GPS fix");
     static ar_snap_t a; bool have = area_get(&a);
     if (have && a.hf_ok) {
         snprintf(b, sizeof b, "SFI %d   SSN %d   A %d   K %d   X-ray %s", a.sfi, a.ssn, a.a_idx, a.k_idx, a.xray[0] ? a.xray : "?");

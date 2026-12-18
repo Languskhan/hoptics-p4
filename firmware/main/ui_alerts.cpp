@@ -234,7 +234,7 @@ void build_alerts(lv_obj_t *pg) {
         lv_obj_t *l = text(tc, &hx_mono12, C_MUTE, 0, 76, AX[i]);
         if (i == 4) lv_obj_align(l, LV_ALIGN_TOP_RIGHT, 0, 76); else lv_obj_set_x(l, i * tw / 4);
     }
-    text(tc, &hx_f14, C_MUTE, 0, 96, "Weather, quakes, fires and space weather: Area desk (top right). Power outages are coming later.");
+    text(tc, &hx_f14, C_MUTE, 0, 96, "Weather, quakes, fires and space weather: Area desk. Clocks, grid and HF band conditions: Shack (both top right).");
 }
 
 void alerts_tick(const ui_ctx_t *c) {

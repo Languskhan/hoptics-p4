@@ -375,3 +375,10 @@ extern "C" bool upd_check(void) {
     s_upd.pre = true; s_upd.newer = true; s_upd.size = 4540000; strcpy(s_upd.msg, "A different version is available"); return true;
 }
 extern "C" bool upd_download(void) { s_upd.state = UPD_READY; strcpy(s_upd.msg, "Downloaded and checked. Tap Install to finish."); return true; }
+
+// your position: the simulated GPS, else a saved last fix in Orangevale
+extern "C" bool area_my_pos(double *la, double *lo, bool *live) {
+    hx_status_t st; hx_get_status(&st);
+    if (st.gps_fix) { *la = st.lat; *lo = st.lon; if (live) *live = true; return true; }
+    *la = 38.6785; *lo = -121.2258; if (live) *live = false; return true;
+}

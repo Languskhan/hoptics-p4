@@ -16,6 +16,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "node.h"
+#include "area.h"
 #include "hw.h"
 #include "ui_int.h"
 
@@ -209,8 +210,9 @@ static void nodes_build(void) {
     if (!s_ct) return;
     int n = hx_get_contacts(s_ct, HX_CONTACTS_MAX), k = 0, off = 0, nopos = 0;
     hx_status_t st; hx_get_status(&st);
-    if (st.gps_fix && in_area((float)st.lat, (float)st.lon)) {
-        nd_t *d = &s_st.nd[k++]; memset(d, 0, sizeof *d); d->lat = (float)st.lat; d->lon = (float)st.lon; d->kind = 0;
+    double mla, mlo;                                          // GPS, else your last fix (indoors)
+    if (area_my_pos(&mla, &mlo, NULL) && in_area((float)mla, (float)mlo)) {
+        nd_t *d = &s_st.nd[k++]; memset(d, 0, sizeof *d); d->lat = (float)mla; d->lon = (float)mlo; d->kind = 0;
         snprintf(d->name, sizeof d->name, "YOU");
     }
     for (int pass = 0; pass < 2; pass++)                     // repeaters and rooms first, then the rest

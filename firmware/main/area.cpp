@@ -1,4 +1,5 @@
 #include <string.h>
+#include <limits.h>
 #include <stdio.h>
 #include <time.h>
 #include "freertos/FreeRTOS.h"
@@ -77,6 +78,31 @@ static int get(const char *url, const char *accept) {
     }
     esp_http_client_cleanup(h);
     return n;
+}
+
+// ---- your position for the Shack page and the 3D view: GPS, else the last fix saved here (about 100 m; it never
+// leaves the device). Saved only when it moves about 200 m, so the flash isn't worn. Any task may call it.
+extern "C" bool area_my_pos(double *la, double *lo, bool *live) {
+    hx_status_t st; hx_get_status(&st);
+    static int32_t saved[2] = {INT32_MIN, INT32_MIN};
+    if (st.gps_fix && st.lat >= -90 && st.lat <= 90 && st.lon >= -180 && st.lon <= 180) {
+        *la = st.lat; *lo = st.lon; if (live) *live = true;
+        int32_t v[2] = {(int32_t)(st.lat * 10000), (int32_t)(st.lon * 10000)};
+        if (saved[0] == INT32_MIN || abs(v[0] - saved[0]) > 20 || abs(v[1] - saved[1]) > 20) {
+            nvs_handle_t h;
+            if (nvs_open("hxarea", NVS_READWRITE, &h) == ESP_OK) { nvs_set_blob(h, "fix", v, sizeof v); nvs_commit(h); nvs_close(h); }
+            saved[0] = v[0]; saved[1] = v[1];
+        }
+        return true;
+    }
+    if (live) *live = false;
+    nvs_handle_t h; int32_t v[2]; size_t k = sizeof v; bool ok = false;
+    if (nvs_open("hxarea", NVS_READONLY, &h) == ESP_OK) {
+        ok = nvs_get_blob(h, "fix", v, &k) == ESP_OK && k == sizeof v && abs(v[0]) <= 900000 && abs(v[1]) <= 1800000;
+        nvs_close(h);
+    }
+    if (ok) { *la = v[0] / 10000.0; *lo = v[1] / 10000.0; }
+    return ok;
 }
 
 // ---- where: GPS, else the last GPS position saved, else Sacramento ----

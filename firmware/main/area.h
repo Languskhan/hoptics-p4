@@ -17,6 +17,7 @@ void area_get_status(ar_status_t *out);
 uint32_t area_version(void);
 int area_refresh(void);                  // 0 started, -1 not running/off, else seconds to wait
 void area_set_on(bool on);               // saved; off = no requests at all
+bool area_my_pos(double *la, double *lo, bool *live);   // GPS, else the last fix saved here; false if never had one
 #ifdef __cplusplus
 }
 #endif
