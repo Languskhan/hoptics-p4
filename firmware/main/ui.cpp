@@ -566,7 +566,7 @@ static void refresh(lv_timer_t *) {
         s_seen_msg = nm[i].id;
         if (!nm[i].outgoing) tone_event(nm[i].kind == HX_MSG_DM ? TE_DM : TE_CHAN);   // respects the chime switch
     }
-    if (c.second) { map_tick(); ops_update(&c.st, c.now_ms); devices_tick(); area_tick(); shack_tick(); updates_tick(); }
+    if (c.second) { map_tick(); ops_update(&c.st, c.now_ms); devices_tick(); area_tick(); updates_tick(); }
     if (c.changed) mine_relay_pull(&c.st);
 
     advert_btns_tick();
@@ -619,7 +619,6 @@ void ui_start(void) {
     tones_build(scr);                                  // notification tones pop-up + editor
     devices_build(scr);                                // I2C add-ons pop-up
     area_build(scr);                                   // area desk pop-up
-    shack_build(scr);                                  // Shack page (clocks, callsign, grid, HF conditions)
     updates_build(scr);                                // firmware updates from GitHub
     hx_status_t st; hx_get_status(&st);
     if (st.named || !st.radio_ok) lv_obj_add_flag(s_setup, LV_OBJ_FLAG_HIDDEN);

@@ -1,0 +1,18 @@
+# Updates pop-up (Settings > About > Updates); the clock no longer opens anything.
+#@ themes 0
+page home
+tap 960 26
+wait 300
+expect_no_text HF BAND CONDITIONS
+page settings
+shot settings_about
+tap 784 395
+expect_text Firmware updates
+tap 150 265
+wait 300
+expect_text 0.4.28-alpha
+expect_text Download
+shot updates
+tap 395 265
+wait 300
+expect_text Tap Install to finish

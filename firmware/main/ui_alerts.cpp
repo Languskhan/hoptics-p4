@@ -199,7 +199,6 @@ void build_alerts(lv_obj_t *pg) {
     lv_obj_set_style_text_font(lv_obj_get_child(al_unmute, 0), &hx_f16, 0);
     lv_obj_add_flag(al_unmute, LV_OBJ_FLAG_HIDDEN);
     lv_obj_t *ad = button(pg, CONTENT_W - 12 - 140 - 10 - 160, 6, 160, 44, LV_SYMBOL_EYE_OPEN " Area desk", [](lv_event_t *) { area_open(); }, NULL, false);
-    button(pg, CONTENT_W - 12 - 140 - 10 - 160 - 10 - 120, 6, 120, 44, "Shack", [](lv_event_t *) { shack_open(); }, NULL, false);
     lv_obj_set_style_text_font(lv_obj_get_child(ad, 0), &hx_f16, 0);
 
     al_list = lv_obj_create(pg);
@@ -234,7 +233,7 @@ void build_alerts(lv_obj_t *pg) {
         lv_obj_t *l = text(tc, &hx_mono12, C_MUTE, 0, 76, AX[i]);
         if (i == 4) lv_obj_align(l, LV_ALIGN_TOP_RIGHT, 0, 76); else lv_obj_set_x(l, i * tw / 4);
     }
-    text(tc, &hx_f14, C_MUTE, 0, 96, "Weather, quakes, fires and space weather: Area desk. Clocks, grid and HF band conditions: Shack (both top right).");
+    text(tc, &hx_f14, C_MUTE, 0, 96, "Weather, quakes, fires and space weather: Area desk (top right).");
 }
 
 void alerts_tick(const ui_ctx_t *c) {

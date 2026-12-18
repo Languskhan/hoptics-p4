@@ -160,11 +160,6 @@ static void cycle(void) {
     // space weather (worldwide)
     n = get("https://services.swpc.noaa.gov/products/noaa-planetary-k-index.json", "application/json");
     if (n > 0 && ar_parse_kp(s_buf, (size_t)n, s_work)) ok++; else if (!err[0]) snprintf(err, sizeof err, "Space weather unavailable");
-    vTaskDelay(pdMS_TO_TICKS(300));
-    // HF band conditions and solar numbers for the Shack page (worldwide; N0NBH, hamqsl.com)
-    n = get("https://www.hamqsl.com/solarxml.php", "application/xml");
-    s_work->hf_ok = false;
-    if (n > 0) { s_buf[n] = 0; if (ar_parse_hf(s_buf, (size_t)n, s_work)) ok++; }
     s_work->updated = now > 1700000000 ? (int64_t)now : 0;
     LOCK();
     if (ok) { *s_pub = *s_work; s_have = true; s_st.version++; }

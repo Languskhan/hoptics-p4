@@ -371,7 +371,7 @@ extern "C" void area_set_on(bool on) { s_ar_on = on; sim_note("area_set_on(%d)",
 static upd_status_t s_upd;
 extern "C" void upd_get(upd_status_t *o) { *o = s_upd; }
 extern "C" bool upd_check(void) {
-    memset(&s_upd, 0, sizeof s_upd); s_upd.state = UPD_FOUND; strcpy(s_upd.latest, "0.4.26-alpha"); strcpy(s_upd.date, "2026-12-18");
+    memset(&s_upd, 0, sizeof s_upd); s_upd.state = UPD_FOUND; strcpy(s_upd.latest, "0.4.28-alpha"); strcpy(s_upd.date, "2026-12-18");
     s_upd.pre = true; s_upd.newer = true; s_upd.size = 4540000; strcpy(s_upd.msg, "A different version is available"); return true;
 }
 extern "C" bool upd_download(void) { s_upd.state = UPD_READY; strcpy(s_upd.msg, "Downloaded and checked. Tap Install to finish."); return true; }

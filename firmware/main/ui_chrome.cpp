@@ -93,8 +93,6 @@ void build_chrome(lv_obj_t *scr) {
     lv_obj_set_style_text_font(s_clock, &hx_ox24, 0); lv_obj_set_style_text_color(s_clock, C_TEXT, 0);
     lv_obj_set_style_pad_left(s_clock, 6, 0);
     lv_label_set_text(s_clock, "--:--");
-    lv_obj_add_flag(s_clock, LV_OBJ_FLAG_CLICKABLE); lv_obj_set_ext_click_area(s_clock, 10);   // tap the clock: Shack page
-    lv_obj_add_event_cb(s_clock, [](lv_event_t *) { shack_open(); }, LV_EVENT_CLICKED, NULL);
 
     lv_obj_t *rail = lv_obj_create(scr);
     lv_obj_set_pos(rail, 0, TOP_H); lv_obj_set_size(rail, RAIL_W, 600 - TOP_H);
