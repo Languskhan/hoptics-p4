@@ -90,6 +90,7 @@ lv_obj_t *hud_card(lv_obj_t *p, int x, int y, int w, int h, const char *title, b
 lv_obj_t *card_title(lv_obj_t *o, int x, int y, const char *title);   // Oxanium caps, accent diamond in HUD themes
 void no_click(lv_obj_t *o);
 void toast(const char *msg);
+extern "C" void holo_open(void);                          // 3D terrain view (ui_holo.cpp), from the Map page
 typedef void (*confirm_fn)(void);
 void confirm(const char *title, const char *msg, const char *yes, confirm_fn fn);
 void confirm_danger(const char *title, const char *msg, const char *yes, confirm_fn fn);   // same, action in the bad colour (Forget, Stop)

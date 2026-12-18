@@ -53,7 +53,13 @@ $(BUILD)/emoji.o: $(wildcard $(EMOJI)) $(SIM)/Makefile
 	@if [ -f "$(EMOJI)" ]; then cp "$(EMOJI)" $(BUILD)/emoji/emoji20.bin; else printf 'none' > $(BUILD)/emoji/emoji20.bin; fi
 	cd $(BUILD)/emoji && ld -r -b binary -z noexecstack -o ../emoji.o emoji20.bin
 
-$(BUILD)/hx_sim: $(FW_OBJ) $(SIM_OBJ) $(BUILD)/emoji.o $(BUILD)/liblvgl.a
+# terrain for the 3D view (main/terrain/smf_dem.bin), embedded the same way as on the board
+$(BUILD)/dem.o: $(FW)/main/terrain/smf_dem.bin
+	@mkdir -p $(BUILD)/dem
+	cp $< $(BUILD)/dem/
+	cd $(BUILD)/dem && ld -r -b binary -z noexecstack -o ../dem.o smf_dem.bin
+
+$(BUILD)/hx_sim: $(FW_OBJ) $(SIM_OBJ) $(BUILD)/emoji.o $(BUILD)/dem.o $(BUILD)/liblvgl.a
 	$(CXX) -o $@ $^ -lz -lm
 
 clean:

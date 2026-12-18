@@ -1,0 +1,17 @@
+# Holo Terrain: the 3D view from the Map page.
+#@ themes 0
+page map
+tap 684 347
+wait 600
+expect_text HOLO TERRAIN
+expect_text Height 8x
+shot holo_open
+tap 944 152
+wait 400
+expect_text Height 14x
+tap 944 94
+wait 400
+shot holo_zoom
+tap 944 36
+wait 300
+expect_no_text HOLO TERRAIN

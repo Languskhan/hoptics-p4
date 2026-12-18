@@ -1,10 +1,10 @@
-idf_component_register(EMBED_FILES "fonts/emoji20.bin"
+idf_component_register(EMBED_FILES "fonts/emoji20.bin" "terrain/smf_dem.bin"
                        SRCS "main.cpp" "diag.cpp" "lv_mem_psram.cpp" "node.cpp" "hw.cpp" "ui.cpp" "ui_chrome.cpp" "ui_home.cpp" "ui_radio.cpp" "ui_chat.cpp" "ui_fleet.cpp" "ui_alerts.cpp" "ui_settings.cpp" "theme.cpp" "hx_logo.c" "net.cpp" "web.cpp" "mqtt_obs.cpp" "map.cpp" "fonts.cpp" "fonts/hx_extra_14.c" "fonts/hx_extra_16.c" "fonts/hx_extra_18.c" "fonts/hx_extra_20.c" "fonts/hx_extra_24.c" "fonts/hx_extra_36.c" "fonts/hx_ox_14.c" "fonts/hx_ox_18.c" "fonts/hx_ox_24.c" "fonts/hx_ox_32.c" "fonts/hx_mono_12.c" "fonts/hx_mono_14.c" "fonts/hx_mono_16.c"
                             "ui_reach.cpp"   # [B]
                             "region.cpp" "ui_region.cpp"   # [R]
                             "repstat.cpp" "ui_repstat.cpp"   # [RS]
                             "fieldtest.cpp" "ui_fieldtest.cpp"   # [FT]
-                            "ui_radioset.cpp" "tones.cpp" "ui_tones.cpp" "devices.cpp" "ui_devices.cpp" "area.cpp" "ui_area.cpp"
+                            "ui_radioset.cpp" "tones.cpp" "ui_tones.cpp" "devices.cpp" "ui_devices.cpp" "area.cpp" "ui_area.cpp" "ui_holo.cpp"
                             "ui_power.cpp"   # [D] screen sleep / night dim
                        INCLUDE_DIRS "."
                        WHOLE_ARCHIVE                     # lv_mem_psram.cpp is only referenced from inside LVGL
