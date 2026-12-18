@@ -1,0 +1,8 @@
+# Backup and restore pop-up: save, wrong passphrase, unlock, confirm.
+#@ themes 0
+page settings
+tap 922 543
+wait 300
+expect_text Backup and restore
+expect_text 18 Dec 2026  09:30
+shot backup

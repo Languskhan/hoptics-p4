@@ -7,6 +7,9 @@
 #include "hw.h"
 #include "devices.h"
 #include "area.h"
+#include "tm.h"
+#include "backup.h"
+#include "link.h"
 #include "ui.h"
 #include "net.h"
 #include "mqtt_obs.h"
@@ -26,15 +29,18 @@ extern "C" void app_main(void) {
         nvs_flash_erase(); e = nvs_flash_init();
     }
     if (e != ESP_OK) ESP_LOGE("MAIN", "NVS: %s, settings can't be saved this session", esp_err_to_name(e));
+    bk_boot_apply();                                               // a restore staged before the restart: written first
     diag_boot();                                                   // remember why we restarted (shown on the web page)
     setenv("TZ", "PST8PDT,M3.2.0,M11.1.0", 1); tzset();          // local time for the clock (Pacific)
 
+    tm_start();                                                    // Mesh Time Machine (packet history for replay)
     bool radio = hx_node_start();                                  // mesh task on core 1
     bool display_ok = hw_display_init() == ESP_OK;
     if (display_ok) { ui_start(); hw_backlight(ui_saved_brightness()); devices_start(); }   // add-ons share the touch bus
     hw_sound_init();
     hw_gps_start();
     net_start();
+    link_start();                                                  // Hoptics Link: your boards on the same Wi-Fi (read-only)
     mqtt_obs_start();
     area_start();                                                  // area desk feeds (Wi-Fi only, can be turned off)                                              // observer uploads (off until turned on)
     ESP_LOGI("MAIN", "Hoptics P4 Console %s started, radio %s", esp_app_get_description()->version, radio ? "OK" : "NOT FOUND");

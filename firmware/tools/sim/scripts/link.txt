@@ -1,0 +1,21 @@
+# Hoptics Link pop-up: boards, find, pair code, forget.
+#@ themes 0
+page settings
+tap 786 543
+wait 300
+expect_text Hoptics Link
+expect_text BLUFFS_G3_OH
+expect_text ONLINE
+expect_text WAITING
+shot link_boards
+tap 772 38
+wait 1200
+expect_text SacMesh Scope
+shot link_found
+tap 380 100
+wait 300
+expect_text K7QM-2HXA-9PRD-W4RT
+shot link_pair
+tap 726 416
+wait 300
+expect_no_text K7QM-2HXA-9PRD-W4RT

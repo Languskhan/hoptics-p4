@@ -167,6 +167,8 @@ void radioset_build(lv_obj_t *scr); void radioset_open(void);
 void tones_build(lv_obj_t *scr); void tones_open(void);
 void area_build(lv_obj_t *scr); void area_open(void); void area_tick(void);   // ui_area.cpp
 void devices_build(lv_obj_t *scr); void devices_open(void); void devices_tick(void);
+void backup_build(lv_obj_t *scr); void backup_open(void); void backup_tick(void);   // ui_backup.cpp
+void link_build(lv_obj_t *scr); void link_open(void); void link_tick(void);         // ui_link.cpp: Hoptics Link
 void updates_build(lv_obj_t *scr); void updates_open(void); void updates_tick(void);   // ui_updates.cpp: firmware updates from GitHub   // ui_devices.cpp           // ui_tones.cpp: notification tones pop-up + editor   // ui_radioset.cpp: radio presets pop-up
 void ui_discover_open(void);                   // opens "who hears me": asks nearby repeaters (max once a minute)
 // ==== [/B] ====

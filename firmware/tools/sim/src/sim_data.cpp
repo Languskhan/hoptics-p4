@@ -371,7 +371,7 @@ extern "C" void area_set_on(bool on) { s_ar_on = on; sim_note("area_set_on(%d)",
 static upd_status_t s_upd;
 extern "C" void upd_get(upd_status_t *o) { *o = s_upd; }
 extern "C" bool upd_check(void) {
-    memset(&s_upd, 0, sizeof s_upd); s_upd.state = UPD_FOUND; strcpy(s_upd.latest, "0.4.28-alpha"); strcpy(s_upd.date, "2026-12-18");
+    memset(&s_upd, 0, sizeof s_upd); s_upd.state = UPD_FOUND; strcpy(s_upd.latest, "0.4.29-alpha"); strcpy(s_upd.date, "2026-12-18");
     s_upd.pre = true; s_upd.newer = true; s_upd.size = 4540000; strcpy(s_upd.msg, "A different version is available"); return true;
 }
 extern "C" bool upd_download(void) { s_upd.state = UPD_READY; strcpy(s_upd.msg, "Downloaded and checked. Tap Install to finish."); return true; }
@@ -382,3 +382,95 @@ extern "C" bool area_my_pos(double *la, double *lo, bool *live) {
     if (st.gps_fix) { *la = st.lat; *lo = st.lon; if (live) *live = true; return true; }
     *la = 38.6785; *lo = -121.2258; if (live) *live = false; return true;
 }
+
+// ---------------- Mesh Time Machine: 7 days of made-up flood packets over the sim's located repeaters ----------
+#include "tm.h"
+static tm_rec_t *s_tmr; static int s_tmn;
+static void tm_make(void) {
+    if (s_tmr || !g_knobs.clock_set) return;
+    int rp[64], nr = 0;
+    for (int i = 0; i < NFC && nr < 64; i++) if (s_c[i].type == 2 && s_c[i].lat && i != 11 && i != 3) rp[nr++] = i;
+    uint32_t now = now_unix(), t0 = now - 7 * 86400u;
+    s_tmr = (tm_rec_t *)calloc(20000, sizeof(tm_rec_t));
+    uint32_t r = 12345;
+    for (uint32_t t = t0; t < now && s_tmn < 20000 && nr; ) {
+        r = r * 1103515245u + 12345u;
+        int hr = (int)((t / 3600) % 24); uint32_t gap = (hr >= 7 && hr <= 22 ? 40 : 160) + (r >> 20) % 60;   // busier by day
+        t += gap;
+        tm_rec_t *p = &s_tmr[s_tmn++]; memset(p, 0, sizeof *p);
+        p->t = t; p->rssi = (int8_t)(-70 - (int)((r >> 8) % 45)); p->snr4 = (int8_t)(((r >> 4) % 60) - 20); p->ptype = 4; p->route = 1;
+        p->hash_size = 2; p->hops = (uint8_t)(1 + (r >> 12) % 3); p->len = 90;
+        for (int h = 0; h < p->hops; h++) { const hx_contact_t *c = &s_c[rp[(r >> (h * 5)) % nr]]; memcpy(p->path + h * 2, c->pub, 2); }
+        p->path_len = (uint8_t)(p->hops * 2);
+    }
+}
+extern "C" int tm_get(uint32_t t0, uint32_t t1, tm_rec_t *out, int max, bool *loading) {
+    if (loading) *loading = false;
+    tm_make(); int n = 0;
+    for (int i = 0; i < s_tmn && n < max; i++) if (s_tmr[i].t > t0 && s_tmr[i].t <= t1) out[n++] = s_tmr[i];
+    return n;
+}
+extern "C" void tm_hist(uint32_t t_end, int nbins, uint32_t bin_s, uint16_t *out) {
+    tm_make(); memset(out, 0, sizeof(uint16_t) * nbins);
+    long start = (long)(t_end / 600) * 600 + 600 - (long)nbins * bin_s;
+    for (int i = 0; i < s_tmn; i++) { long k = ((long)s_tmr[i].t - start) / (long)bin_s; if ((long)s_tmr[i].t >= start && k < nbins && out[k] < 65535) out[k]++; }
+}
+extern "C" void tm_get_status(tm_status_t *o) {
+    tm_make(); memset(o, 0, sizeof *o);
+    o->sd = true; o->loaded = true; o->total = (uint32_t)s_tmn;
+    if (s_tmn) { o->oldest = s_tmr[0].t; o->newest = s_tmr[s_tmn - 1].t; o->ram_oldest = o->oldest; }
+}
+
+// ---------------- settings backup (simulated: passphrase "correct horse" unlocks) ----------------
+#include "backup.h"
+static bk_status_t s_bk;
+extern "C" bool bk_save(const char *pass) {
+    if (strlen(pass) < BK_PASS_MIN) { s_bk.state = BKS_FAIL; snprintf(s_bk.msg, sizeof s_bk.msg, "Use a passphrase of 8 to 64 characters."); return false; }
+    s_bk.state = BKS_SAVED; snprintf(s_bk.file, sizeof s_bk.file, "hoptics-backup-20261218-0930.hxb");
+    snprintf(s_bk.msg, sizeof s_bk.msg, "Saved %s (212 settings). Download it from the web dashboard's SD card list.", s_bk.file); sim_note("bk_save"); return true;
+}
+extern "C" bool bk_open_file(const char *name, const char *pass) {
+    snprintf(s_bk.file, sizeof s_bk.file, "%s", name);
+    if (strcmp(pass, "correct horse")) { s_bk.state = BKS_FAIL; snprintf(s_bk.msg, sizeof s_bk.msg, "Wrong passphrase, or the file was changed or damaged. Nothing was restored."); return true; }
+    s_bk.state = BKS_READY; snprintf(s_bk.msg, sizeof s_bk.msg, "Backup unlocked and checked.");
+    s_bk.info.created = now_unix() - 86400 * 3; snprintf(s_bk.info.fw, sizeof s_bk.info.fw, "0.4.25-alpha"); s_bk.info.count = 212; return true;
+}
+extern "C" bool bk_apply(void) { sim_note("bk_apply"); s_bk.state = BKS_BUSY; snprintf(s_bk.msg, sizeof s_bk.msg, "Restarting to restore..."); return true; }
+extern "C" void bk_cancel(void) { if (s_bk.state != BKS_BUSY) memset(&s_bk, 0, sizeof s_bk); }
+extern "C" void bk_get_status(bk_status_t *o) { *o = s_bk; }
+extern "C" int bk_list(char names[][52], int max) {
+    static const char *N[] = {"hoptics-backup-20261218-0930.hxb", "hoptics-backup-20261201-2114.hxb", "hoptics-backup-20261115-0802.hxb"};
+    int n = 0; for (int i = 0; i < 3 && n < max; i++) snprintf(names[n++], 52, "%s", N[i]); return n;
+}
+
+// ---------------- Hoptics Link (simulated boards) ----------------
+#include "link.h"
+static bool s_lk_found; static int s_lk_n = 3; static uint32_t s_lk_v = 1;
+static link_view_t s_lk[LINK_PEERS];
+static void lk_make(void) {
+    static bool done; if (done) return; done = true;
+    link_view_t *a = &s_lk[0]; snprintf(a->h.id, 13, "a1b2c3d4e5f6"); snprintf(a->h.name, LINK_NAME, "BLUFFS_G3_OH"); snprintf(a->h.kind, 16, "repeater");
+    snprintf(a->h.fw, 32, "Hoptics Scope 0.3"); snprintf(a->ip, 16, "192.168.1.40"); a->state = LK_ONLINE; a->seen_s = 12;
+    a->st.has = LS_BATT | LS_MV | LS_UP | LS_RXTX | LS_NOISE | LS_NB | LS_RADIO | LS_AIR; a->st.batt_pct = 87; a->st.batt_mv = 4050; a->st.uptime_s = 3 * 86400 + 4 * 3600;
+    a->st.rx = 48211; a->st.tx = 9120; a->st.noise_dbm = -112; a->st.neighbors = 14; a->st.freq_mhz = 910.525f; a->st.sf = 7; a->st.bw_khz = 62.5f; a->st.airtime_pct = 3.2f;
+    link_view_t *b = &s_lk[1]; snprintf(b->h.id, 13, "0f1e2d3c4b5a"); snprintf(b->h.name, LINK_NAME, "Bluffs T-Deck"); snprintf(b->h.kind, 16, "companion");
+    snprintf(b->h.fw, 32, "Hoptics-MC 1.4"); snprintf(b->ip, 16, "192.168.1.57"); b->state = LK_ONLINE; b->seen_s = 4;
+    b->st.has = LS_BATT | LS_UP | LS_LAST | LS_TEMP; b->st.batt_pct = 23; b->st.uptime_s = 5 * 3600 + 120; b->st.last_rssi = -97; b->st.last_snr = 6.5f; b->st.temp_c = 29;
+    b->st.nalerts = 1; snprintf(b->st.alerts[0], 72, "Battery low (23%%)");
+    link_view_t *c = &s_lk[2]; snprintf(c->h.id, 13, "998877665544"); snprintf(c->h.name, LINK_NAME, "Heltec V4 Attic"); snprintf(c->h.kind, 16, "repeater");
+    snprintf(c->h.fw, 32, "Hoptics MT 0.9"); snprintf(c->ip, 16, "192.168.1.61"); c->state = LK_WAIT; c->seen_s = UINT32_MAX;
+    snprintf(c->err, sizeof c->err, "Waiting for the code to be typed on the board");
+}
+extern "C" bool link_find(void) { s_lk_found = true; s_lk_v++; sim_note("link_find"); return true; }
+extern "C" bool link_finding(void) { return false; }
+extern "C" int link_found(link_hello_t *out, char ips[][16], int max) {
+    if (!s_lk_found || max < 1) return 0;
+    memset(out, 0, sizeof *out); snprintf(out->id, 13, "123456abcdef"); snprintf(out->name, LINK_NAME, "SacMesh Scope"); snprintf(out->kind, 16, "scope");
+    out->port = 8088; snprintf(ips[0], 16, "192.168.1.70"); return 1;
+}
+extern "C" bool link_pair(const char *id, char code_out[20], char *err, size_t en) {
+    (void)id; (void)err; (void)en; snprintf(code_out, 20, "K7QM-2HXA-9PRD-W4RT"); s_lk_found = false; s_lk_v++; sim_note("link_pair"); return true;
+}
+extern "C" void link_forget(const char *id) { lk_make(); for (int i = 0; i < s_lk_n; i++) if (!strcmp(s_lk[i].h.id, id)) { for (int k = i; k < s_lk_n - 1; k++) s_lk[k] = s_lk[k + 1]; s_lk_n--; break; } s_lk_v++; sim_note("link_forget"); }
+extern "C" int link_get(link_view_t *out, int max) { lk_make(); int n = s_lk_n < max ? s_lk_n : max; memcpy(out, s_lk, sizeof(link_view_t) * n); return n; }
+extern "C" uint32_t link_version(void) { return s_lk_v; }

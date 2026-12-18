@@ -40,7 +40,7 @@ void updates_build(lv_obj_t *scr) {
     u_ov = lv_obj_create(scr);
     lv_obj_set_size(u_ov, 1024, 600); lv_obj_set_pos(u_ov, 0, 0);
     lv_obj_set_style_bg_color(u_ov, C_BG, 0); lv_obj_set_style_border_width(u_ov, 0, 0); lv_obj_set_style_radius(u_ov, 0, 0);
-    lv_obj_remove_flag(u_ov, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_style_pad_all(u_ov, 0, 0); lv_obj_remove_flag(u_ov, LV_OBJ_FLAG_SCROLLABLE);
     text(u_ov, &hx_ox24, C_ACC, 20, 14, "Firmware updates");
     button(u_ov, 862, 14, 140, 48, "Close", [](lv_event_t *) { lv_obj_add_flag(u_ov, LV_OBJ_FLAG_HIDDEN); }, NULL, false);
     lv_obj_t *c = box(u_ov, 20, 76, 984, 300, C_CARD);

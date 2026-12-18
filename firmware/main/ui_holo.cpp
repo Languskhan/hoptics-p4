@@ -10,6 +10,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <math.h>
+#include <time.h>
 #include "esp_heap_caps.h"
 #include "esp_timer.h"
 #include "esp_log.h"
@@ -18,6 +19,7 @@
 #include "node.h"
 #include "area.h"
 #include "hw.h"
+#include "tm.h"
 #include "ui_int.h"
 
 #define TAG "HOLO"
@@ -174,7 +176,7 @@ static void render(uint16_t *px, const cam_t *c, int step) {
 // ---------------- state ----------------
 #define N_NODE 64
 #define N_LINK 120
-#define N_PK 6
+#define N_PK 10
 #define PK_PTS 9
 typedef struct { float lat, lon, g; uint8_t pub[6]; uint8_t kind; char name[HX_NAME_MAX]; } nd_t;   // kind: 0 you, 1 repeater/room, 2 other
 static nd_t s_nd[N_NODE]; static int s_nn;                 // live (LVGL side)
@@ -319,25 +321,35 @@ static int nd_by_hash(const uint8_t *h, int hs) {             // a unique locate
     for (int i = 0; i < s_nn; i++) if (s_nd[i].kind == 1 && !memcmp(s_nd[i].pub, h, hs)) { if (hit >= 0) return -1; hit = i; }
     return hit;
 }
+static bool trace(const uint8_t *path, int path_len, int hs, bool replay) {   // start one packet along its path to you
+    if (!hs || hs > 3 || path_len < hs) return false;
+    int slot = -1; for (int k = 0; k < N_PK; k++) if (!s_pk[k].on) { slot = k; break; }
+    if (slot < 0) return false;
+    int m = 0;
+    for (int o = 0; o + hs <= path_len && m < PK_PTS - 1; o += hs) {
+        int ix = nd_by_hash(path + o, hs);
+        if (ix >= 0 && !(m && s_pk[slot].lat[m - 1] == s_nd[ix].lat && s_pk[slot].lon[m - 1] == s_nd[ix].lon)) { s_pk[slot].lat[m] = s_nd[ix].lat; s_pk[slot].lon[m] = s_nd[ix].lon; m++; }
+    }
+    if (s_nn && s_nd[0].kind == 0 && m) { s_pk[slot].lat[m] = s_nd[0].lat; s_pk[slot].lon[m] = s_nd[0].lon; m++; }
+    if (m < 2) return false;
+    s_pk[slot].n = m; s_pk[slot].t0 = esp_timer_get_time(); s_pk[slot].on = true;
+    lv_color_t c = replay ? lv_color_hex(0xFFC46B) : C_ACC;                  // replayed packets glow amber
+    lv_obj_set_style_shadow_color(s_pkd[slot], c, 0);
+    lv_obj_set_style_bg_color(s_pkd[slot], replay ? lv_color_hex(0xFFF4DC) : lv_color_hex(0xE8FFFF), 0);
+    return true;
+}
 static void packets_poll(void) {                               // trace new received flood packets along their path
     static hx_pkt_t pk[12];
     int n = hx_get_packets(pk, 12); uint32_t newest = s_pk_last;
     for (int i = n - 1; i >= 0; i--) {
         const hx_pkt_t *p = &pk[i];
-        if (p->tx || p->t_ms <= s_pk_last || !p->hash_size || p->hash_size > 3 || p->path_len < p->hash_size) continue;
+        if (p->t_ms <= s_pk_last) continue;
         if (p->t_ms > newest) newest = p->t_ms;
-        int slot = -1; for (int k = 0; k < N_PK; k++) if (!s_pk[k].on) { slot = k; break; }
-        if (slot < 0) break;
-        int m = 0;
-        for (int o = 0; o + p->hash_size <= p->path_len && m < PK_PTS - 1; o += p->hash_size) {
-            int ix = nd_by_hash(p->path + o, p->hash_size);
-            if (ix >= 0 && !(m && s_pk[slot].lat[m - 1] == s_nd[ix].lat && s_pk[slot].lon[m - 1] == s_nd[ix].lon)) { s_pk[slot].lat[m] = s_nd[ix].lat; s_pk[slot].lon[m] = s_nd[ix].lon; m++; }
-        }
-        if (s_nn && s_nd[0].kind == 0 && m) { s_pk[slot].lat[m] = s_nd[0].lat; s_pk[slot].lon[m] = s_nd[0].lon; m++; }
-        if (m >= 2) { s_pk[slot].n = m; s_pk[slot].t0 = esp_timer_get_time(); s_pk[slot].on = true; }
+        if (!p->tx) trace(p->path, p->path_len, p->hash_size, false);
     }
     s_pk_last = newest;
 }
+static void t_tick(void); static bool t_replay;
 static void heat_link(float la0, float lo0, float la1, float lo1) {
     for (int l = 0; l < s_ln; l++) {
         const nd_t *a = &s_nd[s_lk[l][0]], *b = &s_nd[s_lk[l][1]];
@@ -369,7 +381,8 @@ static void tick_cb(lv_timer_t *) {
         } else if (s_gliding) { s_view = s_cam; s_gliding = false; if (!s_touching) want(false); }   // settled: full detail
     }
     static int n; bool moved = false;
-    if (++n % 10 == 0) { packets_poll(); if (hx_contacts_version() != s_cver) want(false); }
+    t_tick();
+    if (++n % 10 == 0) { if (!t_replay) packets_poll(); if (hx_contacts_version() != s_cver) want(false); }
     int64_t now = esp_timer_get_time();
     for (int k = 0; k < N_PK; k++) {
         if (!s_pk[k].on) { vis(s_pkd[k], false); continue; }
@@ -446,6 +459,176 @@ static void links_cb(lv_event_t *) {
     overlay();
 }
 
+// ---------------- Mesh Time Machine: replay recorded packets on the terrain ----------------
+// The bar under the view scrubs the last 24 hours or 7 days (tm.c keeps them). In replay the cursor runs at 60x,
+// 300x or 1800x and each recorded flood packet is traced along its path in amber; LIVE goes back to new packets.
+#define TB 144                                                 // activity bars in the strip
+#define STRIP_W 560
+static lv_obj_t *t_bar, *t_time, *t_stat, *t_play, *t_speed, *t_range, *t_live, *t_strip, *t_cur, *t_l0, *s_help, *s_tmbtn;
+static bool t_on, t_play_on = true, t_week, t_loading;
+static int t_spd = 1; static const int SPD[] = {60, 300, 1800};
+static double t_ct; static uint32_t t_prev, t_hend; static uint16_t t_hist[TB], t_hmax = 1; static int64_t t_us;
+static uint32_t now_unix(void) { hx_status_t st; hx_get_status(&st); return st.clock_set ? st.clock : 0; }
+static uint32_t t_span(void) { return t_week ? 7u * 86400u : 86400u; }
+static void blabel(lv_obj_t *b, const char *t) { lv_obj_t *l = lv_obj_get_child(b, 0); if (l && strcmp(lv_label_get_text(l), t)) lv_label_set_text(l, t); }
+static void t_hist_load(void) {
+    uint32_t now = now_unix(); if (!now) return;
+    t_hend = now; tm_hist(now, TB, t_span() / TB, t_hist);
+    t_hmax = 1; for (int i = 0; i < TB; i++) if (t_hist[i] > t_hmax) t_hmax = t_hist[i];
+    lv_obj_invalidate(t_strip);
+}
+static void strip_draw(lv_event_t *e) {
+    lv_obj_t *o = (lv_obj_t *)lv_event_get_current_target(e);
+    lv_area_t a; lv_obj_get_coords(o, &a);
+    lv_layer_t *layer = lv_event_get_layer(e);
+    lv_draw_rect_dsc_t on, base; lv_draw_rect_dsc_init(&on); lv_draw_rect_dsc_init(&base);
+    on.bg_color = C_ACC; on.bg_opa = LV_OPA_70; on.radius = 1;
+    base.bg_color = C_LINE; base.bg_opa = LV_OPA_COVER;
+    int w = lv_area_get_width(&a), h = lv_area_get_height(&a) - 4;
+    lv_area_t bl = {a.x1, a.y2 - 1, a.x2, a.y2}; lv_draw_rect(layer, &base, &bl);
+    for (int i = 0; i < TB; i++) {
+        if (!t_hist[i]) continue;
+        int x0 = a.x1 + i * w / TB, x1 = a.x1 + (i + 1) * w / TB - 2, bh = 2 + (h - 2) * t_hist[i] / t_hmax;
+        if (x1 < x0) x1 = x0;
+        lv_area_t b = {x0, a.y2 - bh, x1, a.y2}; lv_draw_rect(layer, &on, &b);
+    }
+    if (t_hend) {                                               // a faint line at each local midnight
+        uint32_t t0 = t_hend - t_span();
+        time_t tt = t0; struct tm lt; localtime_r(&tt, &lt); lt.tm_hour = lt.tm_min = lt.tm_sec = 0; lt.tm_isdst = -1; lt.tm_mday++;
+        for (int i = 0; i < 8; i++, lt.tm_mday++, lt.tm_isdst = -1) {
+            time_t m = mktime(&lt); if (m <= (time_t)t0 || m >= (time_t)t_hend) continue;
+            int x = a.x1 + (int)((double)(m - t0) / t_span() * w);
+            lv_area_t d = {x, a.y1, x, a.y2}; lv_draw_rect_dsc_t dl; lv_draw_rect_dsc_init(&dl); dl.bg_color = lv_color_hex(0x8FB4FF); dl.bg_opa = LV_OPA_50;
+            lv_draw_rect(layer, &dl, &d);
+        }
+    }
+}
+static void t_go_live(void) {
+    t_replay = false;
+    static hx_pkt_t p1; if (hx_get_packets(&p1, 1) == 1) s_pk_last = p1.t_ms;   // don't trace what arrived meanwhile
+}
+static void t_seek(double t) {                                 // jump the cursor (replay from there)
+    uint32_t now = now_unix(); if (!now) return;
+    double lo = (double)(now - t_span());
+    if (t < lo) t = lo;
+    if (t >= now) { t_go_live(); return; }
+    t_ct = t; t_prev = (uint32_t)t; t_replay = true;
+}
+static void t_fill(void) {
+    if (!t_bar) return;
+    uint32_t now = now_unix();
+    tm_status_t st; tm_get_status(&st);
+    char b[160], tb[40];
+    uint32_t show = t_replay ? (uint32_t)t_ct : now;
+    if (show) { time_t tt = show; struct tm lt; localtime_r(&tt, &lt); strftime(tb, sizeof tb, t_replay ? "%a %d %b  %H:%M:%S" : "LIVE  %H:%M:%S", &lt); }
+    else snprintf(tb, sizeof tb, "LIVE");
+    if (strcmp(lv_label_get_text(t_time), tb)) lv_label_set_text(t_time, tb);
+    lv_obj_set_style_text_color(t_time, t_replay ? lv_color_hex(0xFFC46B) : C_ACC, 0);
+    if (!now) snprintf(b, sizeof b, "Waiting for the clock (GPS or Wi-Fi): packets are recorded once it is set.");
+    else if (!st.total) snprintf(b, sizeof b, "Nothing recorded yet. Every packet heard from now on is kept for 7 days.");
+    else if (t_loading) snprintf(b, sizeof b, "Reading that day from the SD card...");
+    else snprintf(b, sizeof b, "%s · %lu packets kept%s", t_replay ? "Replay: amber = recorded packets" : "Live: new packets in blue",
+                  (unsigned long)st.total, st.sd ? " · on SD for 7 days" : " · no SD card: memory only, cleared on restart");
+    if (strcmp(lv_label_get_text(t_stat), b)) lv_label_set_text(t_stat, b);
+    blabel(t_play, t_replay && t_play_on ? LV_SYMBOL_PAUSE : LV_SYMBOL_PLAY);
+    snprintf(b, sizeof b, "%dx", SPD[t_spd]); blabel(t_speed, b);
+    blabel(t_range, t_week ? "7 d" : "24 h");
+    lv_label_set_text(t_l0, t_week ? "7 days ago" : "24 h ago");
+    lv_obj_set_style_border_color(t_live, t_replay ? C_LINE : C_ACC, 0);
+    double span = t_span(), x = t_hend ? ((t_replay ? t_ct : (double)now) - (double)(t_hend - t_span())) / span : 1.0;
+    x = x < 0 ? 0 : x > 1 ? 1 : x;
+    lv_obj_set_x(t_cur, lv_obj_get_x(t_strip) + (int)(x * (STRIP_W - 3)));
+    lv_obj_set_style_bg_color(t_cur, t_replay ? lv_color_hex(0xFFC46B) : C_ACC, 0);
+}
+static void t_tick(void) {                                     // 40 ms, from tick_cb
+    if (!t_on) return;
+    int64_t us = esp_timer_get_time(); double dt = (us - t_us) / 1e6; t_us = us; if (dt > .2) dt = .2; if (dt < 0) dt = 0;
+    static int n; n++;
+    if (t_replay) {
+        uint32_t now = now_unix();
+        if (t_play_on && !t_loading) t_ct += dt * SPD[t_spd];
+        if (!now || t_ct >= now) t_go_live();
+        else if ((uint32_t)t_ct > t_prev) {
+            static tm_rec_t r[12]; bool ld = false;
+            int k = tm_get(t_prev, (uint32_t)t_ct, r, 12, &ld);
+            t_loading = ld;
+            if (!ld) {
+                for (int i = 0; i < k; i++) if (!r[i].tx) trace(r[i].path, r[i].path_len, r[i].hash_size, true);
+                t_prev = k == 12 ? r[11].t : (uint32_t)t_ct;              // a busy second: the rest next tick
+            }
+        }
+    }
+    if (n % 6 == 0) t_fill();
+    if (n % 250 == 0) t_hist_load();                           // every 10 s
+}
+static void t_play_cb(lv_event_t *) {
+    if (!t_replay) { t_play_on = true; t_seek((double)now_unix() - 3600); }  // from live: start an hour back
+    else t_play_on = !t_play_on;
+    t_fill();
+}
+static void t_jump_cb(lv_event_t *e) {
+    double step = (intptr_t)lv_event_get_user_data(e) * (t_week ? 6 * 3600.0 : 3600.0);
+    t_seek((t_replay ? t_ct : (double)now_unix()) + step); t_fill();
+}
+static void t_speed_cb(lv_event_t *) { t_spd = (t_spd + 1) % 3; t_fill(); }
+static void t_range_cb(lv_event_t *) { t_week = !t_week; t_hist_load(); if (t_replay) t_seek(t_ct); t_fill(); }
+static void t_live_cb(lv_event_t *) { t_go_live(); t_fill(); }
+static void t_strip_cb(lv_event_t *) {
+    lv_point_t p; lv_indev_get_point(lv_indev_active(), &p);
+    lv_area_t a; lv_obj_get_coords(t_strip, &a);
+    double f = (double)(p.x - a.x1) / lv_area_get_width(&a); if (f < 0) f = 0; if (f > 1) f = 1;
+    if (!t_hend) return;
+    t_seek((double)(t_hend - t_span()) + f * t_span()); t_fill();
+}
+static void t_toggle_cb(lv_event_t *) {
+    t_on = !t_on; vis(t_bar, t_on); vis(s_help, !t_on);
+    lv_obj_set_style_border_color(s_tmbtn, t_on ? C_ACC : C_LINE, 0);
+    if (t_on) {
+        t_us = esp_timer_get_time(); t_hist_load();
+        tm_status_t st; tm_get_status(&st);
+        uint32_t now = now_unix();
+        if (now && st.total) { t_play_on = true; t_seek(fmax((double)now - 3600, (double)(st.oldest ? st.oldest : now) - 60)); }
+        else t_go_live();
+        t_fill();
+    } else t_go_live();
+}
+static lv_obj_t *tbtn(lv_obj_t *p, int x, int w, const char *t, lv_event_cb_t cb, intptr_t ud) {
+    lv_obj_t *b = button(p, x, 40, w, 46, t, cb, (void *)ud, false);
+    lv_obj_set_style_bg_color(b, lv_color_hex(0x14204A), 0); lv_obj_set_style_border_color(b, C_LINE, 0);
+    return b;
+}
+static void t_build(void) {
+    t_bar = lv_obj_create(s_ov);
+    lv_obj_set_pos(t_bar, 16, 496); lv_obj_set_size(t_bar, SW - 32, 96);
+    lv_obj_set_style_bg_color(t_bar, lv_color_hex(0x0A1230), 0); lv_obj_set_style_bg_opa(t_bar, LV_OPA_90, 0);
+    lv_obj_set_style_border_color(t_bar, C_LINE, 0); lv_obj_set_style_border_width(t_bar, 1, 0); lv_obj_set_style_radius(t_bar, 12, 0);
+    lv_obj_set_style_pad_all(t_bar, 0, 0); lv_obj_remove_flag(t_bar, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_style_shadow_color(t_bar, C_ACC, 0); lv_obj_set_style_shadow_width(t_bar, 18, 0); lv_obj_set_style_shadow_opa(t_bar, LV_OPA_20, 0);
+    lv_obj_t *k = text(t_bar, &hx_f14, lv_color_hex(0x8FB4FF), 14, 10, "TIME MACHINE"); lv_obj_set_style_text_letter_space(k, 2, 0);
+    t_time = text(t_bar, &hx_ox18, C_ACC, 176, 7, "LIVE");
+    t_stat = text(t_bar, &hx_f14, lv_color_hex(0xA9BDE6), 400, 10, ""); lv_obj_set_width(t_stat, 570); lv_label_set_long_mode(t_stat, LV_LABEL_LONG_MODE_DOTS);
+    tbtn(t_bar, 12, 56, LV_SYMBOL_PREV, t_jump_cb, -1);
+    t_play = tbtn(t_bar, 74, 64, LV_SYMBOL_PLAY, t_play_cb, 0);
+    t_speed = tbtn(t_bar, 144, 72, "300x", t_speed_cb, 0);
+    tbtn(t_bar, 222, 56, LV_SYMBOL_NEXT, t_jump_cb, 1);
+    t_strip = lv_obj_create(t_bar);
+    lv_obj_set_pos(t_strip, 292, 46); lv_obj_set_size(t_strip, STRIP_W, 34);
+    lv_obj_set_style_bg_opa(t_strip, LV_OPA_TRANSP, 0); lv_obj_set_style_border_width(t_strip, 0, 0); lv_obj_set_style_pad_all(t_strip, 0, 0);
+    lv_obj_remove_flag(t_strip, LV_OBJ_FLAG_SCROLLABLE); lv_obj_set_ext_click_area(t_strip, 10);
+    lv_obj_add_event_cb(t_strip, strip_draw, LV_EVENT_DRAW_MAIN, NULL);
+    lv_obj_add_event_cb(t_strip, t_strip_cb, LV_EVENT_PRESSED, NULL);
+    lv_obj_add_event_cb(t_strip, t_strip_cb, LV_EVENT_PRESSING, NULL);
+    t_l0 = text(t_bar, &hx_f14, lv_color_hex(0x7D8DB0), 292, 28, "");
+    text(t_bar, &hx_f14, lv_color_hex(0x7D8DB0), 292 + STRIP_W - 26, 28, "now");
+    t_cur = lv_obj_create(t_bar);
+    lv_obj_set_size(t_cur, 3, 40); lv_obj_set_y(t_cur, 42); lv_obj_set_style_radius(t_cur, 1, 0); lv_obj_set_style_border_width(t_cur, 0, 0);
+    lv_obj_set_style_shadow_width(t_cur, 10, 0); lv_obj_set_style_shadow_color(t_cur, lv_color_hex(0xFFC46B), 0);
+    lv_obj_remove_flag(t_cur, (lv_obj_flag_t)(LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE));
+    t_range = tbtn(t_bar, 864, 56, "24 h", t_range_cb, 0);
+    t_live = tbtn(t_bar, 926, 54, "LIVE", t_live_cb, 0);
+    vis(t_bar, false);
+}
+
 // ---------------- build / open ----------------
 static lv_obj_t *hbtn(lv_obj_t *p, int x, int y, int w, const char *t, lv_event_cb_t cb, intptr_t ud) {
     lv_obj_t *b = button(p, x, y, w, 48, t, cb, (void *)ud, false);
@@ -502,7 +685,7 @@ static bool build(void) {
     lv_obj_t *t = text(s_ov, &hx_f14, lv_color_hex(0x8FB4FF), 20, 14, "HOPTICS · HOLO TERRAIN · CHICO TO GALT");
     lv_obj_set_style_text_letter_space(t, 2, 0);
     s_status = text(s_ov, &hx_f14, lv_color_hex(0xA9BDE6), 20, 36, "");
-    text(s_ov, &hx_f14, lv_color_hex(0x7D8DB0), 20, 574, "Real elevation, true distances (Height 1x = true scale). Paths: line of sight within 45 km. Drag to move, pinch to zoom, twist to turn.");
+    s_help = text(s_ov, &hx_f14, lv_color_hex(0x7D8DB0), 20, 574, "Real elevation, true distances (Height 1x = true scale). Paths: line of sight within 45 km. Drag to move, pinch to zoom, twist to turn.");
     int x = SW - 144;
     hbtn(s_ov, x, 12, 128, LV_SYMBOL_CLOSE "  Close", close_cb, 0);
     hbtn(s_ov, x, 70, 60, LV_SYMBOL_PLUS, zoom_cb, 1);
@@ -514,6 +697,8 @@ static bool build(void) {
     hbtn(s_ov, x, 302, 60, LV_SYMBOL_UP, turn_cb, 3);             // tilt: look down more / toward the horizon
     hbtn(s_ov, x + 68, 302, 60, LV_SYMBOL_DOWN, turn_cb, 4);
     hbtn(s_ov, x, 360, 128, LV_SYMBOL_REFRESH "  Reset view", reset_cb, 0);
+    s_tmbtn = hbtn(s_ov, x, 418, 128, "Time Machine", t_toggle_cb, 0);
+    t_build();
     vis(s_ov, false);
     s_tm = lv_timer_create(tick_cb, 40, NULL); lv_timer_pause(s_tm);
     if (xTaskCreatePinnedToCore(task_fn, "holo", 6144, NULL, 2, &s_task, 1) != pdPASS) s_task = NULL;

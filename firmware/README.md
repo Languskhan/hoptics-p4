@@ -4,6 +4,26 @@ A native ESP-IDF MeshCore companion for the CrowPanel Advanced 10.1" (ESP32-P4 r
 
 **Status: 0.4.8-alpha.** Console with ops-overview Home, live map, My fleet, MQTT observer (LetsMesh + a custom server such as SacMesh), Wi-Fi, an HTTPS dashboard and Wi-Fi updates with rollback. 0.4.3 made the uplinks heal themselves, stopped false fleet alarms and added restart/memory diagnostics; 0.4.4 frees internal RAM (LVGL heap, MQTT outbox and UI buffers moved to PSRAM) and splits radio errors by signal strength. 0.4.5 is a review-and-polish pass: security hardening of the web dashboard, OTA and MQTT, a real Alerts page, direct-message list with unread badges, saved screen settings, and smoother lists. 0.4.6 brings the HUD look with five colour themes, message resend and heard-by, a packet "reach" view, trace and nearby-repeater tools, a 24-hour history per contact, and Alerts you can mute. 0.4.7 updates the Wi-Fi link (ESP-Hosted 2.12) and adds the Hoptics logo. 0.4.8 adds the Region page, repeater stats, a field tester, screen sleep, LVGL 9.3 and a wide security pass.
 
+### New in 0.4.28
+- **Mesh Time Machine** (Map > 3D > **Time Machine**): every packet the console hears is kept and can be replayed on the 3D terrain.
+  - **How it stores:** the last day is kept in memory, and every packet is written to the SD card once a minute (`/sd/hoptics/tm/`, one file per UTC day, the last 7 days kept). Recording starts once the clock is set from GPS or Wi-Fi.
+  - **How to use it:**
+    - **Play/pause** runs the replay at 60x, 300x or 1800x; tap the speed button to change it.
+    - **⏮ ⏭** jump an hour, or 6 hours in the 7-day view.
+    - **24 h / 7 d** switches the activity strip; tap or drag on the strip to jump.
+    - **LIVE** goes back to new packets.
+    - Replayed packets glow amber and travel their real path to you.
+- **Backup and restore** (Settings > About > **Backup**): saves everything to one `.hxb` file on the SD card, locked with your passphrase (PBKDF2-SHA256, 100,000 rounds, then AES-256-GCM).
+  - **What it holds:** settings, contacts, channels, the node identity and the Wi-Fi, MQTT, repeater and dashboard passwords. GPS positions are left out.
+  - **Getting the file:** download it, or upload one, on the web dashboard's **SD card files** list.
+  - **Restoring:** pick the backup, type its passphrase and tap **Unlock and check**. Nothing changes until you confirm. The console then restarts and writes the backup first thing, before the radio starts.
+  - **Passphrase:** without it, no one can open the backup, you included.
+- **Hoptics Link** (Settings > About > **Link**): cards for your other Hoptics boards on the same Wi-Fi. Each shows battery, uptime, RX/TX, noise floor, neighbours, radio settings and alerts.
+  - **Adding a board:** tap **Find boards**, pick a board and type the code shown into that board.
+  - **What it does:** it is read-only and signed, and it uses no radio airtime. The protocol is in [docs/hoptics-link.md](docs/hoptics-link.md).
+  - **Linux boards:** any Linux board can join with `tools/hxlink_peer.py`. Run `pair <code>` once, then `serve --name <name> --kind repeater`.
+- **Removed:** the Shack page. A ham console of its own will come later.
+
 ### What changed in 0.4.8
 - **Region page:** what every observer in the Sacramento region hears, from the CoreScope server SacMesh runs at live.sacmesh.org: summary tiles, repeaters ranked by traffic or signal (tap one for details), packets per hour over 24 h and the observer list. Fetched over HTTPS only while Wi-Fi is up, every 5 minutes while the page is open and every 30 minutes otherwise (a manual refresh at most every 30 s, longer waits after failures). It never transmits on the mesh.
 - **Repeater stats:** on a repeater in Fleet, tap the row for its node drawer (type, key, route, distance, 24-hour heard bars, last SNR) and **Repeater stats** to log in as a guest and read its battery, uptime, noise floor, packet counts and airtime. The web dashboard shows the last reading too.
@@ -80,7 +100,7 @@ Dependencies are pinned in `main/idf_component.yml`. For an offline build, put t
 Partition layout (`partitions.csv`): NVS 256 KB, two 5 MB app slots, 5.7 MB storage.
 
 ## Tests
-`test/run.sh` runs host tests under ASan/UBSan. They cover base64, hashtag channel keys and HMAC (checked against Python), the rolling airtime and channel-busy sums, the 24-hour heard history, the LoRa airtime and SNR helpers of the reach view, the Region feed parsers (saved CoreScope replies and hostile input), the repeater stats parser, the MQTT observer formats, the field test helpers, the screen sleep and night dim rules, and the vendored MeshCore receive path fed hostile PATH and TRACE packets.
+`test/run.sh` runs host tests under ASan/UBSan. They cover base64, hashtag channel keys and HMAC (checked against Python), the rolling airtime and channel-busy sums, the 24-hour heard history, the LoRa airtime and SNR helpers of the reach view, the Region feed parsers (saved CoreScope replies and hostile input), the repeater stats parser, the MQTT observer formats, the field test helpers, the screen sleep and night dim rules, and the vendored MeshCore receive path fed hostile PATH and TRACE packets. Since 0.4.28 they also cover the Time Machine record format, the backup format and encryption (PBKDF2 checked against Python), and Hoptics Link (codes, keys, hostile JSON, and an end-to-end run against `tools/hxlink_peer.py`). They need `libmbedtls-dev`.
 
 ## Uplinks and fleet status (0.4.3)
 - **Uplink self-heal:** an MQTT server that stays down for 3 minutes gets a fresh client (new DNS lookup, TLS session and login). If every server is down for 10 minutes while Wi-Fi still has an address, the Console rejoins Wi-Fi (at most once per 10 minutes).

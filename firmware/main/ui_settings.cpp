@@ -185,6 +185,10 @@ void build_settings(lv_obj_t *pg) {
     lv_obj_set_style_text_font(lv_obj_get_child(dv, 0), &hx_f16, 0); lv_obj_set_ext_click_area(dv, 4);
     lv_obj_t *up = button(c4, 412 - 128 - 136, -8, 128, 40, "Updates " LV_SYMBOL_RIGHT, [](lv_event_t *) { updates_open(); }, NULL, false);
     lv_obj_set_style_text_font(lv_obj_get_child(up, 0), &hx_f16, 0); lv_obj_set_ext_click_area(up, 4);
+    lv_obj_t *bk = button(c4, 412 - 128, 140, 128, 40, "Backup " LV_SYMBOL_RIGHT, [](lv_event_t *) { backup_open(); }, NULL, false);
+    lv_obj_set_style_text_font(lv_obj_get_child(bk, 0), &hx_f16, 0); lv_obj_set_ext_click_area(bk, 4);
+    lv_obj_t *lk = button(c4, 412 - 128 - 136, 140, 128, 40, "Link " LV_SYMBOL_RIGHT, [](lv_event_t *) { link_open(); }, NULL, false);
+    lv_obj_set_style_text_font(lv_obj_get_child(lk, 0), &hx_f16, 0); lv_obj_set_ext_click_area(lk, 4);
     s_about = text(c4, &hx_f14, C_TEXT, 0, 24, "");
     lv_obj_set_width(s_about, 412); lv_label_set_long_mode(s_about, LV_LABEL_LONG_MODE_WRAP);
 }
@@ -387,7 +391,7 @@ void settings_tick(const ui_ctx_t *c) {
         lv_textarea_set_text(s_name_ta, st.name);
     snprintf(buf, sizeof buf, "Hoptics P4 Console %s\nBoard: CrowPanel Advanced 10.1 (ESP32-P4)\n"
              "Node ID: %s\nRadio: SX1262  %.3f MHz\nBW %.1f kHz  SF%u  CR%u  TX %d dBm\n"
-             "MeshCore 75b04ef running natively on ESP-IDF\nMode: companion (does not repeat)\n\nKeys stay on this device.",
+             "MeshCore 75b04ef running natively on ESP-IDF\nMode: companion (does not repeat)",
              esp_app_get_description()->version, st.pub_hex, st.freq, st.bw, st.sf, st.cr, st.tx_power);
     set_text_if(s_about, buf);
 }

@@ -64,6 +64,7 @@
 
 #include "board.h"
 #include "node.h"
+#include "tm.h"
 #include "mqtt_obs.h"
 #include "repstat.h"   // [R]
 #include "fieldtest.h"   // [FT]
@@ -550,6 +551,7 @@ private:
         s_pkts[s_pkt_head] = p; s_pkt_head = (s_pkt_head + 1) % HX_PKT_HIST; if (s_pkt_count < HX_PKT_HIST) s_pkt_count++;
         bump();
         xSemaphoreGive(s_lock);
+        if (s_st.clock_set) tm_add(&p, getRTCClock()->getCurrentTime());   // Time Machine (copies only, never waits)
     }
 
 public:

@@ -10,7 +10,7 @@ tap 784 395
 expect_text Firmware updates
 tap 150 265
 wait 300
-expect_text 0.4.28-alpha
+expect_text 0.4.29-alpha
 expect_text Download
 shot updates
 tap 395 265
