@@ -47,6 +47,29 @@ int main() {
         ar_snap_t t; memset(&t, 0, sizeof t); run(m, w, &t);
         CHECK(t.al_n <= AR_N && t.q_n <= AR_N && t.f_n <= AR_N, "bounds");
     }
+    // HF conditions (hamqsl): NUL-terminated copy, as the device's buffer is
+    {
+        std::string x = load("hamqsl.xml"); ar_snap_t t; memset(&t, 0, sizeof t);
+        CHECK(ar_parse_hf(x.c_str(), x.size(), &t) && t.sfi == 89 && t.ssn == 30 && t.a_idx == 7 && t.k_idx == 1, "hf numbers %d %d %d %d", t.sfi, t.ssn, t.a_idx, t.k_idx);
+        CHECK(!strcmp(t.xray, "B2.8") && !strcmp(t.geomag, "VR QUIET") && !strcmp(t.noise, "S0-S1"), "hf text '%s' '%s' '%s'", t.xray, t.geomag, t.noise);
+        CHECK(t.day[0] == 2 && t.day[1] == 2 && t.day[2] == 1 && t.day[3] == 1 && t.night[0] == 3 && t.night[1] == 2 && t.night[3] == 1, "hf bands");
+        const char *bad2[] = {"", "<solardata>", "<solardata><solarflux>99999</solarflux></solardata>", "<solardata><solarflux>"};
+        for (const char *b : bad2) { ar_snap_t u; memset(&u, 0, sizeof u); CHECK(!ar_parse_hf(b, strlen(b), &u), "hf junk '%s'", b); }
+        srand(11);
+        for (int i = 0; i < 4000; i++) {
+            std::string m = x; for (int k = 0; k < 1 + rand() % 8; k++) m[rand() % m.size()] = (char)(1 + rand() % 255);
+            if (rand() % 4 == 0) m.resize(rand() % m.size());
+            ar_snap_t u; memset(&u, 0, sizeof u); ar_parse_hf(m.c_str(), m.size(), &u);
+            CHECK(strlen(u.xray) < sizeof u.xray && strlen(u.geomag) < sizeof u.geomag, "hf bounds");
+        }
+    }
+    // Maidenhead grid: Orangevale-ish CM98jq; known points
+    { char g[7];
+      CHECK(ar_grid(38.6785, -121.2258, g) && !strcmp(g, "CM98jq"), "grid %s", g);
+      CHECK(ar_grid(0, 0, g) && !strcmp(g, "JJ00aa"), "grid0 %s", g);
+      CHECK(ar_grid(51.4769, -0.0005, g) && !strcmp(g, "IO91xl"), "greenwich %s", g);
+      CHECK(ar_grid(90, 180, g) && !strcmp(g, "RR99xx"), "corner %s", g);
+      CHECK(!ar_grid(NAN, 0, g) && !ar_grid(91, 0, g), "grid bad"); }
     if (fails) { printf("area_test: %d failure(s)\n", fails); return 1; }
     printf("area_test: all passed\n"); return 0;
 }

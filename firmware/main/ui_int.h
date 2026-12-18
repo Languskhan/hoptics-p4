@@ -166,7 +166,9 @@ void ui_trace_contact(const uint8_t pub6[6]);  // opens the trace view and sends
 void radioset_build(lv_obj_t *scr); void radioset_open(void);
 void tones_build(lv_obj_t *scr); void tones_open(void);
 void area_build(lv_obj_t *scr); void area_open(void); void area_tick(void);   // ui_area.cpp
-void devices_build(lv_obj_t *scr); void devices_open(void); void devices_tick(void);   // ui_devices.cpp           // ui_tones.cpp: notification tones pop-up + editor   // ui_radioset.cpp: radio presets pop-up
+void devices_build(lv_obj_t *scr); void devices_open(void); void devices_tick(void);
+void shack_build(lv_obj_t *scr); void shack_open(void); void shack_tick(void);         // ui_shack.cpp: Shack page
+void updates_build(lv_obj_t *scr); void updates_open(void); void updates_tick(void);   // ui_shack.cpp: firmware updates from GitHub   // ui_devices.cpp           // ui_tones.cpp: notification tones pop-up + editor   // ui_radioset.cpp: radio presets pop-up
 void ui_discover_open(void);                   // opens "who hears me": asks nearby repeaters (max once a minute)
 // ==== [/B] ====
 // ==== [R] region feed (ui_region.cpp; data from region.cpp) ====

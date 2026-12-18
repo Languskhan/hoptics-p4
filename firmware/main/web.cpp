@@ -10,6 +10,11 @@
 //  - Updates: the image must be a Hoptics P4 app for this chip; ESP-IDF checks its hash; then a person must
 //    tap Install on the touch screen. The bootloader rolls back if the new app never confirms itself.
 #include <string.h>
+#include <ctype.h>
+#include "esp_vfs_fat.h"
+#include <unistd.h>
+#include <sys/stat.h>
+#include <dirent.h>
 #include <stdio.h>
 #include <stdarg.h>
 #include <math.h>
@@ -26,6 +31,8 @@
 #include "esp_app_format.h"
 #include "esp_ota_ops.h"
 #include "esp_https_server.h"
+#include "esp_http_client.h"
+#include "esp_crt_bundle.h"
 #include "nvs.h"
 #include "mbedtls/pk.h"
 #include "mbedtls/ecp.h"
@@ -616,6 +623,203 @@ static esp_err_t h_ota(httpd_req_t *r) {
     return send_json(r, NULL, "{\"ok\":true,\"msg\":\"Uploaded and checked. Tap Install on the device screen to finish.\"}");
 }
 
+// ==== SD card files: one folder (/sd/files), listed, downloaded, uploaded and deleted from the dashboard ====
+// Names: 1-48 of A-Z a-z 0-9 . _ -, not starting with a dot, no "..": no path can get through. Uploads land in a
+// temporary file and replace the target only once complete. Upload and delete need the session and the
+// dashboard's own header (no cross-site posts), like every other change.
+#define SD_DIR "/sd/files"
+#define SD_PART SD_DIR "/.upload.part"
+#define SD_MAX (32u * 1024 * 1024)
+static bool sd_name_ok(const char *n) {
+    size_t k = strlen(n);
+    if (k < 1 || k > 48 || n[0] == '.' || strstr(n, "..")) return false;
+    for (const char *p = n; *p; p++) if (!(isalnum((unsigned char)*p) || *p == '.' || *p == '_' || *p == '-')) return false;
+    return true;
+}
+static bool sd_query_name(httpd_req_t *r, char *name, size_t n) {
+    char q[96];
+    return httpd_req_get_url_query_str(r, q, sizeof q) == ESP_OK && httpd_query_key_value(q, "name", name, n) == ESP_OK && sd_name_ok(name);
+}
+static void sd_dir(void) { struct stat st; if (stat(SD_DIR, &st) != 0) mkdir(SD_DIR, 0775); }
+static esp_err_t h_sd_list(httpd_req_t *r) {
+    if (!session_ok(r)) return deny(r);
+    char *b = (char *)heap_caps_malloc(8192, MALLOC_CAP_SPIRAM);
+    if (!b) return send_json(r, "503 Service Unavailable", "{}");
+    jb_t j = {b, 8192, 0}; b[0] = 0;
+    bool sd = hw_sd_ok();
+    uint64_t tot = 0, fr = 0; if (sd) esp_vfs_fat_info("/sd", &tot, &fr);
+    jp(&j, "{\"sd\":%s,\"free\":%llu,\"files\":[", sd ? "true" : "false", (unsigned long long)fr);
+    if (sd) {
+        sd_dir();
+        DIR *d = opendir(SD_DIR); int n = 0;
+        for (struct dirent *e; d && (e = readdir(d)) && n < 100;) {
+            if (e->d_type == DT_DIR || !sd_name_ok(e->d_name)) continue;
+            char path[300]; snprintf(path, sizeof path, SD_DIR "/%s", e->d_name);
+            struct stat st; if (stat(path, &st) != 0) continue;
+            jp(&j, "%s{\"name\":", n++ ? "," : ""); js(&j, e->d_name); jp(&j, ",\"size\":%lu}", (unsigned long)st.st_size);
+        }
+        if (d) closedir(d);
+    }
+    jp(&j, "]}");
+    esp_err_t e = j.o + 1 < 8192 ? send_json(r, NULL, b) : send_json(r, "503 Service Unavailable", "{}");
+    free(b); return e;
+}
+static esp_err_t h_sd_get(httpd_req_t *r) {
+    if (!session_ok(r)) return deny(r);
+    char name[52]; if (!sd_query_name(r, name, sizeof name)) return send_json(r, "400 Bad Request", "{\"ok\":false}");
+    char path[80]; snprintf(path, sizeof path, SD_DIR "/%s", name);
+    FILE *fp = hw_sd_ok() ? fopen(path, "rb") : NULL;
+    if (!fp) return send_json(r, "404 Not Found", "{\"ok\":false}");
+    char *buf = (char *)heap_caps_malloc(8192, MALLOC_CAP_SPIRAM);
+    if (!buf) { fclose(fp); return send_json(r, "503 Service Unavailable", "{}"); }
+    sec_headers(r); httpd_resp_set_type(r, "application/octet-stream");
+    char cd[96]; snprintf(cd, sizeof cd, "attachment; filename=\"%s\"", name); httpd_resp_set_hdr(r, "Content-Disposition", cd);
+    esp_err_t e = ESP_OK; size_t k;
+    while ((k = fread(buf, 1, 8192, fp)) > 0) if ((e = httpd_resp_send_chunk(r, buf, (ssize_t)k)) != ESP_OK) break;
+    if (e == ESP_OK && ferror(fp)) e = ESP_FAIL;
+    fclose(fp); free(buf);
+    if (e == ESP_OK) e = httpd_resp_send_chunk(r, NULL, 0);
+    return e;
+}
+static volatile bool s_sd_busy;
+static esp_err_t h_sd_up(httpd_req_t *r) {
+    if (!session_ok(r) || !post_ok(r)) return deny(r);
+    char name[52]; if (!sd_query_name(r, name, sizeof name)) return reply_close(r, "400 Bad Request", "{\"ok\":false,\"msg\":\"Use a plain file name: letters, digits, dot, dash, underscore\"}");
+    if (!hw_sd_ok()) return reply_close(r, "409 Conflict", "{\"ok\":false,\"msg\":\"No SD card in the device\"}");
+    size_t total = r->content_len;
+    uint64_t tot = 0, fr = 0; esp_vfs_fat_info("/sd", &tot, &fr);
+    if (total < 1 || total > SD_MAX) return reply_close(r, "413 Payload Too Large", "{\"ok\":false,\"msg\":\"Files up to 32 MB\"}");
+    if (total + 1024 * 1024 > fr) return reply_close(r, "507 Insufficient Storage", "{\"ok\":false,\"msg\":\"Not enough free space on the SD card\"}");
+    xSemaphoreTake(s_lock, portMAX_DELAY); bool busy = s_sd_busy; s_sd_busy = true; xSemaphoreGive(s_lock);
+    if (busy) return reply_close(r, "409 Conflict", "{\"ok\":false,\"msg\":\"Another upload is running\"}");
+    sd_dir();
+    const char *fail = NULL;
+    FILE *fp = fopen(SD_PART, "wb");
+    char *buf = (char *)heap_caps_malloc(16384, MALLOC_CAP_SPIRAM);
+    if (!fp || !buf) fail = "Could not write to the SD card";
+    size_t done = 0; int64_t stall = 0;
+    while (!fail && done < total) {
+        size_t w = total - done < 16384 ? total - done : 16384;
+        int k = httpd_req_recv(r, buf, w);
+        if (k == HTTPD_SOCK_ERR_TIMEOUT) {
+            int64_t now = esp_timer_get_time(); if (!stall) stall = now;
+            if (now - stall < 30000000) { vTaskDelay(pdMS_TO_TICKS(20)); continue; }
+            fail = "Upload stalled for 30 s"; break;
+        }
+        if (k <= 0) { fail = "Upload interrupted"; break; }
+        stall = 0;
+        if (fwrite(buf, 1, (size_t)k, fp) != (size_t)k) { fail = "SD card write failed"; break; }
+        done += k;
+    }
+    if (fp && fclose(fp) != 0 && !fail) fail = "SD card write failed";
+    free(buf);
+    char path[80]; snprintf(path, sizeof path, SD_DIR "/%s", name);
+    if (!fail) { unlink(path); if (rename(SD_PART, path) != 0) fail = "Could not save the file"; }   // FAT: rename can't replace
+    if (fail) unlink(SD_PART);
+    s_sd_busy = false;
+    if (fail) {
+        char out[120]; jb_t j = {out, sizeof out, 0}; out[0] = 0; jp(&j, "{\"ok\":false,\"msg\":"); js(&j, fail); jp(&j, "}");
+        esp_err_t e = send_json(r, "400 Bad Request", out); return done < total ? ESP_FAIL : e;
+    }
+    ESP_LOGI(TAG, "SD upload %s (%u bytes)", name, (unsigned)total);
+    return send_json(r, NULL, "{\"ok\":true,\"msg\":\"Saved to the SD card\"}");
+}
+static esp_err_t h_sd_del(httpd_req_t *r) {
+    if (!session_ok(r) || !post_ok(r)) return deny(r);
+    char name[52]; if (!sd_query_name(r, name, sizeof name)) return send_json(r, "400 Bad Request", "{\"ok\":false}");
+    char path[80]; snprintf(path, sizeof path, SD_DIR "/%s", name);
+    if (!hw_sd_ok() || unlink(path) != 0) return send_json(r, "404 Not Found", "{\"ok\":false,\"msg\":\"Not found\"}");
+    return send_json(r, NULL, "{\"ok\":true}");
+}
+
+// ---------------- update fetched by the device itself (Settings > Updates) ----------------
+// Same slot, same checks and same on-screen Install as an upload, plus: HTTPS with the certificate bundle, and the
+// whole image must match the SHA-256 published beside it in the release. Runs in the caller's (background) task.
+extern "C" bool web_ota_fetch(const char *url, const char *sha_hex, char *why, size_t wn) {
+    lock_init();
+    uint8_t want[32];
+    if (!sha_hex || strlen(sha_hex) < 64) { snprintf(why, wn, "No checksum in the release"); return false; }
+    for (int i = 0; i < 32; i++) {
+        unsigned v; char b[3] = {sha_hex[2 * i], sha_hex[2 * i + 1], 0};
+        if (!isxdigit((unsigned char)b[0]) || !isxdigit((unsigned char)b[1]) || sscanf(b, "%2x", &v) != 1) { snprintf(why, wn, "Bad checksum in the release"); return false; }
+        want[i] = (uint8_t)v;
+    }
+    if (strncmp(url, "https://", 8)) { snprintf(why, wn, "Not an HTTPS link"); return false; }
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    bool busy = s_ota.state == OTA_RECEIVING || s_ota.state == OTA_CONFIRM || s_ota.state == OTA_INSTALLING;
+    if (!busy) { memset(&s_ota, 0, sizeof s_ota); s_ota.state = OTA_RECEIVING; }
+    xSemaphoreGive(s_lock);
+    if (busy) { snprintf(why, wn, "An update is already in progress"); return false; }
+
+    const char *fail = NULL;
+    const esp_partition_t *part = esp_ota_get_next_update_partition(NULL);
+    esp_ota_img_states_t ps; const esp_partition_t *run = esp_ota_get_running_partition();
+    if (!part) fail = "No update slot";
+    else if (run && esp_ota_get_state_partition(run, &ps) == ESP_OK && ps == ESP_OTA_IMG_PENDING_VERIFY) fail = "New version still being checked: try again in 2 minutes";
+    const size_t CAP = 16384;
+    uint8_t *buf = fail ? NULL : (uint8_t *)heap_caps_malloc(CAP, MALLOC_CAP_SPIRAM);
+    if (!fail && !buf) fail = "Out of memory";
+    esp_http_client_handle_t h = NULL;
+    if (!fail) {
+        esp_http_client_config_t c = {};
+        c.url = url; c.timeout_ms = 15000; c.crt_bundle_attach = esp_crt_bundle_attach; c.buffer_size = 4096; c.buffer_size_tx = 1024;
+        c.max_redirection_count = 4;                         // GitHub sends release files from its download host
+        c.user_agent = "HopticsP4-updater";
+        h = esp_http_client_init(&c);
+        if (!h) fail = "Out of memory";
+    }
+    int64_t total = 0;
+    if (!fail) {
+        int st = 0;
+        for (int hop = 0; hop < 5; hop++) {                  // follow redirects ourselves (streaming read)
+            if (esp_http_client_open(h, 0) != ESP_OK) { fail = "Could not reach the download"; break; }
+            total = esp_http_client_fetch_headers(h); st = esp_http_client_get_status_code(h);
+            if (st == 301 || st == 302 || st == 303 || st == 307 || st == 308) { esp_http_client_set_redirection(h); esp_http_client_close(h); continue; }
+            break;
+        }
+        if (!fail && st != 200) fail = "Download refused by the server";
+        else if (!fail && (total < (int64_t)HDR_NEED || total > (int64_t)part->size)) fail = "File size is wrong for a Hoptics P4 app";
+    }
+    esp_ota_handle_t oh = 0; bool begun = false;
+    mbedtls_sha256_context sc; mbedtls_sha256_init(&sc); mbedtls_sha256_starts(&sc, 0);
+    size_t done = 0, have = 0; char ver[32] = "";
+    while (!fail && done < (size_t)total) {
+        size_t w = CAP - have; if (w > (size_t)total - done) w = (size_t)total - done;
+        int k = esp_http_client_read(h, (char *)buf + have, (int)w);
+        if (k <= 0) { fail = "Download interrupted"; break; }
+        mbedtls_sha256_update(&sc, buf + have, (size_t)k);
+        have += k; done += k;
+        if (!begun) {
+            if (have < HDR_NEED && done < (size_t)total) continue;
+            if ((fail = check_header(buf, ver, sizeof ver))) break;
+            if (esp_ota_begin(part, OTA_WITH_SEQUENTIAL_WRITES, &oh) != ESP_OK) { fail = "Could not start the update"; break; }
+            begun = true;
+            xSemaphoreTake(s_lock, portMAX_DELAY); strlcpy(s_ota.version, ver, sizeof s_ota.version); xSemaphoreGive(s_lock);
+        }
+        if (have == CAP || done == (size_t)total) {
+            if (esp_ota_write(oh, buf, have) != ESP_OK) { fail = "Flash write failed"; break; }
+            have = 0;
+            xSemaphoreTake(s_lock, portMAX_DELAY); s_ota.pct = (int)(100.0 * done / total); xSemaphoreGive(s_lock);
+        }
+    }
+    uint8_t got[32]; mbedtls_sha256_finish(&sc, got); mbedtls_sha256_free(&sc);
+    if (!fail && memcmp(got, want, 32)) fail = "Checksum doesn't match the release";
+    if (!fail && begun) {
+        esp_err_t e = esp_ota_end(oh); begun = false;
+        if (e == ESP_ERR_OTA_VALIDATE_FAILED) fail = "Image check failed (corrupt or wrong file)";
+        else if (e != ESP_OK) fail = "Could not finish the update";
+    }
+    if (begun) esp_ota_abort(oh);
+    if (h) { esp_http_client_close(h); esp_http_client_cleanup(h); }
+    free(buf);
+    if (fail) { ota_set(OTA_FAILED, fail); snprintf(why, wn, "%s", fail); ESP_LOGW(TAG, "device update rejected: %s", fail); return false; }
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    s_ota_part = part; s_ota.pct = 100; s_ota.state = OTA_CONFIRM; s_ota_deadline = esp_timer_get_time() + 5LL * 60 * 1000000;
+    xSemaphoreGive(s_lock);
+    ESP_LOGI(TAG, "update %s downloaded and checked, waiting for on-screen confirmation", ver);
+    return true;
+}
+
 // ---------------- TLS identity ----------------
 static bool make_cert(char *crt, size_t crt_n, char *key, size_t key_n) {
     mbedtls_pk_context pk; mbedtls_pk_init(&pk);
@@ -691,7 +895,7 @@ extern "C" void web_start(void) {
     httpd_ssl_config_t cf = HTTPD_SSL_CONFIG_DEFAULT();
     cf.servercert = (const uint8_t *)crt; cf.servercert_len = strlen(crt) + 1;
     cf.prvtkey_pem = (const uint8_t *)key; cf.prvtkey_len = strlen(key) + 1;
-    cf.httpd.max_uri_handlers = 17;     // [FT] +2, radio +2
+    cf.httpd.max_uri_handlers = 21;     // [FT] +2, radio +2, SD files +4
     cf.httpd.max_open_sockets = 4;
     cf.httpd.lru_purge_enable = true;    // idle connections can't hold every slot; an upload is always the most recent activity
     cf.httpd.stack_size = 12288;
@@ -709,8 +913,10 @@ extern "C" void web_start(void) {
         {"/api/mqtt", HTTP_GET, h_mqtt_get, false}, {"/api/tile", HTTP_GET, h_tile, false}, {"/api/mqtt", HTTP_POST, h_mqtt_post, true},
         {"/api/ft", HTTP_GET, h_ft_list, false}, {"/api/ft/file", HTTP_GET, h_ft_file, false},   // [FT]
         {"/api/radio", HTTP_GET, h_radio_get, false}, {"/api/radio", HTTP_POST, h_radio_post, true},
+        {"/api/sd", HTTP_GET, h_sd_list, false}, {"/api/sd/file", HTTP_GET, h_sd_get, false},
+        {"/api/sd/up", HTTP_POST, h_sd_up, true}, {"/api/sd/del", HTTP_POST, h_sd_del, false},
     };
-    static_assert(sizeof U / sizeof U[0] <= 17, "raise max_uri_handlers");
+    static_assert(sizeof U / sizeof U[0] <= 21, "raise max_uri_handlers");
     bool all = true;
     for (size_t i = 0; i < sizeof U / sizeof U[0]; i++) {
         httpd_uri_t u = {}; u.uri = U[i].uri; u.method = U[i].m;

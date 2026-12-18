@@ -357,9 +357,21 @@ extern "C" bool area_get(ar_snap_t *o) {
     o->q[1] = { 4.1f, 39.24f, -120.18f, 132, "10 km S of Truckee, CA", now_unix() - 7200 };
     o->f_ok = true; o->f_n = 1; o->f[0] = { 4200, 39.0f, -120.5f, 96, 35, "Ridge Fire", now_unix() - 86400 };
     o->kp_ok = true; o->kp = 1.3f; o->kp_max24 = 3.7f;
+    o->hf_ok = true; o->sfi = 89; o->ssn = 30; o->a_idx = 7; o->k_idx = 1; strcpy(o->xray, "B2.8"); strcpy(o->geomag, "VR QUIET"); strcpy(o->noise, "S0-S1");
+    { const uint8_t d[4] = {2, 2, 1, 1}, n[4] = {3, 2, 1, 1}; memcpy(o->day, d, 4); memcpy(o->night, n, 4); }
     return true;
 }
 extern "C" void area_get_status(ar_status_t *o) { memset(o, 0, sizeof *o); o->on = s_ar_on; o->wifi = true; o->version = s_ar_on ? 1 : 2; snprintf(o->where, sizeof o->where, "your GPS"); }
 extern "C" uint32_t area_version(void) { return s_ar_on ? 1 : 2; }
 extern "C" int area_refresh(void) { sim_note("area_refresh()"); return s_ar_on ? 0 : -1; }
 extern "C" void area_set_on(bool on) { s_ar_on = on; sim_note("area_set_on(%d)", on); }
+
+// ---- device updates (upd.cpp): a release one version ahead ----
+#include "upd.h"
+static upd_status_t s_upd;
+extern "C" void upd_get(upd_status_t *o) { *o = s_upd; }
+extern "C" bool upd_check(void) {
+    memset(&s_upd, 0, sizeof s_upd); s_upd.state = UPD_FOUND; strcpy(s_upd.latest, "0.4.26-alpha"); strcpy(s_upd.date, "2026-12-18");
+    s_upd.pre = true; s_upd.newer = true; s_upd.size = 4540000; strcpy(s_upd.msg, "A different version is available"); return true;
+}
+extern "C" bool upd_download(void) { s_upd.state = UPD_READY; strcpy(s_upd.msg, "Downloaded and checked. Tap Install to finish."); return true; }

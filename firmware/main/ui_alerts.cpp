@@ -199,6 +199,7 @@ void build_alerts(lv_obj_t *pg) {
     lv_obj_set_style_text_font(lv_obj_get_child(al_unmute, 0), &hx_f16, 0);
     lv_obj_add_flag(al_unmute, LV_OBJ_FLAG_HIDDEN);
     lv_obj_t *ad = button(pg, CONTENT_W - 12 - 140 - 10 - 160, 6, 160, 44, LV_SYMBOL_EYE_OPEN " Area desk", [](lv_event_t *) { area_open(); }, NULL, false);
+    button(pg, CONTENT_W - 12 - 140 - 10 - 160 - 10 - 120, 6, 120, 44, "Shack", [](lv_event_t *) { shack_open(); }, NULL, false);
     lv_obj_set_style_text_font(lv_obj_get_child(ad, 0), &hx_f16, 0);
 
     al_list = lv_obj_create(pg);

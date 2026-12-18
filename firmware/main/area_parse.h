@@ -6,6 +6,8 @@
 #include <stdbool.h>
 #include <string.h>
 #include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
 #include "cJSON.h"
 #include "region_parse.h"
 
@@ -19,6 +21,8 @@ typedef struct {
     ar_quake_t q[AR_N]; int q_n; bool q_ok;
     ar_fire_t f[AR_N]; int f_n; bool f_ok;
     float kp, kp_max24; int64_t kp_t; bool kp_ok;
+    // HF conditions (hamqsl.com, N0NBH): band rows 80-40, 30-20, 17-15, 12-10; cond 0 unknown, 1 poor, 2 fair, 3 good
+    int sfi, ssn, a_idx, k_idx; char xray[8], geomag[24], noise[12]; uint8_t day[4], night[4]; bool hf_ok;
     double lat, lon;                     // the point these are for (rounded)
     int64_t updated;                     // unix time of the last good refresh (0: unknown)
 } ar_snap_t;
@@ -140,6 +144,55 @@ static inline bool ar_parse_kp(const char *buf, size_t len, ar_snap_t *s) {
     return true;
 }
 // "G" storm level from Kp (NOAA scale): 0 below 5, G1 at 5 .. G5 at 9
+// Text between <tag> and </tag> (first match, after 'from'), trimmed, copied printable-ASCII only. False if absent.
+static inline bool ar_xml(const char *b, const char *from, const char *tag, char *out, size_t n) {
+    char o[24], c[24]; snprintf(o, sizeof o, "<%s>", tag); snprintf(c, sizeof c, "</%s>", tag);
+    const char *p = strstr(from ? from : b, o); if (!p) return false; p += strlen(o);
+    const char *e = strstr(p, c); if (!e || e - p > 200) return false;
+    while (p < e && *p == ' ') p++;
+    while (e > p && e[-1] == ' ') e--;
+    size_t k = 0; for (; p < e && k + 1 < n; p++) if (*p >= 0x20 && *p < 0x7F && *p != '<' && *p != '>') out[k++] = *p;
+    out[k] = 0; return true;
+}
+static inline uint8_t ar_cond(const char *s) { return !strncmp(s, "Good", 4) ? 3 : !strncmp(s, "Fair", 4) ? 2 : !strncmp(s, "Poor", 4) ? 1 : 0; }
+// www.hamqsl.com/solarxml.php. Needs the buffer NUL-terminated (len bytes + 0).
+static inline bool ar_parse_hf(const char *buf, size_t len, ar_snap_t *s) {
+    if (!buf || !len || buf[len] != 0 || !strstr(buf, "<solardata>")) return false;
+    char t[24];
+    s->sfi = ar_xml(buf, NULL, "solarflux", t, sizeof t) ? atoi(t) : -1;
+    s->ssn = ar_xml(buf, NULL, "sunspots", t, sizeof t) ? atoi(t) : -1;
+    s->a_idx = ar_xml(buf, NULL, "aindex", t, sizeof t) ? atoi(t) : -1;
+    s->k_idx = ar_xml(buf, NULL, "kindex", t, sizeof t) ? atoi(t) : -1;
+    if (s->sfi < 0 || s->sfi > 1000 || s->k_idx < -1 || s->k_idx > 9) return false;
+    if (!ar_xml(buf, NULL, "xray", s->xray, sizeof s->xray)) s->xray[0] = 0;
+    if (!ar_xml(buf, NULL, "geomagfield", s->geomag, sizeof s->geomag)) s->geomag[0] = 0;
+    if (!ar_xml(buf, NULL, "signalnoise", s->noise, sizeof s->noise)) s->noise[0] = 0;
+    static const char *const BAND[4] = {"80m-40m", "30m-20m", "17m-15m", "12m-10m"};
+    const char *cc = strstr(buf, "<calculatedconditions>"), *ce = cc ? strstr(cc, "</calculatedconditions>") : NULL;
+    memset(s->day, 0, 4); memset(s->night, 0, 4);
+    for (const char *p = cc; p && ce && (p = strstr(p, "<band ")) && p < ce; p++) {
+        const char *gt = strchr(p, '>'); if (!gt || gt > ce) break;
+        for (int i = 0; i < 4; i++) {
+            char nm[32]; snprintf(nm, sizeof nm, "name=\"%s\"", BAND[i]);
+            const char *q = strstr(p, nm); if (!q || q > gt) continue;
+            bool night = strstr(p, "time=\"night\"") && strstr(p, "time=\"night\"") < gt;
+            (night ? s->night : s->day)[i] = ar_cond(gt + 1);
+        }
+    }
+    s->hf_ok = true; return true;
+}
 static inline int ar_g(float kp) { return kp >= 9 ? 5 : kp >= 8 ? 4 : kp >= 7 ? 3 : kp >= 6 ? 2 : kp >= 5 ? 1 : 0; }
 // Location shared with the feeds, rounded to 0.1 degree (about 11 km): enough for nearby alerts, not your house.
 static inline double ar_round1(double v) { return round(v * 10) / 10; }
+
+// Maidenhead locator, 6 characters (e.g. CM98jq). False for an impossible position.
+static inline bool ar_grid(double lat, double lon, char out[7]) {
+    if (!(lat >= -90 && lat <= 90 && lon >= -180 && lon <= 180)) return false;
+    double x = lon + 180, y = lat + 90; if (x >= 360) x = 359.9999999; if (y >= 180) y = 179.9999999;
+    out[0] = (char)('A' + (int)(x / 20)); out[1] = (char)('A' + (int)(y / 10));
+    x = fmod(x, 20); y = fmod(y, 10);
+    out[2] = (char)('0' + (int)(x / 2)); out[3] = (char)('0' + (int)y);
+    x = fmod(x, 2); y = fmod(y, 1);
+    out[4] = (char)('a' + (int)(x * 12)); out[5] = (char)('a' + (int)(y * 24)); out[6] = 0;
+    return true;
+}

@@ -52,6 +52,11 @@ static const char WEB_INDEX[] = R"HX(<!doctype html>
   <button id="ft_r">Refresh</button> <span id="ft_m" class="msg"></span>
   <table><thead><tr><th>File</th><th>Size</th><th></th></tr></thead><tbody id="ft"></tbody></table>
  </div>
+ <div class="card"><h3>SD card files</h3>
+  <p>Files in the <code>files</code> folder of the device's SD card. Names: letters, digits, dot, dash and underscore; up to 32 MB each.</p>
+  <input id="sd_f" type="file"> <button id="sd_up">Upload</button> <button id="sd_r">Refresh</button> <progress id="sd_p" max="100" value="0" hidden></progress> <span id="sd_m" class="msg"></span>
+  <table><thead><tr><th>File</th><th>Size</th><th></th></tr></thead><tbody id="sd"></tbody></table>
+ </div>
  <div class="card"><h3>Live packets</h3><table><thead><tr><th>Age</th><th>Dir</th><th>Type</th><th>Hops</th><th>Via</th><th>RSSI</th><th>SNR</th><th>Bytes</th></tr></thead><tbody id="pk"></tbody></table></div>
  <div class="card"><h3>Contacts</h3><table><thead><tr><th>Name</th><th>Type</th><th>Hops</th><th>Heard</th><th>Repeater stats</th></tr></thead><tbody id="ct"></tbody></table></div>
 </section>
@@ -78,7 +83,7 @@ const $=id=>document.getElementById(id);
 const H={'X-Hoptics':'1'};
 let timer=null,busy=false,inst=null,last=null;   // inst: an update waiting for its restart; last: previous status
 function show(logged){$('login').hidden=logged;$('dash').hidden=!logged;$('logout').hidden=!logged;
- if(logged&&!timer){tick();mload();rload();ftload();timer=setInterval(tick,2000);} if(!logged&&timer){clearInterval(timer);timer=null;}}
+ if(logged&&!timer){tick();mload();rload();ftload();sdload();timer=setInterval(tick,2000);} if(!logged&&timer){clearInterval(timer);timer=null;}}
 function row(tb,cells){const tr=document.createElement('tr');for(const c of cells){const td=document.createElement('td');td.textContent=c??'-';tr.appendChild(td);}tb.appendChild(tr);}
 function dur(s){return s<3600?Math.floor(s/60)+'m':s<172800?Math.floor(s/3600)+'h':Math.floor(s/86400)+'d';}
 function rs(x){if(!x)return'';const p=[];if(x.mv)p.push((x.mv/1000).toFixed(2)+' V');p.push('up '+dur(x.up));if(x.noise)p.push('noise '+x.noise);
@@ -174,5 +179,24 @@ async function ftload(){const r=await fetch('/api/ft',{cache:'no-store'}).catch(
   const l=document.createElement('a');l.href='/api/ft/file?name='+encodeURIComponent(f.name);l.download=f.name;l.textContent='Download CSV';c.appendChild(l);
   tr.append(a,b,c);tb.appendChild(tr);}}
 $('ft_r').addEventListener('click',ftload);
+function sz(n){return n<1024?n+' B':n<1048576?Math.round(n/1024)+' KB':(n/1048576).toFixed(1)+' MB';}
+async function sdload(){const r=await fetch('/api/sd',{cache:'no-store'}).catch(()=>null);const tb=$('sd');tb.replaceChildren();
+ const j=r&&r.ok?await r.json().catch(()=>null):null;
+ if(!j||!Array.isArray(j.files)){$('sd_m').textContent='Could not read the list.';return;}
+ $('sd_m').textContent=!j.sd?'No SD card in the device.':((j.files.length?'':'No files yet. ')+sz(j.free)+' free');
+ for(const f of j.files){const tr=document.createElement('tr');const a=document.createElement('td'),b=document.createElement('td'),c=document.createElement('td');
+  a.textContent=f.name;b.textContent=sz(f.size);
+  const l=document.createElement('a');l.href='/api/sd/file?name='+encodeURIComponent(f.name);l.download=f.name;l.textContent='Download';
+  const d=document.createElement('button');d.textContent='Delete';d.addEventListener('click',async()=>{if(!confirm('Delete '+f.name+' from the SD card?'))return;
+   await fetch('/api/sd/del?name='+encodeURIComponent(f.name),{method:'POST',headers:{'X-Hoptics':'1'}}).catch(()=>null);sdload();});
+  c.append(l,' ',d);tr.append(a,b,c);tb.appendChild(tr);}}
+$('sd_r').addEventListener('click',sdload);
+$('sd_up').addEventListener('click',()=>{const f=$('sd_f').files[0];if(!f){$('sd_m').textContent='Choose a file first.';return;}
+ if(!/^[A-Za-z0-9_-][A-Za-z0-9._-]{0,47}$/.test(f.name)||f.name.includes('..')){$('sd_m').textContent='Rename the file: letters, digits, dot, dash, underscore (48 max).';return;}
+ const x=new XMLHttpRequest();x.open('POST','/api/sd/up?name='+encodeURIComponent(f.name));x.setRequestHeader('X-Hoptics','1');x.setRequestHeader('Content-Type','application/octet-stream');
+ const pr=$('sd_p');pr.hidden=false;pr.value=0;$('sd_up').disabled=true;
+ x.upload.onprogress=e=>{if(e.lengthComputable)pr.value=Math.round(100*e.loaded/e.total);};
+ const done=()=>{pr.hidden=true;$('sd_up').disabled=false;let j={};try{j=JSON.parse(x.responseText);}catch(e){}$('sd_m').textContent=j.msg||(x.status===200?'Saved':'Upload failed ('+x.status+')');sdload();};
+ x.onload=done;x.onerror=done;x.send(f);});
 fetch('/api/status',{cache:'no-store'}).then(r=>show(r.ok)).catch(()=>show(false));
 )HX";
