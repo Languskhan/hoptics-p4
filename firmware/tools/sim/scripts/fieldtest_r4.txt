@@ -44,7 +44,7 @@ expect_text SNR OVER TIME
 expect_no_text Galt Water Tower
 shot ft4_started_from_open_list
 # the rail closes the live view; the session keeps running (FT chip), the chip opens it again
-tap 48 428
+tap 48 444
 wait 400
 expect_page radio
 expect_no_text SNR OVER TIME

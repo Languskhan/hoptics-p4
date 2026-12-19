@@ -26,7 +26,7 @@ enum { BK_U8 = 1, BK_I8, BK_U16, BK_I16, BK_U32, BK_I32, BK_U64, BK_I64, BK_STR,
 
 // Settings that travel in a backup. Left out on purpose: hxdiag (restart log, this board's history) and the GPS
 // positions in hxarea (positions stay on the device).
-static const char *const BK_NS[] = {"hx", "hxui", "hxnode", "hxtone", "hxnet", "hxmqtt", "hxrgn", "hxdev", "hxweb", "hxrs", "hxarea", "hxlink"};
+static const char *const BK_NS[] = {"hx", "hxui", "hxnode", "hxtone", "hxnet", "hxmqtt", "hxrgn", "hxdev", "hxweb", "hxrs", "hxarea", "hxchq"};
 #define BK_NS_N ((int)(sizeof BK_NS / sizeof BK_NS[0]))
 static inline bool bk_ns_ok(const char *ns) { for (int i = 0; i < BK_NS_N; i++) if (!strcmp(ns, BK_NS[i])) return true; return false; }
 static inline bool bk_key_skip(const char *ns, const char *key) { return !strcmp(ns, "hxarea") && (!strcmp(key, "pos") || !strcmp(key, "fix")); }

@@ -9,7 +9,6 @@
 #include "area.h"
 #include "tm.h"
 #include "backup.h"
-#include "link.h"
 #include "ui.h"
 #include "net.h"
 #include "mqtt_obs.h"
@@ -40,7 +39,6 @@ extern "C" void app_main(void) {
     hw_sound_init();
     hw_gps_start();
     net_start();
-    link_start();                                                  // Hoptics Link: your boards on the same Wi-Fi (read-only)
     mqtt_obs_start();
     area_start();                                                  // area desk feeds (Wi-Fi only, can be turned off)                                              // observer uploads (off until turned on)
     ESP_LOGI("MAIN", "Hoptics P4 Console %s started, radio %s", esp_app_get_description()->version, radio ? "OK" : "NOT FOUND");

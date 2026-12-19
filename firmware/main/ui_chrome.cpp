@@ -5,11 +5,11 @@ LV_IMAGE_DECLARE(hx_logo);
 #include "net.h"
 #include "ui_fieldtest.h"   // [FT]
 
-static const char *NAV_ICON[P_COUNT] = {LV_SYMBOL_HOME, LV_SYMBOL_GPS, LV_SYMBOL_LIST, LV_SYMBOL_ENVELOPE,
+static const char *NAV_ICON[P_COUNT] = {LV_SYMBOL_HOME, LV_SYMBOL_GPS, LV_SYMBOL_EYE_OPEN, LV_SYMBOL_LIST, LV_SYMBOL_ENVELOPE,
                                         LV_SYMBOL_SHUFFLE, LV_SYMBOL_WIFI, LV_SYMBOL_WARNING, LV_SYMBOL_SETTINGS};
-static const char *NAV_TEXT[P_COUNT] = {"HOME", "MAP", "FLEET", "CHATS", "REGION", "RADIO", "ALERTS", "SETTINGS"};
-#define NAV_STEP 68
-#define NAV_H 64
+static const char *NAV_TEXT[P_COUNT] = {"HOME", "MAP", "CHASQUI", "FLEET", "CHATS", "REGION", "RADIO", "ALERTS", "SETTINGS"};
+#define NAV_STEP 60
+#define NAV_H 56
 #define CHIPS_W 680                     // chip row: x 330..1010, so the node name keeps at least 120 px
 
 typedef struct { lv_obj_t *box, *dot, *lbl; } chip_t;

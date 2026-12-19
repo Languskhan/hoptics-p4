@@ -49,7 +49,7 @@
 #define KB_H 250
 #define MAP_DRAWER 300
 
-enum { P_HOME, P_MAP, P_CONTACTS, P_CHAT, P_REGION, P_RADIO, P_ALERTS, P_SETTINGS, P_COUNT };   // P_CONTACTS = Fleet
+enum { P_HOME, P_MAP, P_CHQ, P_CONTACTS, P_CHAT, P_REGION, P_RADIO, P_ALERTS, P_SETTINGS, P_COUNT };   // P_CONTACTS = Fleet
 
 // ---- everything a screen needs each refresh tick (built once per tick by ui.cpp) ----
 typedef struct {
@@ -144,6 +144,7 @@ void build_map_extras(lv_obj_t *pg); void map_extras_tick(const ui_ctx_t *c);   
 void build_radio(lv_obj_t *pg);    void radio_tick(const ui_ctx_t *c);                              // ui_radio.cpp
 void build_chat(lv_obj_t *pg);     void chat_tick(const ui_ctx_t *c);  int chat_unread_total(void); // ui_chat.cpp
 void build_contacts(lv_obj_t *pg); void contacts_tick(const ui_ctx_t *c);                           // ui_fleet.cpp
+void build_chasqui(lv_obj_t *pg); void chasqui_tick(void);                       // ui_chasqui.cpp
 void build_alerts(lv_obj_t *pg);   void alerts_tick(const ui_ctx_t *c);                             // ui_alerts.cpp
 void build_settings(lv_obj_t *pg); void settings_tick(const ui_ctx_t *c);                           // ui_settings.cpp
 void build_overlays(lv_obj_t *scr);                                                                 // ui_settings.cpp: Wi-Fi picker, OTA prompt, setup
@@ -168,7 +169,6 @@ void tones_build(lv_obj_t *scr); void tones_open(void);
 void area_build(lv_obj_t *scr); void area_open(void); void area_tick(void);   // ui_area.cpp
 void devices_build(lv_obj_t *scr); void devices_open(void); void devices_tick(void);
 void backup_build(lv_obj_t *scr); void backup_open(void); void backup_tick(void);   // ui_backup.cpp
-void link_build(lv_obj_t *scr); void link_open(void); void link_tick(void);         // ui_link.cpp: Hoptics Link
 void updates_build(lv_obj_t *scr); void updates_open(void); void updates_tick(void);   // ui_updates.cpp: firmware updates from GitHub   // ui_devices.cpp           // ui_tones.cpp: notification tones pop-up + editor   // ui_radioset.cpp: radio presets pop-up
 void ui_discover_open(void);                   // opens "who hears me": asks nearby repeaters (max once a minute)
 // ==== [/B] ====

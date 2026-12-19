@@ -108,7 +108,7 @@ static void inspect_at(int x, int y) {
     inspect_tree(lv_screen_active(), &p, 0); inspect_tree(lv_layer_top(), &p, 0);
 }
 
-static const char *PAGES[P_COUNT] = {"home", "map", "fleet", "chats", "region", "radio", "alerts", "settings"};
+static const char *PAGES[P_COUNT] = {"home", "map", "chasqui", "fleet", "chats", "region", "radio", "alerts", "settings"};
 static int page_by_name(const char *s) { for (int i = 0; i < P_COUNT; i++) if (!strcmp(s, PAGES[i])) return i; return atoi(s) >= 0 && isdigit((unsigned char)s[0]) ? atoi(s) : -1; }
 static bool toast_visible(void) { return s_toast && !lv_obj_has_flag(s_toast, LV_OBJ_FLAG_HIDDEN); }
 

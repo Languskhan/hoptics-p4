@@ -42,6 +42,10 @@ extern "C" esp_err_t nvs_open(const char *ns, nvs_open_mode_t, nvs_handle_t *h) 
 extern "C" void nvs_close(nvs_handle_t) {}
 extern "C" esp_err_t nvs_commit(nvs_handle_t) { return ESP_OK; }
 extern "C" esp_err_t nvs_erase_key(nvs_handle_t h, const char *k) { return s_nvs.erase(key(h, k)) ? ESP_OK : ESP_ERR_NVS_NOT_FOUND; }
+extern "C" esp_err_t nvs_erase_all(nvs_handle_t h) {
+    std::string p = key(h, ""); for (auto it = s_nvs.begin(); it != s_nvs.end();) { if (!it->first.compare(0, p.size(), p)) it = s_nvs.erase(it); else ++it; } return ESP_OK;
+}
+extern "C" void esp_fill_random(void *b, size_t n) { for (size_t i = 0; i < n; i++) ((uint8_t *)b)[i] = (uint8_t)esp_random(); }
 extern "C" esp_err_t nvs_set_blob(nvs_handle_t h, const char *k, const void *v, size_t n) {
     s_nvs[key(h, k)] = std::vector<uint8_t>((const uint8_t *)v, (const uint8_t *)v + n); return ESP_OK;
 }
@@ -61,3 +65,4 @@ extern "C" esp_err_t nvs_get_str(nvs_handle_t h, const char *k, char *v, size_t 
 SIM_NVS_IMPL(uint8_t, u8) SIM_NVS_IMPL(int8_t, i8) SIM_NVS_IMPL(uint16_t, u16) SIM_NVS_IMPL(int16_t, i16)
 SIM_NVS_IMPL(uint32_t, u32) SIM_NVS_IMPL(int32_t, i32) SIM_NVS_IMPL(uint64_t, u64) SIM_NVS_IMPL(int64_t, i64)
 extern "C" void sim_nvs_set_u8(const char *ns, const char *k, uint8_t v) { nvs_handle_t h; nvs_open(ns, NVS_READWRITE, &h); nvs_set_u8(h, k, v); }
+extern "C" void mbedtls_platform_zeroize(void *b, size_t n) { volatile uint8_t *p = (volatile uint8_t *)b; while (n--) *p++ = 0; }

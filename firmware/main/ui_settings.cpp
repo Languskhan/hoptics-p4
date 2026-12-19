@@ -187,8 +187,6 @@ void build_settings(lv_obj_t *pg) {
     lv_obj_set_style_text_font(lv_obj_get_child(up, 0), &hx_f16, 0); lv_obj_set_ext_click_area(up, 4);
     lv_obj_t *bk = button(c4, 412 - 128, 140, 128, 40, "Backup " LV_SYMBOL_RIGHT, [](lv_event_t *) { backup_open(); }, NULL, false);
     lv_obj_set_style_text_font(lv_obj_get_child(bk, 0), &hx_f16, 0); lv_obj_set_ext_click_area(bk, 4);
-    lv_obj_t *lk = button(c4, 412 - 128 - 136, 140, 128, 40, "Link " LV_SYMBOL_RIGHT, [](lv_event_t *) { link_open(); }, NULL, false);
-    lv_obj_set_style_text_font(lv_obj_get_child(lk, 0), &hx_f16, 0); lv_obj_set_ext_click_area(lk, 4);
     s_about = text(c4, &hx_f14, C_TEXT, 0, 24, "");
     lv_obj_set_width(s_about, 412); lv_label_set_long_mode(s_about, LV_LABEL_LONG_MODE_WRAP);
 }

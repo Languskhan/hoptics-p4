@@ -1,21 +1,21 @@
 # Tap checks (theme 0): every rail button, the Radio page buttons and the packet log. Each tap prints what it hit
 # ("CLICKED btn "Advert" ...") or "(tap x,y: no click)"; expect_* lines print PASS/FAIL and set the exit code.
 #@ themes 0
-tap 48 156
+tap 48 144
 expect_page map
-tap 48 224
+tap 48 264
 expect_page fleet
-tap 48 292
+tap 48 324
 expect_page chats
-tap 48 360
+tap 48 384
 expect_page region
-tap 48 496
+tap 48 504
 expect_page alerts
 tap 48 564
 expect_page settings
-tap 48 88
+tap 48 84
 expect_page home
-tap 48 428
+tap 48 444
 expect_page radio
 # Advert: flood advert, then the 30 s rate limit message
 tap 788 181

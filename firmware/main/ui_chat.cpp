@@ -1,4 +1,5 @@
 #include "ui_int.h"
+#include "chq_fmt.h"
 #include "hw.h"
 #include "esp_timer.h"
 
@@ -280,7 +281,10 @@ static void bubble(const hx_msg_t *m, const hx_status_t *st, uint32_t now_ms) {
         }
     }
     lv_obj_t *l = lv_label_create(b);
-    lv_label_set_text(l, m->text); lv_label_set_long_mode(l, LV_LABEL_LONG_MODE_WRAP);
+    chq_msg_t cq; char ct[160];                                  // a Chasqui team line reads as words, not code
+    if (m->kind == HX_MSG_CHAN && chq_parse(m->text, &cq)) { chq_describe(&cq, ct, sizeof ct); lv_label_set_text(l, ct); }
+    else lv_label_set_text(l, m->text);
+    lv_label_set_long_mode(l, LV_LABEL_LONG_MODE_WRAP);
     lv_obj_set_style_max_width(l, BUBBLE_MAX - 26, 0);
     lv_obj_set_style_text_font(l, &hx_f18, 0); lv_obj_set_style_text_color(l, C_TEXT, 0);
 
@@ -438,7 +442,9 @@ static void preview_of(char *o, size_t n, const hx_msg_t *m) {
     // sender cut to 20 bytes on a whole letter (a cut mid UTF-8 sequence would draw a stray glyph)
     const char *f = m->outgoing ? "you" : (m->from[0] ? m->from : "?");
     size_t k = strnlen(f, 20); if (k == 20) while (k && ((unsigned char)f[k] & 0xC0) == 0x80) k--;
-    snprintf(o, n, "%.*s: %s", (int)k, f, m->text);
+    chq_msg_t cq; char ct[160];
+    if (m->kind == HX_MSG_CHAN && chq_parse(m->text, &cq)) { chq_describe(&cq, ct, sizeof ct); snprintf(o, n, "%.*s: %s", (int)k, f, ct); }
+    else snprintf(o, n, "%.*s: %s", (int)k, f, m->text);
 }
 static void initial(char *o, const char *name) {              // first letter (whole UTF-8 sequence), upper-cased
     const unsigned char *s = (const unsigned char *)name;

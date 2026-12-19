@@ -22,6 +22,7 @@ typedef struct { uint32_t magic_word, secure_version, reserv1[2]; char version[3
 const esp_app_desc_t *esp_app_get_description(void);
 void sim_log(char lvl, const char *tag, const char *fmt, ...);
 uint32_t esp_random(void);
+void esp_fill_random(void *b, size_t n);
 #ifdef __cplusplus
 }
 #endif

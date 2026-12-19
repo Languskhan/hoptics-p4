@@ -31,7 +31,8 @@ bool map_banner_busy(int x1, int y1, int x2, int y2);   // ui_home.cpp: the atte
 #include "fonts.h"
 #include "theme.h"
 #include "ui_fieldtest.h"   // [FT]
-#include "area.h"          // quakes and fires from the Area desk
+#include "area.h"            // quakes and fires from the Area desk
+#include "chasqui.h"         // Chasqui team layer
 #include "fieldtest_calc.h"  // ft_utf8_trim
 
 static const char *TAG = "MAP";
@@ -353,6 +354,67 @@ static void haz_place(double ox, double oy, int world) {
     }
     for (; k < HZ_N; k++) { vis(s_hz[k].dot, false); vis(s_hz[k].lbl, false); }
 }
+
+// ---- Chasqui team layer: runners (dot in their status colour, name, age) and team markers (tag with a letter) ----
+#define CQN (CHQ_RUNNERS + CHQ_MARKS)
+static struct { lv_obj_t *dot, *lbl; } s_cq[CQN];
+EXT_RAM_BSS_ATTR static chq_runner_t s_cqr[CHQ_RUNNERS];
+EXT_RAM_BSS_ATTR static chq_mark_t s_cqm[CHQ_MARKS];
+static int s_cqrn, s_cqmn;
+extern "C" uint32_t chq_st_color(int st) { static const uint32_t C[ST_N] = {0x3BE38A, 0x4FC3FF, 0xFFC46B, 0xFF4D4D, 0x8A94A6}; return C[st < ST_N ? st : 0]; }
+extern "C" uint32_t chq_mk_color(int k) { static const uint32_t C[MK_N] = {0xFFC46B, 0xFF6A3D, 0x4FC3FF, 0xFF4D7A, 0xC79BFF, 0xE6EDF7}; return C[k < MK_N ? k : MK_N - 1]; }
+extern "C" const char *chq_mk_letter(int k) { static const char *L[MK_N] = {"R", "!", "W", "+", "CP", "i"}; return L[k < MK_N ? k : MK_N - 1]; }
+static void cq_build(void) {
+    for (int i = 0; i < CQN; i++) {
+        lv_obj_t *d = lv_obj_create(s_view); lv_obj_set_style_pad_all(d, 0, 0);
+        lv_obj_remove_flag(d, (lv_obj_flag_t)(LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE)); lv_obj_add_flag(d, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_t *l = lv_label_create(s_view); lv_obj_set_style_text_font(l, i < CHQ_RUNNERS ? &hx_f14 : &hx_mono12, 0);
+        lv_obj_set_style_bg_color(l, lv_color_hex(hx_th()->bg), 0); lv_obj_set_style_bg_opa(l, LV_OPA_80, 0); lv_obj_set_style_pad_hor(l, 4, 0);
+        lv_obj_set_style_radius(l, 3, 0); lv_obj_remove_flag(l, LV_OBJ_FLAG_CLICKABLE); lv_obj_add_flag(l, LV_OBJ_FLAG_HIDDEN);
+        if (i >= CHQ_RUNNERS) {                                     // marker: a small tag with a letter in it
+            lv_obj_t *t = lv_label_create(d); lv_obj_set_style_text_font(t, &hx_mono12, 0); lv_obj_center(t);
+        }
+        s_cq[i] = {d, l};
+    }
+}
+static void cq_place(double ox, double oy, int world) {
+    uint32_t now = 0; { hx_status_t st; hx_get_status(&st); if (st.clock_set) now = st.clock; }
+    for (int i = 0; i < CQN; i++) {
+        bool run = i < CHQ_RUNNERS; int k = run ? i : i - CHQ_RUNNERS;
+        lv_obj_t *d = s_cq[i].dot, *l = s_cq[i].lbl;
+        double la, lo;
+        if (run ? (k >= s_cqrn || !s_cqr[k].has_pos || s_cqr[k].me) : k >= s_cqmn) { vis(d, false); vis(l, false); continue; }
+        if (run) { la = s_cqr[k].lat; lo = s_cqr[k].lon; } else { la = s_cqm[k].lat; lo = s_cqm[k].lon; }
+        double px = lon2px(lo, s_z) - ox, py = lat2px(la, s_z) - oy;
+        if (px < 0 && px + world < s_w) px += world; else if (px > s_w && px - world >= 0) px -= world;
+        if (px < -30 || py < -30 || px > s_w + 30 || py > s_h + 30) { vis(d, false); vis(l, false); continue; }
+        char t[48];
+        if (run) {
+            const chq_runner_t *r = &s_cqr[k]; lv_color_t c = lv_color_hex(chq_st_color(r->st));
+            int sz = r->help ? 26 : 18;
+            lv_obj_set_size(d, sz, sz); lv_obj_set_pos(d, (int)px - sz / 2, (int)py - sz / 2); lv_obj_set_style_radius(d, LV_RADIUS_CIRCLE, 0);
+            lv_obj_set_style_bg_color(d, c, 0); lv_obj_set_style_bg_opa(d, LV_OPA_COVER, 0);
+            lv_obj_set_style_border_color(d, lv_color_white(), 0); lv_obj_set_style_border_width(d, r->help ? 4 : 2, 0);
+            lv_obj_set_style_shadow_color(d, c, 0); lv_obj_set_style_shadow_width(d, r->help ? 24 : 10, 0); lv_obj_set_style_shadow_opa(d, LV_OPA_70, 0);
+            uint32_t age = now && r->t_pos && now >= r->t_pos ? (now - r->t_pos) / 60 : 0;
+            if (age >= 60) snprintf(t, sizeof t, "%s  %luh", r->name, (unsigned long)(age / 60)); else snprintf(t, sizeof t, "%s  %lum", r->name, (unsigned long)age);
+            lv_obj_set_style_text_color(l, c, 0);
+            lv_obj_set_pos(l, (int)px + sz / 2 + 4, (int)py - 9);
+        } else {
+            const chq_mark_t *m = &s_cqm[k]; lv_color_t c = lv_color_hex(chq_mk_color(m->kind));
+            lv_obj_set_size(d, 24, 20); lv_obj_set_pos(d, (int)px - 12, (int)py - 10); lv_obj_set_style_radius(d, 4, 0);
+            lv_obj_set_style_bg_color(d, lv_color_hex(hx_th()->bg), 0); lv_obj_set_style_bg_opa(d, LV_OPA_90, 0);
+            lv_obj_set_style_border_color(d, c, 0); lv_obj_set_style_border_width(d, 2, 0); lv_obj_set_style_shadow_width(d, 0, 0);
+            lv_obj_t *tl = lv_obj_get_child(d, 0); lv_obj_set_style_text_color(tl, c, 0);
+            if (strcmp(lv_label_get_text(tl), chq_mk_letter(m->kind))) lv_label_set_text(tl, chq_mk_letter(m->kind));
+            snprintf(t, sizeof t, "%s", m->label[0] ? m->label : CHQ_MK[m->kind]);
+            lv_obj_set_style_text_color(l, c, 0);
+            lv_obj_set_pos(l, (int)px + 15, (int)py - 8);
+        }
+        if (strcmp(lv_label_get_text(l), t)) lv_label_set_text(l, t);
+        vis(d, true); vis(l, true);
+    }
+}
 static void relayout(void) {
     if (!s_view) return;
     const int world = TS << s_z;
@@ -364,6 +426,7 @@ static void relayout(void) {
     if (s_z != lz || s_cx != lcx || s_cy != lcy) { lz = s_z; lcx = s_cx; lcy = s_cy; lv_obj_invalidate(s_view); inv = true; }
     ft_map_view(ox, oy, s_z, s_w, s_h);              // [FT] (moves with the view; the map invalidation above redraws it)
     haz_place(ox, oy, world);
+    cq_place(ox, oy, world);
     int tx0 = (int)floor(ox / TS), ty0 = (int)floor(oy / TS);
     tkey_t want[NWANT]; int nw = 0;
     for (int r = 0; r < s_rows; r++) for (int c = 0; c < s_cols; c++) {
@@ -668,6 +731,7 @@ extern "C" void map_build(lv_obj_t *page, int w, int h) {
     }
     ft_map_attach(s_view);                           // [FT] field test points: above the tiles, under the markers
     haz_build();                                     // quakes and fires: under your nodes' markers
+    cq_build();                                      // Chasqui runners and team markers
     for (int i = 0; i < NMARK; i++) {
         lv_obj_t *d = lv_obj_create(s_view); lv_obj_set_size(d, 12, 12); lv_obj_set_style_radius(d, 6, 0);
         lv_obj_set_style_border_color(d, lv_color_hex(hx_th()->bg), 0); lv_obj_set_style_border_width(d, 2, 0);
@@ -752,6 +816,9 @@ extern "C" void map_tick(void) {
         if (v != arv) { arv = v; s_ar_ok = area_get(&s_ar); }
         relayout();
     }
+    { static uint32_t cqv; chq_state_t cs; chq_get(&cs);           // team layer: refresh when anything changed
+        if (cs.ver != cqv || n % 30 == 0) { cqv = cs.ver; s_cqrn = cs.on ? chq_runners(s_cqr, CHQ_RUNNERS) : 0; s_cqmn = cs.on ? chq_marks(s_cqm, CHQ_MARKS) : 0; relayout(); }
+    }
     net_status_t ns; net_get_status(&ns);
     char b[96];
     int left = s_loading;
@@ -772,4 +839,11 @@ extern "C" bool map_debug_center(uint16_t *out, int *z, int *x, int *y) {
     if (t && t->px) { memcpy(out, t->px, TS * TS * 2); *z = s_z; *x = tx; *y = ty; ok = true; }
     lvgl_port_unlock();
     return ok;
+}
+
+// where a team marker would go: the tapped point, else the centre of the view (LVGL lock held)
+extern "C" bool map_target(double *la, double *lo, bool *tapped) {
+    if (!s_view) return false;
+    if (s_tap) { *la = s_tap_lat; *lo = s_tap_lon; if (tapped) *tapped = true; return true; }
+    *la = px2lat(s_cy, s_z); *lo = px2lon(s_cx, s_z); if (tapped) *tapped = false; return true;
 }

@@ -566,7 +566,7 @@ static void refresh(lv_timer_t *) {
         s_seen_msg = nm[i].id;
         if (!nm[i].outgoing) tone_event(nm[i].kind == HX_MSG_DM ? TE_DM : TE_CHAN);   // respects the chime switch
     }
-    if (c.second) { map_tick(); ops_update(&c.st, c.now_ms); devices_tick(); area_tick(); updates_tick(); backup_tick(); link_tick(); }
+    if (c.second) { map_tick(); ops_update(&c.st, c.now_ms); devices_tick(); area_tick(); updates_tick(); backup_tick(); chasqui_tick(); }
     if (c.changed) mine_relay_pull(&c.st);
 
     advert_btns_tick();
@@ -607,6 +607,7 @@ void ui_start(void) {
     build_map_extras(s_pages[P_MAP]);
     build_region(s_pages[P_REGION]);                   // [R] region feed from CoreScope (ui_region.cpp)
     build_alerts(s_pages[P_ALERTS]);
+    build_chasqui(s_pages[P_CHQ]);                     // Hoptics Chasqui: the team over the mesh
 
     // keyboard (shared)
     s_kb = lv_keyboard_create(scr);
@@ -621,7 +622,6 @@ void ui_start(void) {
     area_build(scr);                                   // area desk pop-up
     updates_build(scr);                                // firmware updates from GitHub
     backup_build(scr);                                 // Settings > Backup
-    link_build(scr);                                   // Settings > Link: Hoptics boards on your Wi-Fi
     hx_status_t st; hx_get_status(&st);
     if (st.named || !st.radio_ok) lv_obj_add_flag(s_setup, LV_OBJ_FLAG_HIDDEN);
 

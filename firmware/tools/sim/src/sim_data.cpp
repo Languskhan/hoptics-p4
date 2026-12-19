@@ -168,9 +168,33 @@ extern "C" int hx_get_contacts(hx_contact_t *out, int max) {
     int n = 0; for (int i = 0; i < NFC && n < max; i++) out[n++] = s_c[idx[i]];
     return n;
 }
+static char s_team[HX_NAME_MAX]; static uint32_t s_team_ms; static int s_team_step, s_roll_seq; static uint32_t s_roll_ms;
 extern "C" int hx_get_channels(char names[][HX_NAME_MAX], int max) {
-    int n = 0; for (int i = 0; i < 4 && n < max; i++) snprintf(names[n++], HX_NAME_MAX, "%s", CHANS[i]); return n;
+    int n = 0; for (int i = 0; i < 4 && n < max; i++) snprintf(names[n++], HX_NAME_MAX, "%s", CHANS[i]);
+    if (s_team[0] && n < max) snprintf(names[n++], HX_NAME_MAX, "%s", s_team);
+    return n;
 }
+// ---- a simulated Chasqui team: runners report in once the team channel exists, answer roll calls; Dee then needs help
+static void team_say(const char *who, const char *text, uint8_t hops) {
+    hx_msg_t *m = msg_add(HX_MSG_CHAN, 4, -1, false, who, text, 0); m->hops = hops; m->snr = 4.5f - hops * 2; s_msgs_v++;
+}
+static void team_sim(void) {
+    if (!s_team[0]) return;
+    static const struct { const char *who, *text; uint8_t hops; } S[] = {
+        {"Ana", "^P 38.70120,-121.18050 OK", 1}, {"Ben", "^P 38.64410,-121.27230 MOVE", 2}, {"Cruz", "^M w7k WATER 38.68900,-121.20500 Spring by the oak", 1},
+        {"Dee", "^P 38.72500,-121.15800 RALLY", 3}, {"Ben", "^T SPOT Downed tree blocking Hazel Ave north lane", 2}, {"Eli", "^P 38.60900,-121.30100 OK", 2},
+        {"Ana", "^M h2q HAZ 38.67000,-121.24000 Road flooded", 1}, {"Cruz", "^P 38.68950,-121.20420 OK", 1}};
+    while (s_team_step < (int)(sizeof S / sizeof S[0]) && g_sim_ms - s_team_ms >= (uint32_t)(s_team_step + 1) * 400) { team_say(S[s_team_step].who, S[s_team_step].text, S[s_team_step].hops); s_team_step++; }
+    if (s_roll_seq && g_sim_ms - s_roll_ms >= 1500) {
+        char b[64]; int q = s_roll_seq; s_roll_seq = 0;
+        snprintf(b, sizeof b, "^A %d OK 38.70200,-121.18100", q); team_say("Ana", b, 1);
+        snprintf(b, sizeof b, "^A %d MOVE", q); team_say("Ben", b, 2);
+        snprintf(b, sizeof b, "^A %d OK", q); team_say("Eli", b, 2);
+        team_say("Dee", "^H 38.72500,-121.15800 twisted ankle at the creek", 3);
+    }
+}
+extern "C" bool hx_cmd_add_private(const char *name, const uint8_t key[16]) { (void)key; sim_note("hx_cmd_add_private(\"%s\")", name); snprintf(s_team, sizeof s_team, "%s", name); s_team_ms = g_sim_ms; s_team_step = 0; return true; }
+extern "C" bool hx_cmd_remove_channel(const char *name) { sim_note("hx_cmd_remove_channel(\"%s\")", name); if (!strcmp(name, s_team)) s_team[0] = 0; return true; }
 extern "C" int hx_get_messages(hx_msg_t *out, int max, uint32_t since) {
     int n = 0; for (int i = 0; i < s_mn && n < max; i++) if (s_m[i].id > since) out[n++] = s_m[i]; return n;
 }
@@ -178,7 +202,7 @@ extern "C" int hx_get_packets(hx_pkt_t *out, int max) {
     int n = 0; const hx_pkt_t *p; while (n < max && (p = sim_packet(n))) out[n++] = *p; return n;
 }
 extern "C" uint32_t hx_change_counter(void) { return pk_count() * 7 + s_msgs_v * 3 + s_contacts_v; }
-extern "C" uint32_t hx_msgs_version(void) { return s_msgs_v; }
+extern "C" uint32_t hx_msgs_version(void) { team_sim(); return s_msgs_v; }
 extern "C" uint32_t hx_contacts_version(void) { return s_contacts_v; }
 extern "C" uint32_t hx_heard_version(void) { return s_heard_v; }
 extern "C" int hx_get_heard(hx_heard_t *out, int max) {
@@ -215,7 +239,9 @@ static bool chat_take(hx_msg_t *m) {
 extern "C" bool hx_cmd_send_chan(int chan, const char *text) {
     sim_note("hx_cmd_send_chan(%d, \"%s\")%s", chan, text, g_knobs.busy ? ": queue full" : "");
     if (g_knobs.busy) return false;
-    hx_msg_t *m = msg_add(HX_MSG_CHAN, chan, -1, true, "", text, 0); m->state = HX_ST_SENT; chat_take(m); return true;
+    hx_msg_t *m = msg_add(HX_MSG_CHAN, chan, -1, true, "", text, 0); m->state = HX_ST_SENT; chat_take(m);
+    if (chan == 4 && !strncmp(text, "^R ", 3)) { s_roll_seq = atoi(text + 3); s_roll_ms = g_sim_ms; }
+    return true;
 }
 extern "C" bool hx_cmd_send_dm(const uint8_t pub6[6], const char *text) {
     sim_note("hx_cmd_send_dm(%02X%02X.., \"%s\")%s", pub6[0], pub6[1], text, g_knobs.busy ? ": queue full" : "");
@@ -371,7 +397,7 @@ extern "C" void area_set_on(bool on) { s_ar_on = on; sim_note("area_set_on(%d)",
 static upd_status_t s_upd;
 extern "C" void upd_get(upd_status_t *o) { *o = s_upd; }
 extern "C" bool upd_check(void) {
-    memset(&s_upd, 0, sizeof s_upd); s_upd.state = UPD_FOUND; strcpy(s_upd.latest, "0.4.29-alpha"); strcpy(s_upd.date, "2026-12-18");
+    memset(&s_upd, 0, sizeof s_upd); s_upd.state = UPD_FOUND; strcpy(s_upd.latest, "0.4.30-alpha"); strcpy(s_upd.date, "2026-12-18");
     s_upd.pre = true; s_upd.newer = true; s_upd.size = 4540000; strcpy(s_upd.msg, "A different version is available"); return true;
 }
 extern "C" bool upd_download(void) { s_upd.state = UPD_READY; strcpy(s_upd.msg, "Downloaded and checked. Tap Install to finish."); return true; }
@@ -442,35 +468,3 @@ extern "C" int bk_list(char names[][52], int max) {
     static const char *N[] = {"hoptics-backup-20261218-0930.hxb", "hoptics-backup-20261201-2114.hxb", "hoptics-backup-20261115-0802.hxb"};
     int n = 0; for (int i = 0; i < 3 && n < max; i++) snprintf(names[n++], 52, "%s", N[i]); return n;
 }
-
-// ---------------- Hoptics Link (simulated boards) ----------------
-#include "link.h"
-static bool s_lk_found; static int s_lk_n = 3; static uint32_t s_lk_v = 1;
-static link_view_t s_lk[LINK_PEERS];
-static void lk_make(void) {
-    static bool done; if (done) return; done = true;
-    link_view_t *a = &s_lk[0]; snprintf(a->h.id, 13, "a1b2c3d4e5f6"); snprintf(a->h.name, LINK_NAME, "BLUFFS_G3_OH"); snprintf(a->h.kind, 16, "repeater");
-    snprintf(a->h.fw, 32, "Hoptics Scope 0.3"); snprintf(a->ip, 16, "192.168.1.40"); a->state = LK_ONLINE; a->seen_s = 12;
-    a->st.has = LS_BATT | LS_MV | LS_UP | LS_RXTX | LS_NOISE | LS_NB | LS_RADIO | LS_AIR; a->st.batt_pct = 87; a->st.batt_mv = 4050; a->st.uptime_s = 3 * 86400 + 4 * 3600;
-    a->st.rx = 48211; a->st.tx = 9120; a->st.noise_dbm = -112; a->st.neighbors = 14; a->st.freq_mhz = 910.525f; a->st.sf = 7; a->st.bw_khz = 62.5f; a->st.airtime_pct = 3.2f;
-    link_view_t *b = &s_lk[1]; snprintf(b->h.id, 13, "0f1e2d3c4b5a"); snprintf(b->h.name, LINK_NAME, "Bluffs T-Deck"); snprintf(b->h.kind, 16, "companion");
-    snprintf(b->h.fw, 32, "Hoptics-MC 1.4"); snprintf(b->ip, 16, "192.168.1.57"); b->state = LK_ONLINE; b->seen_s = 4;
-    b->st.has = LS_BATT | LS_UP | LS_LAST | LS_TEMP; b->st.batt_pct = 23; b->st.uptime_s = 5 * 3600 + 120; b->st.last_rssi = -97; b->st.last_snr = 6.5f; b->st.temp_c = 29;
-    b->st.nalerts = 1; snprintf(b->st.alerts[0], 72, "Battery low (23%%)");
-    link_view_t *c = &s_lk[2]; snprintf(c->h.id, 13, "998877665544"); snprintf(c->h.name, LINK_NAME, "Heltec V4 Attic"); snprintf(c->h.kind, 16, "repeater");
-    snprintf(c->h.fw, 32, "Hoptics MT 0.9"); snprintf(c->ip, 16, "192.168.1.61"); c->state = LK_WAIT; c->seen_s = UINT32_MAX;
-    snprintf(c->err, sizeof c->err, "Waiting for the code to be typed on the board");
-}
-extern "C" bool link_find(void) { s_lk_found = true; s_lk_v++; sim_note("link_find"); return true; }
-extern "C" bool link_finding(void) { return false; }
-extern "C" int link_found(link_hello_t *out, char ips[][16], int max) {
-    if (!s_lk_found || max < 1) return 0;
-    memset(out, 0, sizeof *out); snprintf(out->id, 13, "123456abcdef"); snprintf(out->name, LINK_NAME, "SacMesh Scope"); snprintf(out->kind, 16, "scope");
-    out->port = 8088; snprintf(ips[0], 16, "192.168.1.70"); return 1;
-}
-extern "C" bool link_pair(const char *id, char code_out[20], char *err, size_t en) {
-    (void)id; (void)err; (void)en; snprintf(code_out, 20, "K7QM-2HXA-9PRD-W4RT"); s_lk_found = false; s_lk_v++; sim_note("link_pair"); return true;
-}
-extern "C" void link_forget(const char *id) { lk_make(); for (int i = 0; i < s_lk_n; i++) if (!strcmp(s_lk[i].h.id, id)) { for (int k = i; k < s_lk_n - 1; k++) s_lk[k] = s_lk[k + 1]; s_lk_n--; break; } s_lk_v++; sim_note("link_forget"); }
-extern "C" int link_get(link_view_t *out, int max) { lk_make(); int n = s_lk_n < max ? s_lk_n : max; memcpy(out, s_lk, sizeof(link_view_t) * n); return n; }
-extern "C" uint32_t link_version(void) { return s_lk_v; }

@@ -13,6 +13,8 @@ void map_tick(void);                            // ~1 s from the UI refresh (LVG
 void map_set_mine(const uint8_t (*keys)[6], int n);   // highlight your own devices (copied; LVGL lock held)
 void map_focus(double lat, double lon);         // centre on a point (LVGL lock held); show the Map page after
 void map_fit(double lat1, double lon1, double lat2, double lon2);   // fit a lat/lon box in the view (LVGL lock held)
+bool map_target(double *lat, double *lon, bool *tapped);           // the tapped point, else the view centre
+uint32_t chq_st_color(int st); uint32_t chq_mk_color(int kind); const char *chq_mk_letter(int kind);   // team layer colours
 // diagnostics: copy the cached tile at the view centre (RGB565, 256x256) and its z/x/y; false if none
 bool map_debug_center(uint16_t *out, int *z, int *x, int *y);
 #ifdef __cplusplus

@@ -10,7 +10,7 @@ shot ft3_live
 # the top bar stays visible and the FT chip is in it
 expect_text FT 25
 # rail: Radio closes the view and shows the Radio page
-tap 48 428
+tap 48 444
 wait 400
 expect_page radio
 expect_no_text SNR OVER TIME
@@ -19,7 +19,7 @@ tap 453 25
 wait 400
 expect_text SNR OVER TIME
 # the rail button of the page underneath also closes it
-tap 48 428
+tap 48 444
 wait 400
 expect_page radio
 expect_no_text SNR OVER TIME
@@ -37,7 +37,7 @@ shot ft3_map
 tap 200 160
 wait 400
 expect_text SNR OVER TIME
-tap 48 156
+tap 48 144
 wait 400
 expect_page map
 expect_no_text SNR OVER TIME

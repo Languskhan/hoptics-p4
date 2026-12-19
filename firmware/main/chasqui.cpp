@@ -1,0 +1,346 @@
+// Hoptics Chasqui engine (see chasqui.h, chq_fmt.h). Runs on the UI task, so it needs no locks.
+//
+// In: every new channel message on the team channel is parsed; what isn't Chasqui stays ordinary chat.
+// Out: hx_cmd_send_chan, so the mesh task's chat limits (1 s apart, 10 a minute) still apply; on top of that
+// Chasqui keeps its own gaps (3 s between its messages, roll call 60 s, position 20 s). The team key lives in
+// NVS ("hxchq"/"key") and in the channel table; it is never logged. Names in messages are claims made inside the
+// team (anyone with the team code can send as any name), so the log shows them as given.
+#include <string.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <time.h>
+#include <stdarg.h>
+#include <sys/stat.h>
+#include "esp_timer.h"
+#include "esp_random.h"
+#include "esp_heap_caps.h"
+#include "esp_log.h"
+#include "nvs.h"
+#include "mbedtls/platform_util.h"
+#include "node.h"
+#include "area.h"
+#include "hw.h"
+#include "tones.h"
+#include "chasqui.h"
+
+#define TAG "CHASQUI"
+#define GAP_MS 3000
+#define ROLL_GAP_MS 60000
+#define POS_GAP_MS 20000
+#define MSG_BATCH 24
+
+static chq_state_t s;
+static uint8_t s_key[16];
+static chq_runner_t *s_r; static int s_nr;
+static chq_mark_t s_m[CHQ_MARKS]; static int s_nm;
+static chq_log_t *s_lg; static int s_lh, s_ln;
+static uint32_t s_last_id, s_last_send_ms, s_last_roll_ms, s_last_pos_ms, s_last_beacon_ms;
+static bool s_marks_dirty;
+static char s_left[24];                                    // a team left since the restart (its channel is still there)
+static hx_msg_t *s_mb;
+
+static uint32_t ms(void) { return (uint32_t)(esp_timer_get_time() / 1000); }
+static uint32_t now_unix(void) { hx_status_t st; hx_get_status(&st); return st.clock_set ? st.clock : 0; }
+static void bump(void) { s.ver++; }
+static void say(char *err, size_t en, const char *m) { if (err && en) snprintf(err, en, "%s", m); }
+
+// ---------------- log (memory, and a text file per day on SD) ----------------
+static void log_add(uint8_t kind, const char *who, const char *fmt, ...) __attribute__((format(printf, 3, 4)));
+static void log_add(uint8_t kind, const char *who, const char *fmt, ...) {
+    if (!s_lg) return;
+    chq_log_t *e = &s_lg[s_lh]; s_lh = (s_lh + 1) % CHQ_LOG; if (s_ln < CHQ_LOG) s_ln++;
+    e->t = now_unix(); e->kind = kind; chq_clean(who ? who : "", e->who, sizeof e->who);
+    va_list ap; va_start(ap, fmt); vsnprintf(e->text, sizeof e->text, fmt, ap); va_end(ap);
+    bump();
+    if (!e->t || !hw_sd_ok()) return;                                    // the day file needs a date and a card
+    mkdir("/sd/hoptics", 0755); mkdir("/sd/hoptics/chasqui", 0755);
+    time_t t = e->t; struct tm g; gmtime_r(&t, &g);
+    char path[48]; snprintf(path, sizeof path, "/sd/hoptics/chasqui/%04d%02d%02d.log", (g.tm_year + 1900) % 10000, (g.tm_mon + 1) % 100, g.tm_mday % 100);
+    FILE *f = fopen(path, "a");
+    if (f) { fprintf(f, "%02d:%02d:%02dZ\t%s\t%s\n", g.tm_hour, g.tm_min, g.tm_sec, e->who, e->text); fclose(f); }
+}
+
+// ---------------- storage ----------------
+static void save_team(void) {
+    nvs_handle_t h; if (nvs_open("hxchq", NVS_READWRITE, &h) != ESP_OK) return;
+    if (s.on) { nvs_set_str(h, "team", s.team); nvs_set_blob(h, "key", s_key, 16); }
+    else { nvs_erase_key(h, "team"); nvs_erase_key(h, "key"); nvs_erase_key(h, "marks"); }
+    nvs_set_u8(h, "bcn", s.beacon_min); nvs_set_u8(h, "st", s.my_st);
+    nvs_commit(h); nvs_close(h);
+}
+static void save_marks(void) {
+    nvs_handle_t h; if (nvs_open("hxchq", NVS_READWRITE, &h) != ESP_OK) return;
+    nvs_set_blob(h, "marks", s_m, sizeof(chq_mark_t) * s_nm); nvs_commit(h); nvs_close(h);
+    s_marks_dirty = false;
+}
+static void load(void) {
+    nvs_handle_t h; if (nvs_open("hxchq", NVS_READONLY, &h) != ESP_OK) return;
+    size_t n = sizeof s.team, k = 16;
+    if (nvs_get_str(h, "team", s.team, &n) == ESP_OK && nvs_get_blob(h, "key", s_key, &k) == ESP_OK && k == 16 && s.team[0]) s.on = true;
+    uint8_t v;
+    if (nvs_get_u8(h, "bcn", &v) == ESP_OK && (v == 0 || v == 5 || v == 10 || v == 15)) s.beacon_min = v;
+    if (nvs_get_u8(h, "st", &v) == ESP_OK && v < ST_N) s.my_st = v;
+    size_t mb = sizeof s_m;
+    if (s.on && nvs_get_blob(h, "marks", s_m, &mb) == ESP_OK && mb % sizeof(chq_mark_t) == 0) {
+        int c = (int)(mb / sizeof(chq_mark_t)), o = 0;
+        for (int i = 0; i < c; i++) {                                       // keep only well-formed ones
+            chq_mark_t m = s_m[i]; m.owner[31] = 0; m.id[3] = 0; m.label[24] = 0;
+            if (chq_id_ok(m.id) && m.kind < MK_N && m.lat >= -90 && m.lat <= 90 && m.lon >= -180 && m.lon <= 180) s_m[o++] = m;
+        }
+        s_nm = o;
+    }
+    nvs_close(h);
+}
+
+// ---------------- roster / markers ----------------
+static chq_runner_t *runner(const char *name, bool make) {
+    for (int i = 0; i < s_nr; i++) if (!strcmp(s_r[i].name, name)) return &s_r[i];
+    if (!make || !name[0]) return NULL;
+    int k = s_nr < CHQ_RUNNERS ? s_nr++ : -1;
+    if (k < 0) {                                                         // full: replace the longest-silent non-HELP runner
+        uint32_t old = UINT32_MAX;
+        for (int i = 0; i < s_nr; i++) if (!s_r[i].help && !s_r[i].me && s_r[i].t_seen < old) { old = s_r[i].t_seen; k = i; }
+        if (k < 0) return NULL;
+    }
+    memset(&s_r[k], 0, sizeof s_r[k]); strlcpy(s_r[k].name, name, sizeof s_r[k].name);
+    return &s_r[k];
+}
+static chq_runner_t *me(void) {
+    hx_status_t st; hx_get_status(&st);
+    chq_runner_t *r = runner(st.name[0] ? st.name : "This console", true);
+    if (r) r->me = true;
+    return r;
+}
+static void mark_put(const char *owner, const char *id, int kind, double la, double lo, const char *label, bool mine) {
+    int k = -1;
+    for (int i = 0; i < s_nm; i++) if (!strcmp(s_m[i].owner, owner) && !strcmp(s_m[i].id, id)) k = i;
+    if (k < 0) {
+        if (s_nm < CHQ_MARKS) k = s_nm++;
+        else { uint32_t old = UINT32_MAX; for (int i = 0; i < s_nm; i++) if (s_m[i].t < old) { old = s_m[i].t; k = i; } }   // full: oldest goes
+    }
+    chq_mark_t *m = &s_m[k]; memset(m, 0, sizeof *m);
+    strlcpy(m->owner, owner, sizeof m->owner); strlcpy(m->id, id, sizeof m->id); strlcpy(m->label, label ? label : "", sizeof m->label);
+    m->kind = (uint8_t)kind; m->lat = la; m->lon = lo; m->t = now_unix(); m->mine = mine;
+    s_marks_dirty = true; bump();
+}
+static void mark_del(const char *owner, const char *id) {
+    for (int i = 0; i < s_nm; i++) if (!strcmp(s_m[i].owner, owner) && !strcmp(s_m[i].id, id)) {
+        memmove(&s_m[i], &s_m[i + 1], sizeof(chq_mark_t) * (s_nm - i - 1)); s_nm--; s_marks_dirty = true; bump(); return;
+    }
+}
+
+// ---------------- incoming ----------------
+static void apply(const char *who, const hx_msg_t *msg, const chq_msg_t *m) {
+    chq_runner_t *r = runner(who, true);
+    if (!r) return;
+    uint32_t t = msg->t ? msg->t : now_unix();
+    r->t_seen = t; r->hops = msg->hops; r->snr = msg->snr;
+    if (m->has_pos && m->type != CQ_MARK) { r->has_pos = true; r->lat = m->lat; r->lon = m->lon; r->t_pos = t; }
+    char ll[32] = ""; if (m->has_pos) chq_ll(ll, sizeof ll, m->lat, m->lon);
+    switch (m->type) {
+    case CQ_POS: r->st = m->st; r->help = m->st == ST_HELP; log_add(LG_POS, who, "Position %s, %s", ll, CHQ_ST[m->st]); break;
+    case CQ_STAT:
+        r->st = m->st; r->help = m->st == ST_HELP; strlcpy(r->note, m->note, sizeof r->note);
+        log_add(LG_STAT, who, "Status %s%s%s", CHQ_ST[m->st], m->note[0] ? ": " : "", m->note); break;
+    case CQ_HELP:
+        r->st = ST_HELP; r->help = true; strlcpy(r->note, m->note, sizeof r->note); s.help_n++;
+        log_add(LG_HELP, who, "NEEDS HELP%s%s%s%s", ll[0] ? " at " : " (no position)", ll, m->note[0] ? ": " : "", m->note);
+        tone_event(TE_ALERT); break;
+    case CQ_ROLL: log_add(LG_ROLL, who, "Roll call #%u", m->seq); break;   // another command post: noted only
+    case CQ_ANS:
+        r->st = m->st; r->help = m->st == ST_HELP; r->ans_seq = m->seq;
+        log_add(LG_ANS, who, "Answered roll call #%u: %s", m->seq, CHQ_ST[m->st]); break;
+    case CQ_MARK: mark_put(who, m->id, m->kind, m->lat, m->lon, m->note, false); log_add(LG_MARK, who, "Marker %s %s%s%s", CHQ_MK[m->kind], ll, m->note[0] ? " " : "", m->note); break;
+    case CQ_UNMARK: mark_del(who, m->id); log_add(LG_MARK, who, "Removed a marker"); break;
+    case CQ_REPORT: log_add(LG_REPORT, who, "%s report: %s", CHQ_RP[m->kind], m->note); break;
+    }
+    bump();
+}
+static void find_chan(void) {
+    static char names[HX_UI_CHANNELS][HX_NAME_MAX];
+    int n = hx_get_channels(names, HX_UI_CHANNELS), c = -1;
+    for (int i = 0; i < n; i++) if (!strcmp(names[i], s.team)) c = i;
+    if (c != s.chan) { s.chan = c; bump(); }
+}
+static void poll_msgs(void) {
+    static uint32_t ver;
+    uint32_t v = hx_msgs_version();
+    if (v == ver || !s_mb) return;
+    ver = v;
+    int n;
+    do {
+        n = hx_get_messages(s_mb, MSG_BATCH, s_last_id);
+        for (int i = 0; i < n; i++) {
+            const hx_msg_t *g = &s_mb[i];
+            if (g->id > s_last_id) s_last_id = g->id;
+            if (!s.on || s.chan < 0 || g->outgoing || g->kind != HX_MSG_CHAN || g->chan != s.chan || !g->from[0]) continue;
+            chq_msg_t m; if (chq_parse(g->text, &m)) apply(g->from, g, &m);
+        }
+    } while (n == MSG_BATCH);
+}
+
+// ---------------- outgoing ----------------
+static bool can_send(char *err, size_t en) {
+    if (!s.on) { say(err, en, "Join or create a team first"); return false; }
+    if (s.chan < 0) { say(err, en, "The team channel is still being set up: try again in a moment"); return false; }
+    uint32_t w = hx_chat_wait_ms(), g = ms() - s_last_send_ms;
+    if (s_last_send_ms && g < GAP_MS && GAP_MS - g > w) w = GAP_MS - g;
+    if (w) { char b[48]; snprintf(b, sizeof b, "Slow down: %lu s", (unsigned long)((w + 999) / 1000)); say(err, en, b); return false; }
+    return true;
+}
+static bool send(const char *text, char *err, size_t en) {
+    if (!hx_cmd_send_chan(s.chan, text)) { say(err, en, "Radio busy: try again"); return false; }
+    s_last_send_ms = ms(); return true;
+}
+static bool my_pos(double *la, double *lo) { return area_my_pos(la, lo, NULL); }
+
+extern "C" bool chq_send_pos(char *err, size_t en) {
+    double la, lo;
+    if (!my_pos(&la, &lo)) { say(err, en, "No position yet (GPS)"); return false; }
+    if (s_last_pos_ms && ms() - s_last_pos_ms < POS_GAP_MS) { say(err, en, "Position sent a moment ago"); return false; }
+    if (!can_send(err, en)) return false;
+    char b[96]; chq_make_pos(b, sizeof b, la, lo, s.my_st);
+    if (!send(b, err, en)) return false;
+    s_last_pos_ms = s_last_beacon_ms = ms();
+    chq_runner_t *r = me(); if (r) { r->has_pos = true; r->lat = la; r->lon = lo; r->t_pos = r->t_seen = now_unix(); r->st = s.my_st; }
+    log_add(LG_POS, "You", "Shared position"); return true;
+}
+extern "C" bool chq_set_status(int st, const char *note, char *err, size_t en) {
+    if (st < 0 || st >= ST_N) return false;
+    if (!can_send(err, en)) return false;
+    char b[96]; chq_make_stat(b, sizeof b, st, note);
+    if (!send(b, err, en)) return false;
+    s.my_st = (uint8_t)st; save_team();
+    chq_runner_t *r = me(); if (r) { r->st = (uint8_t)st; r->help = st == ST_HELP; r->t_seen = now_unix(); }
+    log_add(LG_STAT, "You", "Status %s", CHQ_ST[st]); return true;
+}
+extern "C" bool chq_help(const char *note, char *err, size_t en) {
+    if (!can_send(err, en)) return false;
+    double la, lo; bool has = my_pos(&la, &lo);
+    char b[120]; chq_make_help(b, sizeof b, has, la, lo, note);
+    if (!send(b, err, en)) return false;
+    s.my_st = ST_HELP; save_team();
+    chq_runner_t *r = me(); if (r) { r->st = ST_HELP; r->help = true; r->t_seen = now_unix(); }
+    log_add(LG_HELP, "You", "Sent NEED HELP"); return true;
+}
+extern "C" bool chq_roll(char *err, size_t en) {
+    if (s_last_roll_ms && ms() - s_last_roll_ms < ROLL_GAP_MS) { say(err, en, "One roll call a minute"); return false; }
+    if (!can_send(err, en)) return false;
+    uint16_t seq = (uint16_t)(s.roll_seq % 999 + 1);
+    char b[24]; chq_make_roll(b, sizeof b, seq);
+    if (!send(b, err, en)) return false;
+    s.roll_seq = seq; s.roll_t = now_unix(); s_last_roll_ms = ms();
+    log_add(LG_ROLL, "You", "Roll call #%u", seq); return true;
+}
+extern "C" bool chq_mark(int kind, double la, double lo, const char *label, char *err, size_t en) {
+    if (kind < 0 || kind >= MK_N || !(la >= -90 && la <= 90 && lo >= -180 && lo <= 180)) { say(err, en, "Bad marker"); return false; }
+    if (!can_send(err, en)) return false;
+    char id[4]; static const char A[] = "0123456789abcdefghijklmnopqrstuvwxyz";
+    for (int tries = 0;; tries++) {                                       // a fresh id among our own markers
+        uint32_t r = esp_random(); for (int i = 0; i < 3; i++) { id[i] = A[r % 36]; r /= 36; } id[3] = 0;
+        bool used = false; for (int i = 0; i < s_nm; i++) if (s_m[i].mine && !strcmp(s_m[i].id, id)) used = true;
+        if (!used || tries > 20) break;
+    }
+    char b[120]; chq_make_mark(b, sizeof b, id, kind, la, lo, label);
+    if (!send(b, err, en)) return false;
+    hx_status_t st; hx_get_status(&st);
+    char lab[25]; chq_clean(label ? label : "", lab, sizeof lab);
+    mark_put(st.name, id, kind, la, lo, lab, true);
+    log_add(LG_MARK, "You", "Marker %s%s%s", CHQ_MK[kind], lab[0] ? " " : "", lab); return true;
+}
+extern "C" bool chq_unmark(const char *id, char *err, size_t en) {
+    int k = -1; for (int i = 0; i < s_nm; i++) if (s_m[i].mine && !strcmp(s_m[i].id, id)) k = i;
+    if (k < 0) { say(err, en, "Only markers you placed can be removed"); return false; }
+    if (!can_send(err, en)) return false;
+    char b[24]; chq_make_unmark(b, sizeof b, id);
+    if (!send(b, err, en)) return false;
+    mark_del(s_m[k].owner, id); log_add(LG_MARK, "You", "Removed a marker"); return true;
+}
+extern "C" bool chq_report(int kind, const char *text, char *err, size_t en) {
+    if (kind < 0 || kind >= RP_N || !text || !text[0]) { say(err, en, "Type the report first"); return false; }
+    if (!can_send(err, en)) return false;
+    char b[140]; chq_make_report(b, sizeof b, kind, text);
+    if (!send(b, err, en)) return false;
+    log_add(LG_REPORT, "You", "%s report sent", CHQ_RP[kind]); return true;
+}
+extern "C" void chq_set_beacon(uint8_t m) { if (m == 0 || m == 5 || m == 10 || m == 15) { s.beacon_min = m; save_team(); s_last_beacon_ms = ms(); bump(); } }
+
+// ---------------- team ----------------
+static bool name_ok(const char *t, char *err, size_t en) {
+    size_t n = strlen(t);
+    if (n < 1 || n > 23 || t[0] == '#') { say(err, en, "Team name: 1 to 23 characters, not starting with #"); return false; }
+    for (size_t i = 0; i < n; i++) if ((uint8_t)t[i] < 0x20) { say(err, en, "Team name: letters, numbers and spaces"); return false; }
+    static char names[HX_UI_CHANNELS][HX_NAME_MAX];
+    int c = hx_get_channels(names, HX_UI_CHANNELS);
+    for (int i = 0; i < c; i++) if (!strcmp(names[i], t) && strcmp(t, s_left)) { say(err, en, "A channel with that name already exists"); return false; }
+    if (c >= HX_UI_CHANNELS && strcmp(t, s_left)) { say(err, en, "All channel slots are used: remove one first"); return false; }
+    return true;
+}
+static bool begin(const char *team, const uint8_t key[16], char *err, size_t en) {
+    if (s.on) { say(err, en, "Leave the current team first"); return false; }
+    if (!name_ok(team, err, en)) return false;
+    if (!hx_cmd_add_private(team, key)) { say(err, en, "Radio busy: try again"); return false; }
+    strlcpy(s.team, team, sizeof s.team); memcpy(s_key, key, 16); s.on = true; s.chan = -1; s.my_st = ST_OK;
+    s_nr = 0; s_nm = 0; s.roll_seq = 0; s.roll_t = 0; save_team(); save_marks();
+    log_add(LG_TEAM, "You", "Team \"%s\" set up on this console", team); bump();
+    return true;
+}
+extern "C" bool chq_create(const char *team, char *err, size_t en) {
+    uint8_t k[16]; esp_fill_random(k, sizeof k);
+    bool ok = begin(team, k, err, en); mbedtls_platform_zeroize(k, sizeof k); return ok;
+}
+extern "C" bool chq_join(const char *team, const char *code, char *err, size_t en) {
+    uint8_t k[16];
+    if (!chq_code_parse(code, k)) { say(err, en, "That isn't a team code (26 characters, like 7QK2-...)"); return false; }
+    bool ok = begin(team, k, err, en); mbedtls_platform_zeroize(k, sizeof k); return ok;
+}
+extern "C" void chq_leave(void) {
+    if (!s.on) return;
+    hx_cmd_remove_channel(s.team); strlcpy(s_left, s.team, sizeof s_left);
+    log_add(LG_TEAM, "You", "Left team \"%s\"", s.team);
+    mbedtls_platform_zeroize(s_key, sizeof s_key);
+    s.on = false; s.team[0] = 0; s.chan = -1; s_nr = 0; s_nm = 0; s.beacon_min = 0;
+    save_team(); bump();
+}
+extern "C" bool chq_code(char out[34], char hex[33]) {
+    if (!s.on) return false;
+    chq_code_make(s_key, out); if (hex) chq_hex(s_key, 16, hex);
+    return true;
+}
+
+// ---------------- read ----------------
+extern "C" void chq_get(chq_state_t *o) { *o = s; }
+extern "C" int chq_runners(chq_runner_t *o, int max) {
+    int n = 0;
+    for (int pass = 0; pass < 2; pass++)                                  // HELP first
+        for (int i = 0; i < s_nr && n < max; i++) if ((pass == 0) == s_r[i].help) o[n++] = s_r[i];
+    for (int i = 1; i < n; i++) for (int j = i; j > 0 && o[j].help == o[j - 1].help && o[j].t_seen > o[j - 1].t_seen; j--) { chq_runner_t t = o[j]; o[j] = o[j - 1]; o[j - 1] = t; }
+    return n;
+}
+extern "C" int chq_marks(chq_mark_t *o, int max) { int n = s_nm < max ? s_nm : max; memcpy(o, s_m, sizeof(chq_mark_t) * n); return n; }
+extern "C" int chq_log(chq_log_t *o, int max) {
+    int n = 0; for (int i = 0; i < s_ln && n < max; i++) o[n++] = s_lg[(s_lh - 1 - i + CHQ_LOG) % CHQ_LOG];
+    return n;
+}
+
+extern "C" void chq_start(void) {
+    s_r = (chq_runner_t *)heap_caps_calloc(CHQ_RUNNERS, sizeof(chq_runner_t), MALLOC_CAP_SPIRAM);
+    s_lg = (chq_log_t *)heap_caps_calloc(CHQ_LOG, sizeof(chq_log_t), MALLOC_CAP_SPIRAM);
+    s_mb = (hx_msg_t *)heap_caps_calloc(MSG_BATCH, sizeof(hx_msg_t), MALLOC_CAP_SPIRAM);
+    s.chan = -1;
+    nvs_handle_t h; if (nvs_open("hxlink", NVS_READWRITE, &h) == ESP_OK) { nvs_erase_all(h); nvs_commit(h); nvs_close(h); }   // 0.4.28's Link, now gone
+    load(); bump();
+}
+extern "C" void chq_tick(void) {
+    if (!s_r || !s_lg) return;
+    if (s.on) find_chan();
+    poll_msgs();
+    if (s_marks_dirty) save_marks();
+    // the beacon: only if switched on; 5+ minutes apart, twice that while the channel is busy (> 25 %)
+    if (s.on && s.beacon_min && s.chan >= 0) {
+        hx_status_t st; hx_get_status(&st);
+        uint32_t gap = s.beacon_min * 60000u;
+        if (st.chan_window_ms && st.chan_busy_ms * 100 / st.chan_window_ms > 25) gap *= 2;
+        if (ms() - s_last_beacon_ms >= gap) { s_last_beacon_ms = ms(); char e[8]; chq_send_pos(e, sizeof e); }
+    }
+}

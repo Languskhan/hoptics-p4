@@ -4,6 +4,20 @@ A native ESP-IDF MeshCore companion for the CrowPanel Advanced 10.1" (ESP32-P4 r
 
 **Status: 0.4.8-alpha.** Console with ops-overview Home, live map, My fleet, MQTT observer (LetsMesh + a custom server such as SacMesh), Wi-Fi, an HTTPS dashboard and Wi-Fi updates with rollback. 0.4.3 made the uplinks heal themselves, stopped false fleet alarms and added restart/memory diagnostics; 0.4.4 frees internal RAM (LVGL heap, MQTT outbox and UI buffers moved to PSRAM) and splits radio errors by signal strength. 0.4.5 is a review-and-polish pass: security hardening of the web dashboard, OTA and MQTT, a real Alerts page, direct-message list with unread badges, saved screen settings, and smoother lists. 0.4.6 brings the HUD look with five colour themes, message resend and heard-by, a packet "reach" view, trace and nearby-repeater tools, a 24-hour history per contact, and Alerts you can mute. 0.4.7 updates the Wi-Fi link (ESP-Hosted 2.12) and adds the Hoptics logo. 0.4.8 adds the Region page, repeater stats, a field tester, screen sleep, LVGL 9.3 and a wide security pass.
 
+### New in 0.4.29
+- **Hoptics Chasqui** (the new **CHASQUI** page): your team on the mesh, with no internet needed. This console is the command post.
+  - **Set up:** create a team, then tap **Code** to show its team code. Runners join with that code, from another Hoptics console or handheld, or in a stock MeshCore app as a private channel.
+  - **What runners share:** positions and status (OK, MOVE, RALLY, OUT), markers (rally point, hazard, water, aid, CP, note) and short reports.
+  - **From the command post:**
+    - **Roll call** shows who has answered.
+    - **NEED HELP** sends an alarm with your position to every runner.
+    - **Share position** sends yours once; **Beacon** sends it on its own every 5, 10 or 15 minutes. The beacon is off unless you switch it on.
+  - **Where things show:** runners and markers appear on the Map; tap a runner or marker to jump there.
+  - **Ops log:** every event is logged and also saved to the SD card each day.
+  - **Removing markers:** long-press one of your own markers to remove it for the whole team.
+  - **How it works:** [docs/chasqui.md](docs/chasqui.md).
+- **Removed:** Hoptics Link, the Wi-Fi status view from 0.4.28. Chasqui replaces it, and the console clears Link's saved boards at start.
+
 ### New in 0.4.28
 - **Mesh Time Machine** (Map > 3D > **Time Machine**): every packet the console hears is kept and can be replayed on the 3D terrain.
   - **How it stores:** the last day is kept in memory, and every packet is written to the SD card once a minute (`/sd/hoptics/tm/`, one file per UTC day, the last 7 days kept). Recording starts once the clock is set from GPS or Wi-Fi.
@@ -18,10 +32,6 @@ A native ESP-IDF MeshCore companion for the CrowPanel Advanced 10.1" (ESP32-P4 r
   - **Getting the file:** download it, or upload one, on the web dashboard's **SD card files** list.
   - **Restoring:** pick the backup, type its passphrase and tap **Unlock and check**. Nothing changes until you confirm. The console then restarts and writes the backup first thing, before the radio starts.
   - **Passphrase:** without it, no one can open the backup, you included.
-- **Hoptics Link** (Settings > About > **Link**): cards for your other Hoptics boards on the same Wi-Fi. Each shows battery, uptime, RX/TX, noise floor, neighbours, radio settings and alerts.
-  - **Adding a board:** tap **Find boards**, pick a board and type the code shown into that board.
-  - **What it does:** it is read-only and signed, and it uses no radio airtime. The protocol is in [docs/hoptics-link.md](docs/hoptics-link.md).
-  - **Linux boards:** any Linux board can join with `tools/hxlink_peer.py`. Run `pair <code>` once, then `serve --name <name> --kind repeater`.
 - **Removed:** the Shack page. A ham console of its own will come later.
 
 ### What changed in 0.4.8
@@ -100,7 +110,7 @@ Dependencies are pinned in `main/idf_component.yml`. For an offline build, put t
 Partition layout (`partitions.csv`): NVS 256 KB, two 5 MB app slots, 5.7 MB storage.
 
 ## Tests
-`test/run.sh` runs host tests under ASan/UBSan. They cover base64, hashtag channel keys and HMAC (checked against Python), the rolling airtime and channel-busy sums, the 24-hour heard history, the LoRa airtime and SNR helpers of the reach view, the Region feed parsers (saved CoreScope replies and hostile input), the repeater stats parser, the MQTT observer formats, the field test helpers, the screen sleep and night dim rules, and the vendored MeshCore receive path fed hostile PATH and TRACE packets. Since 0.4.28 they also cover the Time Machine record format, the backup format and encryption (PBKDF2 checked against Python), and Hoptics Link (codes, keys, hostile JSON, and an end-to-end run against `tools/hxlink_peer.py`). They need `libmbedtls-dev`.
+`test/run.sh` runs host tests under ASan/UBSan. They cover base64, hashtag channel keys and HMAC (checked against Python), the rolling airtime and channel-busy sums, the 24-hour heard history, the LoRa airtime and SNR helpers of the reach view, the Region feed parsers (saved CoreScope replies and hostile input), the repeater stats parser, the MQTT observer formats, the field test helpers, the screen sleep and night dim rules, and the vendored MeshCore receive path fed hostile PATH and TRACE packets. Since 0.4.28 they also cover the Time Machine record format, the backup format and encryption (PBKDF2 checked against Python). They also cover the Chasqui message format and team codes, including hostile input. They need `libmbedtls-dev`.
 
 ## Uplinks and fleet status (0.4.3)
 - **Uplink self-heal:** an MQTT server that stays down for 3 minutes gets a fresh client (new DNS lookup, TLS session and login). If every server is down for 10 minutes while Wi-Fi still has an address, the Console rejoins Wi-Fi (at most once per 10 minutes).

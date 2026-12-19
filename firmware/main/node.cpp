@@ -370,10 +370,11 @@ public:
         heap_caps_free(b); nvs_close(h);
     }
     struct __attribute__((packed)) ChRec { char name[32]; uint8_t secret[32]; };
+    bool dropped(const char *nm) { for (int i = 0; i < 4; i++) if (drop[i][0] && !strcmp(drop[i], nm)) return true; return false; }
     void saveChannels() {
         ChRec recs[HX_UI_CHANNELS]; int n = 0; ChannelDetails d;
         for (int i = 0; i < MAX_GROUP_CHANNELS && n < HX_UI_CHANNELS; i++)
-            if (getChannel(i, d) && d.name[0]) { memcpy(recs[n].name, d.name, 32); recs[n].name[31] = 0; memcpy(recs[n].secret, d.channel.secret, 32); n++; }
+            if (getChannel(i, d) && d.name[0] && !dropped(d.name)) { memcpy(recs[n].name, d.name, 32); recs[n].name[31] = 0; memcpy(recs[n].secret, d.channel.secret, 32); n++; }
         nvs_handle_t h; if (nvs_open("hx", NVS_READWRITE, &h) != ESP_OK) return;
         nvs_set_blob(h, "chans", recs, n * sizeof(ChRec)); nvs_commit(h); nvs_close(h);
         memset(recs, 0, sizeof recs);
@@ -406,6 +407,33 @@ public:
         memset(h, 0, sizeof h);
         channels_dirty |= ok;
         return ok;
+    }
+
+    // a private channel with its own random key (Chasqui team): replaces the key if the name exists
+    bool addPrivate(const char *nm, const uint8_t key[16]) {
+        char name[32]; clean_text(name, sizeof name, nm);
+        if (!name[0] || name[0] == '#') return false;
+        ChannelDetails d; char k[32]; b64(key, 16, k, sizeof k);
+        for (int i = 0; i < 4; i++) if (!strcmp(drop[i], name)) drop[i][0] = 0;     // joined again before the restart
+        int slot = -1;                                         // same name: replace its key in place
+        for (int i = 0; i < MAX_GROUP_CHANNELS && slot < 0; i++) if (getChannel(i, d) && !strcmp(d.name, name)) slot = i;
+        if (slot >= 0) {
+            ChannelDetails n = {}; StrHelper::strncpy(n.name, name, sizeof n.name); memcpy(n.channel.secret, key, 16);
+            mesh::Utils::sha256(n.channel.hash, sizeof n.channel.hash, n.channel.secret, 16);
+            bool ok = setChannel(slot, n); memset(&n, 0, sizeof n); memset(k, 0, sizeof k); channels_dirty |= ok; return ok;
+        }
+        bool ok = addChannel(name, k) != NULL;
+        memset(k, 0, sizeof k); channels_dirty |= ok; return ok;
+    }
+    // Removing a channel at run time would shift the slot numbers the UI and the message history use, so a removed
+    // channel is left out of the saved list now and is gone after the next restart (until then it still works).
+    char drop[4][32] = {};
+    bool removeChannel(const char *nm) {
+        ChannelDetails d; bool have = false;
+        for (int i = 0; i < MAX_GROUP_CHANNELS; i++) if (getChannel(i, d) && d.name[0] && !strcmp(d.name, nm)) have = true;
+        if (!have) return false;
+        for (int i = 0; i < 4; i++) if (!drop[i][0] || !strcmp(drop[i], nm)) { StrHelper::strncpy(drop[i], nm, sizeof drop[i]); channels_dirty = true; return true; }
+        return false;
     }
 
     // ---- sending ----
@@ -788,8 +816,8 @@ static SimpleMeshTables s_tables;
 static HxMesh *s_mesh;
 
 // ---------------- commands from the UI ----------------
-enum { C_ADVERT, C_NAME, C_CHAN, C_DM, C_TAG, C_SAVE };
-typedef struct { uint8_t op; int8_t chan; bool flag; uint8_t pub[6]; char text[HX_TEXT_MAX]; } cmd_t;
+enum { C_ADVERT, C_NAME, C_CHAN, C_DM, C_TAG, C_SAVE, C_PRIV, C_CHDEL };
+typedef struct { uint8_t op; int8_t chan; bool flag; uint8_t pub[6]; uint8_t key[16]; char text[HX_TEXT_MAX]; } cmd_t;
 static QueueHandle_t s_q;
 
 static bool post(const cmd_t &c) { return s_q && xQueueSend(s_q, &c, 0) == pdTRUE; }   // false: queue full (or no radio)
@@ -799,6 +827,11 @@ extern "C" bool hx_cmd_send_chan(int ch, const char *t) { cmd_t c = {}; c.op = C
 extern "C" bool hx_cmd_send_dm(const uint8_t p[6], const char *t) { cmd_t c = {}; c.op = C_DM; memcpy(c.pub, p, 6); clean_text(c.text, sizeof c.text, t); return post(c); }
 extern "C" void hx_cmd_add_hashtag(const char *t) { cmd_t c = {}; c.op = C_TAG; clean_text(c.text, HX_NAME_MAX, t); post(c); }
 extern "C" void hx_cmd_save_now(void) { cmd_t c = {}; c.op = C_SAVE; post(c); }
+extern "C" bool hx_cmd_add_private(const char *name, const uint8_t key[16]) {
+    cmd_t c = {}; c.op = C_PRIV; clean_text(c.text, HX_NAME_MAX, name); memcpy(c.key, key, 16);
+    bool ok = post(c); memset(c.key, 0, 16); return ok;
+}
+extern "C" bool hx_cmd_remove_channel(const char *name) { cmd_t c = {}; c.op = C_CHDEL; clean_text(c.text, HX_NAME_MAX, name); return post(c); }
 
 static volatile bool s_have_pos; static double s_lat, s_lon;
 static volatile int8_t s_share_pos = -1;                // -1 = not read from NVS yet
@@ -1125,6 +1158,8 @@ static void handle(const cmd_t &c) {
         break; }
     case C_NAME: s_mesh->setName(text); break;
     case C_TAG: s_mesh->addHashtag(text); if (s_mesh->channels_dirty) s_mesh->saveChannels(); break;
+    case C_PRIV: s_mesh->addPrivate(text, c.key); if (s_mesh->channels_dirty) s_mesh->saveChannels(); break;
+    case C_CHDEL: s_mesh->removeChannel(text); if (s_mesh->channels_dirty) s_mesh->saveChannels(); break;
     case C_SAVE: if (s_mesh->contacts_dirty) s_mesh->saveContacts(); if (s_mesh->channels_dirty) s_mesh->saveChannels(); break;
     case C_CHAN: if (text[0]) { if (chat_take()) send_chan_msg(c.chan, text, 0, 0); else chat_refused(HX_MSG_CHAN, c.chan, NULL, text); } break;   // [B]
     case C_DM: if (text[0]) { if (chat_take()) send_dm_msg(c.pub, text, 0, 0); else chat_refused(HX_MSG_DM, 0, c.pub, text); } break;
@@ -1168,7 +1203,7 @@ static void mesh_task(void *) {
     hx_contacts_refresh();
     for (;;) {
         cmd_t c;
-        while (xQueueReceive(s_q, &c, 0) == pdTRUE) handle(c);
+        while (xQueueReceive(s_q, &c, 0) == pdTRUE) { handle(c); memset(c.key, 0, sizeof c.key); }
         if (s_gps_time) {
             uint32_t old = s_rtc.getCurrentTime(), nt = s_gps_time; s_gps_time = 0;
             bool first = !s_st.clock_set;                         // only this task writes clock_set

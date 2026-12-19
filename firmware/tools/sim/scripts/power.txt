@@ -5,11 +5,11 @@ expect_backlight 80
 wait 301000
 expect_backlight 10
 # first touch on a dim screen only wakes it: the rail button under the finger must not fire
-tap 48 224
+tap 48 264
 expect_tap noclick
 expect_page settings
 expect_backlight 80
-tap 48 224
+tap 48 264
 expect_tap click
 expect_page fleet
 page settings
@@ -59,6 +59,6 @@ close
 set clock 1
 wait 301000
 expect_backlight 10
-tap 48 292
+tap 48 324
 expect_tap click
 expect_page chats
