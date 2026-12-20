@@ -64,7 +64,7 @@ static inline void chq_clean(const char *src, char *out, size_t n) {
     for (const unsigned char *p = (const unsigned char *)src; *p && i + 1 < n; ) {
         int len = *p < 0x80 ? 1 : (*p & 0xE0) == 0xC0 ? 2 : (*p & 0xF0) == 0xE0 ? 3 : (*p & 0xF8) == 0xF0 ? 4 : 0;
         if (!len) { p++; continue; }                                         // stray continuation byte: dropped
-        bool ok = true; for (int k = 1; k < len; k++) if ((p[k] & 0xC0) != 0x80) ok = false;
+        bool ok = true; for (int k = 1; k < len; k++) if ((p[k] & 0xC0) != 0x80) { ok = false; break; }   // stops at the NUL
         if (!ok) { p++; continue; }
         if ((size_t)len > n - 1 - i) break;
         if (len == 1) out[i++] = *p < 0x20 || *p == 0x7F ? ' ' : (char)*p;

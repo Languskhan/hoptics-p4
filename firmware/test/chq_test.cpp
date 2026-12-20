@@ -21,7 +21,10 @@ int main() {
         "^R 0", "^R 1000", "^R 12 x", "^R -1", "^A 5", "^A 5 OK 38", "^M A1Z WATER 38.5,-121.5", "^M ab WATER 38.5,-121.5", "^M abc BOMB 38.5,-121.5",
         "^M abc DEL x", "^T SPOT", "^T PARTY hello", "^X 1", "^Pq", "^S", "^S GOOD", "^H", "^H 38.5"};
     for (const char *s : bad) { bool r = chq_parse(s, &m); if (r) printf("  accepted: %s\n", s); CHECK(!r); }
-    CHECK(chq_parse("^S OK a\x01" "b\xC3", &m) && !strcmp(m.note, "a b"));            // control char, cut UTF-8
+    CHECK(chq_parse("^S OK a\x01" "b\xC3", &m) && !strcmp(m.note, "a b"));
+    {   // a cut 4-byte character at the very end: nothing past the NUL is read (ASan)
+        char *t = (char *)malloc(3); t[0] = 'a'; t[1] = (char)0xF0; t[2] = 0; char o[8]; chq_clean(t, o, sizeof o); CHECK(!strcmp(o, "a")); free(t);
+    }            // control char, cut UTF-8
     std::string longnote = "^S OK " + std::string(120, 'x'); CHECK(chq_parse(longnote.c_str(), &m) && strlen(m.note) == CHQ_NOTE - 1);
     // team codes
     uint8_t k[16], k2[16]; char code[34];
