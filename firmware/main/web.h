@@ -23,6 +23,9 @@ void web_new_code(void);                    // new code; signs out every browser
 void web_get_fingerprint(char *out, size_t n);   // first 8 bytes of the HTTPS certificate's SHA-256 ("" until the server has started)
 void web_get_ota(web_ota_t *out);
 void web_ota_confirm(bool install);         // only called from the touch screen
+// Download an app image over HTTPS into the update slot; on success the screen asks to Install as for an upload.
+// sha_hex: the release's published SHA-256 of the whole file. Blocking: call from a background task.
+bool web_ota_fetch(const char *url, const char *sha_hex, char *why, size_t wn);
 #ifdef __cplusplus
 }
 #endif

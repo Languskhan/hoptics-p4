@@ -1,0 +1,20 @@
+# chat long-press actions: reply (@mention), reactions, message privately
+page chats
+tap 230 130
+longpress 600 170
+expect_text Reply
+expect_text Copy to input box
+shot ca_menu
+tap 600 149                        # Reply: mention in the box, keyboard up
+expect_text @[Ava Heltec V4]
+shot ca_reply
+page chats
+tap 230 130
+longpress 600 170
+tap 493 94                         # thumbs up reaction, sent as a reply
+expect_toast Reaction sent
+shot ca_react
+longpress 600 170
+tap 600 203                        # Message privately
+expect_text Ava Heltec V4
+shot ca_dm

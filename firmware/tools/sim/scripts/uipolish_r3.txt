@@ -1,0 +1,81 @@
+# Core UI review round 3: the chat send limit (1 s apart, 10 a minute, enforced on the mesh task), a send the
+# limit refused (failed + Resend), and the danger confirmation. Runs in every theme.
+page chats
+tap 230 474                       # Ava: one DM not confirmed, one refused by the limit
+expect_text not sent: too fast
+shot r3_refused
+tap 928 312                       # Resend on the refused one: no warning, it never went out
+expect_toast Sending again
+longpress 860 260                 # its packet details say it never went on the air
+tap 860 306
+expect_text never went on the air
+shot r3_refused_reach
+close
+page chats
+tap 230 130                       # Public
+tap 560 548                       # message box: keyboard up
+type post 1
+tap 990 568                       # keyboard OK sends
+expect_text WAIT 1 s
+tap 930 312                       # SEND is disabled while the limit runs: nothing happens
+expect_tap noclick
+wait 1600
+expect_text SEND
+type post 2
+tap 990 568
+wait 1600
+type post 3
+tap 990 568
+wait 1600
+type post 4
+tap 990 568
+wait 1600
+type post 5
+tap 990 568
+wait 1600
+type post 6
+tap 990 568
+wait 1600
+type post 7
+tap 990 568
+wait 1600
+type post 8
+tap 990 568
+wait 1600
+type post 9
+tap 990 568
+wait 1600
+type post 10
+tap 990 568
+wait 1600
+type post 11                      # the 11th inside a minute: SEND shows the wait, Enter says slow down
+expect_text WAIT
+tap 990 568
+expect_toast Slow down: 3
+expect_text post 11
+shot r3_slow
+expect_no_text not sent: too fast
+page chats
+dconfirm
+expect_text Forget password?
+shot r3_danger
+tap 519 350                       # Cancel
+expect_no_text Forget password?
+# pressed feedback: a held bubble, the attention row, the radar card
+page chats
+tap 230 194                       # #smf
+press 600 170
+shot r3_bubble_pressed
+release
+page home
+press 760 234
+shot r3_attn_pressed
+release
+expect_page settings
+page home
+press 200 400
+shot r3_radar_pressed
+release
+expect_page map
+page alerts
+shot r3_alerts

@@ -11,18 +11,23 @@
 #include "ui.h"
 #include "esp_attr.h"
 #include "ui_int.h"
+#include "diag.h"
+#include "tones.h"
+#include "area.h"
+#include <time.h>
 #include "net.h"
 #include "map.h"
 #include "fonts.h"
 #include "mqtt_obs.h"
 #include "nvs.h"
 
+void chrome_raise(void);                               // ui_chrome.cpp
 lv_obj_t *s_pages[P_COUNT], *s_nav[P_COUNT], *s_kb, *s_toast, *s_setup, *s_badge[P_COUNT];
 int s_page = P_HOME;
 // Only touch a label when its text really changed: LVGL redraws the area on every set, even with the same text
 void set_text_if(lv_obj_t *l, const char *t) { if (l && strcmp(lv_label_get_text(l), t)) lv_label_set_text(l, t); }
 void show_if(lv_obj_t *o, bool show) {
-    if (o && show == lv_obj_has_flag(o, LV_OBJ_FLAG_HIDDEN)) { if (show) lv_obj_clear_flag(o, LV_OBJ_FLAG_HIDDEN); else lv_obj_add_flag(o, LV_OBJ_FLAG_HIDDEN); }
+    if (o && show == lv_obj_has_flag(o, LV_OBJ_FLAG_HIDDEN)) { if (show) lv_obj_remove_flag(o, LV_OBJ_FLAG_HIDDEN); else lv_obj_add_flag(o, LV_OBJ_FLAG_HIDDEN); }
 }
 void text_color_if(lv_obj_t *o, lv_color_t c) { if (!lv_color_eq(lv_obj_get_style_text_color(o, 0), c)) lv_obj_set_style_text_color(o, c, 0); }
 void bg_color_if(lv_obj_t *o, lv_color_t c) { if (!lv_color_eq(lv_obj_get_style_bg_color(o, 0), c)) lv_obj_set_style_bg_color(o, c, 0); }
@@ -38,7 +43,7 @@ lv_obj_t *box(lv_obj_t *p, int x, int y, int w, int h, lv_color_t bg) {
     lv_obj_set_style_bg_opa(o, lv_color_eq(bg, C_CARD) ? hx_th()->card_opa : (lv_opa_t)LV_OPA_COVER, 0);
     lv_obj_set_style_border_width(o, 1, 0); lv_obj_set_style_border_color(o, C_LINE, 0);
     lv_obj_set_style_radius(o, 6, 0); lv_obj_set_style_pad_all(o, 12, 0); lv_obj_set_style_shadow_width(o, 0, 0);
-    lv_obj_clear_flag(o, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_remove_flag(o, LV_OBJ_FLAG_SCROLLABLE);
     hx_hud_corners(o);
     return o;
 }
@@ -47,6 +52,10 @@ lv_obj_t *text(lv_obj_t *p, const lv_font_t *f, lv_color_t c, int x, int y, cons
     lv_obj_set_style_text_font(l, f, 0); lv_obj_set_style_text_color(l, c, 0);
     lv_obj_set_pos(l, x, y); lv_label_set_text(l, t);
     return l;
+}
+void one_line(lv_obj_t *l, int32_t w) {
+    lv_obj_set_size(l, w, lv_font_get_line_height(lv_obj_get_style_text_font(l, LV_PART_MAIN)));
+    lv_label_set_long_mode(l, LV_LABEL_LONG_MODE_DOTS);
 }
 lv_obj_t *button(lv_obj_t *p, int x, int y, int w, int h, const char *t, lv_event_cb_t cb, void *ud, bool primary) {
     // primary = accent fill; secondary = outlined on a dark fill. Pressed: darker accent / accent outline + tint.
@@ -60,18 +69,20 @@ lv_obj_t *button(lv_obj_t *p, int x, int y, int w, int h, const char *t, lv_even
         lv_obj_set_style_bg_color(b, C_BG, 0); lv_obj_set_style_border_width(b, 1, 0); lv_obj_set_style_border_color(b, C_LINE, 0);
         lv_obj_set_style_bg_color(b, lv_color_mix(C_ACC, C_BG, 60), LV_STATE_PRESSED); lv_obj_set_style_border_color(b, C_ACC, LV_STATE_PRESSED);
     }
-    lv_obj_t *l = lv_label_create(b); lv_label_set_text(l, t); lv_obj_center(l);
+    // disabled (lv_obj_add_state(b, LV_STATE_DISABLED)): flat line-coloured fill, muted text; say why next to it
+    lv_obj_set_style_bg_color(b, C_LINE, LV_STATE_DISABLED); lv_obj_set_style_border_color(b, C_LINE, LV_STATE_DISABLED);
+    lv_obj_set_style_text_color(b, primary ? C_ON_ACC : C_TEXT, 0); lv_obj_set_style_text_color(b, C_MUTE, LV_STATE_DISABLED);
+    lv_obj_t *l = lv_label_create(b); lv_label_set_text(l, t); lv_obj_center(l);   // label inherits the button's text colour
     lv_obj_set_style_text_font(l, &hx_f18, 0);
-    lv_obj_set_style_text_color(l, primary ? C_ON_ACC : C_TEXT, 0);
     if (cb) lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, ud);
     return b;
 }
 
 void toast(const char *msg) {
     lv_label_set_text(s_toast, msg);
-    lv_obj_clear_flag(s_toast, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_move_foreground(s_toast);
-    lv_obj_set_user_data(s_toast, (void *)(uintptr_t)(esp_timer_get_time() / 1000 + 3500));
+    lv_obj_remove_flag(s_toast, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_move_to_index(s_toast, -1);
+    lv_obj_set_user_data(s_toast, (void *)(uintptr_t)(uint32_t)(esp_timer_get_time() / 1000 + 3500));   // 32-bit ms deadline
 }
 // Two-button confirmation for actions that can't be undone with one tap
 typedef void (*confirm_fn)(void);
@@ -85,7 +96,9 @@ static void confirm_no(lv_event_t *e) {
     lv_obj_t *mb = (lv_obj_t *)lv_obj_get_user_data((lv_obj_t *)lv_event_get_target(e));
     if (mb) lv_msgbox_close(mb);
 }
-void confirm(const char *title, const char *msg, const char *yes, confirm_fn fn) {
+// danger: the action deletes or stops something (Forget, Stop): the action button and the frame in the bad colour
+static void confirm_ex(const char *title, const char *msg, const char *yes, confirm_fn fn, bool danger) {
+    lv_color_t ac = danger ? C_BAD : C_ACC;
     lv_obj_t *mb = lv_msgbox_create(NULL);                         // NULL parent = modal on top of everything
     lv_msgbox_add_title(mb, title);
     lv_msgbox_add_text(mb, msg);
@@ -98,24 +111,32 @@ void confirm(const char *title, const char *msg, const char *yes, confirm_fn fn)
     if (ti) { lv_obj_set_style_text_font(ti, &hx_ox18, 0); lv_obj_set_style_text_color(ti, C_TEXT, 0); }
     lv_obj_t *hd = lv_msgbox_get_header(mb), *ft = lv_msgbox_get_footer(mb), *ct = lv_msgbox_get_content(mb);
     if (hd) { lv_obj_set_style_bg_opa(hd, LV_OPA_TRANSP, 0); lv_obj_set_style_border_width(hd, 0, 0); }
-    if (ft) { lv_obj_set_style_bg_opa(ft, LV_OPA_TRANSP, 0); lv_obj_set_style_border_width(ft, 0, 0); lv_obj_set_style_pad_column(ft, 12, 0); }
-    if (ct) { lv_obj_set_style_text_font(ct, &hx_f16, 0); lv_obj_set_style_text_color(ct, C_DIM, 0); }
+    if (ft) {   // the footer is LV_DPI_DEF/3 (43 px) tall by default: grow it to the 48 px buttons plus a gap above them
+        lv_obj_set_style_bg_opa(ft, LV_OPA_TRANSP, 0); lv_obj_set_style_border_width(ft, 0, 0); lv_obj_set_style_pad_column(ft, 12, 0);
+        lv_obj_set_height(ft, LV_SIZE_CONTENT); lv_obj_set_style_pad_top(ft, 16, 0); lv_obj_set_style_pad_bottom(ft, 4, 0);
+        lv_obj_set_flex_align(ft, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+        lv_obj_remove_flag(ft, LV_OBJ_FLAG_SCROLLABLE);
+    }
+    if (ct) { lv_obj_set_style_text_font(ct, &hx_f16, 0); lv_obj_set_style_text_color(ct, C_DIM, 0); lv_obj_remove_flag(ct, LV_OBJ_FLAG_SCROLLABLE); }
     lv_obj_t *bs[2] = { b1, b2 };
     for (int i = 0; i < 2; i++) {
         lv_obj_set_style_radius(bs[i], 6, 0); lv_obj_set_style_shadow_width(bs[i], 0, 0); lv_obj_set_style_text_font(bs[i], &hx_f18, 0);
         lv_obj_set_style_min_width(bs[i], 130, 0); lv_obj_set_style_bg_opa(bs[i], LV_OPA_COVER, 0);
-        lv_obj_set_style_bg_color(bs[i], i ? C_ACC : C_BG, 0); lv_obj_set_style_text_color(bs[i], i ? C_ON_ACC : C_TEXT, 0);
+        lv_obj_set_style_bg_color(bs[i], i ? ac : C_BG, 0); lv_obj_set_style_text_color(bs[i], i ? C_ON_ACC : C_TEXT, 0);
         lv_obj_set_style_border_width(bs[i], i ? 0 : 1, 0); lv_obj_set_style_border_color(bs[i], C_LINE, 0);
-        lv_obj_set_style_bg_color(bs[i], i ? lv_color_mix(C_ACC, C_BG, 170) : lv_color_mix(C_ACC, C_BG, 60), LV_STATE_PRESSED);
+        lv_obj_set_style_bg_color(bs[i], i ? lv_color_mix(ac, C_BG, 170) : lv_color_mix(C_ACC, C_BG, 60), LV_STATE_PRESSED);
     }
+    if (danger) lv_obj_set_style_border_color(mb, C_BAD, 0);
     hx_hud_corners(mb);
     lv_obj_add_event_cb(b1, confirm_no, LV_EVENT_CLICKED, NULL);
     lv_obj_add_event_cb(b2, confirm_yes, LV_EVENT_CLICKED, (void *)fn);
     lv_obj_set_width(mb, 460); lv_obj_center(mb);
 }
+void confirm(const char *title, const char *msg, const char *yes, confirm_fn fn) { confirm_ex(title, msg, yes, fn, false); }
+void confirm_danger(const char *title, const char *msg, const char *yes, confirm_fn fn) { confirm_ex(title, msg, yes, fn, true); }
 void ago(char *out, size_t n, uint32_t now, uint32_t t) {
     if (!t || t > now + 300) { snprintf(out, n, "-"); return; }
-    uint32_t d = now - t;
+    uint32_t d = t > now ? 0 : now - t;                    // a clock slightly ahead of ours: "0s", not a wrapped age
     if (d < 90) snprintf(out, n, "%lus", (unsigned long)d);
     else if (d < 5400) snprintf(out, n, "%lum", (unsigned long)(d / 60));
     else if (d < 172800) snprintf(out, n, "%luh", (unsigned long)(d / 3600));
@@ -145,7 +166,7 @@ static void ta_focus(lv_event_t *e) {
     lv_obj_t *ta = (lv_obj_t *)lv_event_get_target(e);
     if (s_kb_lifted) { lv_obj_set_style_translate_y(s_kb_lifted, 0, 0); s_kb_lifted = NULL; }
     lv_keyboard_set_textarea(s_kb, ta);
-    lv_obj_clear_flag(s_kb, LV_OBJ_FLAG_HIDDEN); lv_obj_move_foreground(s_kb);
+    lv_obj_remove_flag(s_kb, LV_OBJ_FLAG_HIDDEN); lv_obj_move_to_index(s_kb, -1);
     lv_obj_update_layout(ta);
     lv_area_t a; lv_obj_get_coords(ta, &a);
     int32_t need = a.y2 + 10 - (600 - KB_H);
@@ -163,6 +184,7 @@ lv_obj_t *field(lv_obj_t *p, int x, int y, int w, const char *placeholder, int m
     lv_obj_t *ta = lv_textarea_create(p);
     lv_obj_set_pos(ta, x, y); lv_obj_set_size(ta, w, 48);
     lv_textarea_set_one_line(ta, true); lv_textarea_set_max_length(ta, maxlen);
+    lv_obj_set_scrollbar_mode(ta, LV_SCROLLBAR_MODE_OFF);           // one line: a scroll bar only draws over the text
     lv_textarea_set_placeholder_text(ta, placeholder);
     lv_obj_set_style_bg_color(ta, C_BG, 0); lv_obj_set_style_bg_opa(ta, LV_OPA_COVER, 0); lv_obj_set_style_text_color(ta, C_TEXT, 0);
     lv_obj_set_style_border_width(ta, 1, 0); lv_obj_set_style_radius(ta, 6, 0);
@@ -181,7 +203,7 @@ void show_page(int p) {
     s_page = p; kb_hide();
     map_show(p == P_MAP);
     for (int i = 0; i < P_COUNT; i++)
-        if (i == p) lv_obj_clear_flag(s_pages[i], LV_OBJ_FLAG_HIDDEN); else lv_obj_add_flag(s_pages[i], LV_OBJ_FLAG_HIDDEN);
+        if (i == p) lv_obj_remove_flag(s_pages[i], LV_OBJ_FLAG_HIDDEN); else lv_obj_add_flag(s_pages[i], LV_OBJ_FLAG_HIDDEN);
     chrome_page(p);
 }
 
@@ -330,6 +352,43 @@ static void ops_update(const hx_status_t *st, uint64_t now_ms) {
         attn_add(C_WARN, "NOISE", "Noise floor is up", sub, P_RADIO);
     }
     if (!st->named) attn_add(C_ACC, "SET UP", "Name this node", "Settings, then Advert on the Radio page", P_SETTINGS);
+    // area desk: severe weather, a strong nearby quake in the last 6 h, a wildfire within 50 km, a geomagnetic storm
+    {
+        static ar_snap_t ar; static uint32_t arv = (uint32_t)-1; static bool arh;
+        uint32_t v = area_version(); if (v != arv) { arv = v; arh = area_get(&ar); }
+        int64_t now = st->clock_set ? (int64_t)st->clock : 0;                // 0: clock unknown, skip the time checks
+        if (arh) {
+            for (int i = 0; i < ar.al_n; i++) if (ar.al[i].sev >= AR_SEV_MODERATE && (!ar.al[i].ends || !now || ar.al[i].ends > now)) {
+                attn_add(ar.al[i].sev >= AR_SEV_SEVERE ? C_BAD : C_WARN, "WEATHER", ar.al[i].event, ar.al[i].headline, P_ALERTS); break;   // the worst one
+            }
+            for (int i = 0; i < ar.q_n; i++) if (ar.q[i].mag >= 4.0f && ar.q[i].km <= 200 && now && now - ar.q[i].t < 6 * 3600) {
+                char t[72], sb[64]; snprintf(t, sizeof t, "M%.1f earthquake, %.0f km away", ar.q[i].mag, ar.q[i].km); snprintf(sb, sizeof sb, "%s", ar.q[i].place);
+                attn_add(C_WARN, "QUAKE", t, sb, P_ALERTS); break;
+            }
+            for (int i = 0; i < ar.f_n; i++) if (ar.f[i].km <= 50) {
+                char t[72], sb[64]; snprintf(t, sizeof t, "%.24s fire, %.0f km away", ar.f[i].name, ar.f[i].km);
+                if (ar.f[i].pct >= 0) snprintf(sb, sizeof sb, "%.0f acres, %d%% contained", ar.f[i].acres, ar.f[i].pct); else snprintf(sb, sizeof sb, "Active wildfire nearby");
+                attn_add(C_WARN, "FIRE", t, sb, P_ALERTS); break;
+            }
+            if (ar.kp_ok && ar_g(ar.kp) >= 2) { char t[72]; snprintf(t, sizeof t, "Geomagnetic storm G%d (Kp %.1f)", ar_g(ar.kp), ar.kp); attn_add(C_WARN, "SPACE WX", t, "HF degraded, GPS may wander", P_ALERTS); }
+        }
+    }
+    // alert tone: a red item that wasn't there a second ago (not in the first minute: everything is new at start)
+    {
+        static uint32_t prev[ATTN_MAX]; static int prev_n;
+        uint32_t cur[ATTN_MAX]; int cn = 0; bool fresh = false;
+        for (int i = 0; i < s_attn_n && cn < ATTN_MAX; i++) {
+            if (!lv_color_eq(s_attn[i].c, C_BAD)) continue;
+            uint32_t h = 2166136261u;
+            for (const char *p = s_attn[i].tag; *p; p++) h = (h ^ (uint8_t)*p) * 16777619u;
+            for (const char *p = s_attn[i].title; *p; p++) h = (h ^ (uint8_t)*p) * 16777619u;
+            bool seen = false; for (int k = 0; k < prev_n; k++) if (prev[k] == h) seen = true;
+            if (!seen) fresh = true;
+            cur[cn++] = h;
+        }
+        if (fresh && st->uptime_s > 60) tone_event(TE_ALERT);
+        memcpy(prev, cur, sizeof cur); prev_n = cn;
+    }
     (void)now_ms;
 }
 
@@ -352,7 +411,7 @@ lv_obj_t *panel(lv_obj_t *p, int x, int y, int w, int h) {
     lv_obj_set_style_pad_all(o, 10, 0);
     return o;
 }
-void no_click(lv_obj_t *o) { lv_obj_clear_flag(o, (lv_obj_flag_t)(LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE)); }
+void no_click(lv_obj_t *o) { lv_obj_remove_flag(o, (lv_obj_flag_t)(LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE)); }
 static void diamond(lv_obj_t *p, int x, int y) {
     static const lv_point_precise_t pts[5] = {{4, 1}, {7, 4}, {4, 7}, {1, 4}, {4, 1}};
     lv_obj_t *l = lv_line_create(p);
@@ -381,8 +440,8 @@ void frows_build(lv_obj_t *p, frow_t *r, int n, int y, int w) {
         lv_obj_set_style_bg_opa(o, LV_OPA_TRANSP, 0); lv_obj_set_style_border_width(o, 0, 0); lv_obj_set_style_pad_all(o, 0, 0);
         no_click(o);
         r[i].row = o;
-        r[i].name = text(o, &hx_f16, C_TEXT, 0, 0, ""); lv_obj_set_width(r[i].name, w - 100); lv_label_set_long_mode(r[i].name, LV_LABEL_LONG_DOT);
-        r[i].sub = text(o, &hx_mono12, C_MUTE, 0, 23, ""); lv_obj_set_width(r[i].sub, w - 4); lv_label_set_long_mode(r[i].sub, LV_LABEL_LONG_DOT);
+        r[i].name = text(o, &hx_f16, C_TEXT, 0, 0, ""); one_line(r[i].name, w - 100);
+        r[i].sub = text(o, &hx_mono12, C_MUTE, 0, 23, ""); one_line(r[i].sub, w - 4);
         r[i].st = text(o, &hx_ox14, C_DIM, 0, 2, ""); lv_obj_align(r[i].st, LV_ALIGN_TOP_RIGHT, 0, 2);
         lv_obj_set_style_text_letter_space(r[i].st, 1, 0);
         lv_obj_add_flag(o, LV_OBJ_FLAG_HIDDEN);
@@ -410,17 +469,29 @@ void frows_fill(frow_t *r, int n, lv_obj_t *empty) {
 }
 void goto_cb(lv_event_t *e) { show_page((int)(intptr_t)lv_event_get_user_data(e)); }
 void attn_cb(lv_event_t *e) { int i = (int)(intptr_t)lv_event_get_user_data(e); if (i >= 0 && i < s_attn_n) show_page(s_attn[i].page); }
+// The mesh task allows a flood advert once per 30 s and a zero-hop one once per 10 s. A button that sent one is
+// remembered and shows the wait ("Wait 24 s", greyed) until it can be used again (advert_btns_tick, every tick).
+static struct { lv_obj_t *b; bool flood; char lab[24]; } s_adv[2];
+static void advert_btns_tick(void) {
+    for (int i = 0; i < 2; i++) {
+        if (!s_adv[i].b) continue;
+        uint32_t w = hx_advert_wait_ms(s_adv[i].flood); char t[24];
+        if (w) snprintf(t, sizeof t, "Wait %lu s", (unsigned long)((w + 999) / 1000));
+        set_text_if(lv_obj_get_child(s_adv[i].b, 0), w ? t : s_adv[i].lab);
+        if ((w != 0) != lv_obj_has_state(s_adv[i].b, LV_STATE_DISABLED)) { if (w) lv_obj_add_state(s_adv[i].b, LV_STATE_DISABLED); else lv_obj_remove_state(s_adv[i].b, LV_STATE_DISABLED); }
+    }
+}
 void advert_cb(lv_event_t *e) {
     hx_status_t st; hx_get_status(&st);
     if (!st.named) { toast("Name this node first (Settings)"); return; }
     bool flood = lv_event_get_user_data(e) != NULL;
-    static int64_t last_flood_ms;                      // the mesh task drops flood adverts < 30 s apart: say so here
-    int64_t now = esp_timer_get_time() / 1000;
-    if (flood && last_flood_ms && now - last_flood_ms < 31000) {
-        char m[64]; snprintf(m, sizeof m, "Advert already sent. Next one in %d s", (int)((31000 - (now - last_flood_ms) + 999) / 1000));
-        toast(m); return;
+    lv_obj_t *b = (lv_obj_t *)lv_event_get_current_target(e);
+    int k = flood ? 0 : 1;
+    if (!s_adv[k].b && b && lv_obj_get_child(b, 0)) {
+        s_adv[k].b = b; s_adv[k].flood = flood; snprintf(s_adv[k].lab, sizeof s_adv[k].lab, "%s", lv_label_get_text(lv_obj_get_child(b, 0)));
     }
-    if (flood) last_flood_ms = now;
+    uint32_t w = hx_advert_wait_ms(flood);
+    if (w) { char m[64]; snprintf(m, sizeof m, "Advert already sent. Next one in %lu s", (unsigned long)((w + 999) / 1000)); toast(m); return; }
     hx_cmd_advert(flood);
     toast(flood ? "Advert sent across the mesh" : "Advert sent to nearby nodes (zero hop)");
 }
@@ -429,7 +500,7 @@ void build_note(lv_obj_t *pg, const char *title, const char *body) {
     lv_obj_t *c = panel(pg, 12, 12, CONTENT_W - 24, 200);
     text(c, &hx_ox24, C_TEXT, 0, 0, title);
     lv_obj_t *l = text(c, &hx_f16, C_DIM, 0, 44, body);
-    lv_obj_set_width(l, CONTENT_W - 60); lv_label_set_long_mode(l, LV_LABEL_LONG_WRAP);
+    lv_obj_set_width(l, CONTENT_W - 60); lv_label_set_long_mode(l, LV_LABEL_LONG_MODE_WRAP);
 }
 
 // ==== [C] HUD section label ====
@@ -440,7 +511,7 @@ static void hud_diamond_draw(lv_event_t *e) {
     lv_area_t a; lv_obj_get_coords(o, &a);
     int32_t cx = a.x1 + 4, cy = (a.y1 + a.y2) / 2, r = 4;
     lv_draw_triangle_dsc_t d; lv_draw_triangle_dsc_init(&d);
-    d.bg_color = C_ACC; d.bg_opa = LV_OPA_COVER;
+    d.color = C_ACC; d.opa = LV_OPA_COVER;
     d.p[0].x = cx - r; d.p[0].y = cy; d.p[1].x = cx; d.p[1].y = cy - r; d.p[2].x = cx + r; d.p[2].y = cy;
     lv_draw_triangle(lv_event_get_layer(e), &d);
     d.p[1].y = cy + r;
@@ -472,6 +543,7 @@ bool ui_covered(void) {
     return false;
 }
 static void refresh(lv_timer_t *) {
+    diag_ui_alive();
     static ui_ctx_t c;
     EXT_RAM_BSS_ATTR static hx_pkt_t pk[HX_PKT_HIST];
     static int last_page = -1; static uint64_t last_sec = 0;
@@ -483,7 +555,9 @@ static void refresh(lv_timer_t *) {
     // read the clock after the packet snapshot: every packet in it is then older than now_ms (a packet logged
     // between the two reads would otherwise get a negative age, shown as ~49 days)
     c.now_ms = esp_timer_get_time() / 1000;
-    if (!lv_obj_has_flag(s_toast, LV_OBJ_FLAG_HIDDEN) && c.now_ms > (uintptr_t)lv_obj_get_user_data(s_toast)) lv_obj_add_flag(s_toast, LV_OBJ_FLAG_HIDDEN);
+    // wrap-safe: the deadline is a 32-bit ms clock (a plain compare hid every toast at once after 49.7 days up)
+    if (!lv_obj_has_flag(s_toast, LV_OBJ_FLAG_HIDDEN) && (int32_t)((uint32_t)c.now_ms - (uint32_t)(uintptr_t)lv_obj_get_user_data(s_toast)) > 0)
+        lv_obj_add_flag(s_toast, LV_OBJ_FLAG_HIDDEN);
     c.second = c.now_ms - last_sec >= 1000; if (c.second) last_sec = c.now_ms;
     c.msgs_v = hx_msgs_version(); c.contacts_v = hx_contacts_version();
 
@@ -492,26 +566,31 @@ static void refresh(lv_timer_t *) {
     int nn = hx_get_messages(nm, 16, s_seen_msg);
     for (int i = 0; i < nn; i++) {
         s_seen_msg = nm[i].id;
-        if (!nm[i].outgoing && s_sound) { if (nm[i].kind == HX_MSG_DM) { hw_beep(988, 90); hw_beep(1319, 140); } else hw_beep(1047, 70); }
+        if (!nm[i].outgoing) tone_event(nm[i].kind == HX_MSG_DM ? TE_DM : TE_CHAN);   // respects the chime switch
     }
-    if (c.second) { map_tick(); ops_update(&c.st, c.now_ms); }
+    if (c.second) { map_tick(); ops_update(&c.st, c.now_ms); devices_tick(); area_tick(); updates_tick(); backup_tick(); chasqui_tick(); }
     if (c.changed) mine_relay_pull(&c.st);
 
+    advert_btns_tick();
     chrome_tick(&c);
     home_tick(&c); map_extras_tick(&c); radio_tick(&c); chat_tick(&c);
     contacts_tick(&c); alerts_tick(&c); settings_tick(&c);
+    region_tick(&c);                                   // [R]
 }
 
 // ================= build =================
 void ui_start(void) {
     lvgl_port_lock(0);
+#if LV_USE_PERF_MONITOR
+    lv_sysmon_hide_performance(NULL);                  // LVGL 9.3 shows it as soon as the display exists; the Settings switch shows it
+#endif
     hx_theme_load();                                   // palette first: every widget reads it
     hx_fonts_init();                                   // before any label is created
     // ==== [C] LVGL widgets in the palette ====
     hx_theme_lvgl(&hx_f14, &hx_f20);                   // keyboard, message boxes, switches, sliders, lists, fields
     // ==== [/C] ====
     lv_obj_t *scr = lv_screen_active();
-    lv_obj_clear_flag(scr, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_remove_flag(scr, LV_OBJ_FLAG_SCROLLABLE);
     hx_theme_paint_bg(scr);
 
     build_chrome(scr);                                 // top bar + rail (creates s_nav, s_badge)
@@ -519,18 +598,18 @@ void ui_start(void) {
         lv_obj_t *pg = lv_obj_create(scr);
         lv_obj_set_pos(pg, RAIL_W, TOP_H); lv_obj_set_size(pg, CONTENT_W, CONTENT_H);
         lv_obj_set_style_bg_opa(pg, LV_OPA_TRANSP, 0); lv_obj_set_style_border_width(pg, 0, 0);
-        lv_obj_set_style_pad_all(pg, 0, 0); lv_obj_clear_flag(pg, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_set_style_pad_all(pg, 0, 0); lv_obj_remove_flag(pg, LV_OBJ_FLAG_SCROLLABLE);
         s_pages[i] = pg;
     }
+    chrome_raise();                                    // top bar above the pages (ui_chrome.cpp)
     mine_load();
     build_home(s_pages[P_HOME]); build_chat(s_pages[P_CHAT]); build_contacts(s_pages[P_CONTACTS]);
     build_radio(s_pages[P_RADIO]); build_settings(s_pages[P_SETTINGS]);
     map_build(s_pages[P_MAP], CONTENT_W - MAP_DRAWER, CONTENT_H);
     build_map_extras(s_pages[P_MAP]);
-    build_note(s_pages[P_REGION], "Region feed",
-               "Coming next: what every SMF observer hears, pulled from CoreScope. Busiest repeaters, live packets from the whole region, "
-               "and which observers are online, not just what this antenna hears.");
+    build_region(s_pages[P_REGION]);                   // [R] region feed from CoreScope (ui_region.cpp)
     build_alerts(s_pages[P_ALERTS]);
+    build_chasqui(s_pages[P_CHQ]);                     // Hoptics Chasqui: the team over the mesh
 
     // keyboard (shared)
     s_kb = lv_keyboard_create(scr);
@@ -539,6 +618,12 @@ void ui_start(void) {
     lv_obj_add_flag(s_kb, LV_OBJ_FLAG_HIDDEN);
 
     build_overlays(scr);                               // Wi-Fi picker, OTA prompt, first-boot setup (creates s_setup)
+    radioset_build(scr);                               // radio presets pop-up (above the setup screen when opened from it)
+    tones_build(scr);                                  // notification tones pop-up + editor
+    devices_build(scr);                                // I2C add-ons pop-up
+    area_build(scr);                                   // area desk pop-up
+    updates_build(scr);                                // firmware updates from GitHub
+    backup_build(scr);                                 // Settings > Backup
     hx_status_t st; hx_get_status(&st);
     if (st.named || !st.radio_ok) lv_obj_add_flag(s_setup, LV_OBJ_FLAG_HIDDEN);
 
@@ -549,6 +634,7 @@ void ui_start(void) {
     lv_obj_set_style_border_width(s_toast, 1, 0); lv_obj_set_style_border_color(s_toast, C_ACC, 0);
     lv_obj_set_style_text_color(s_toast, C_TEXT, 0); lv_obj_set_style_text_font(s_toast, &hx_f18, 0);
     lv_obj_set_style_pad_hor(s_toast, 18, 0); lv_obj_set_style_pad_ver(s_toast, 12, 0); lv_obj_set_style_radius(s_toast, 6, 0);
+    lv_obj_set_style_max_width(s_toast, 900, 0); lv_label_set_long_mode(s_toast, LV_LABEL_LONG_MODE_WRAP);   // long messages wrap on screen
     hx_hud_corners(s_toast);
     lv_obj_align(s_toast, LV_ALIGN_TOP_MID, 0, 60); lv_obj_add_flag(s_toast, LV_OBJ_FLAG_HIDDEN);
 
@@ -556,5 +642,6 @@ void ui_start(void) {
     lv_keyboard_set_textarea(s_kb, NULL);
     if (!st.radio_ok) toast("Radio not found: check the SX1262 module");
     lv_timer_create(refresh, 250, NULL);
+    power_init();                                      // [D] screen sleep / night dim, wake-only first touch
     lvgl_port_unlock();
 }

@@ -4,6 +4,7 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include <stddef.h>
+#include "radio_presets.h"
 
 #define HX_NAME_MAX 32
 #define HX_CONTACTS_MAX 350
@@ -48,6 +49,7 @@ typedef struct {
     uint8_t tries;               // 0 = first send, n = n-th resend by the user
     bool resent;                 // the user sent this text again (the new message carries on)
     uint32_t resend_ms;          // ms clock of the last resend from/into this message (rate limit), 0 = never
+    uint32_t ack_due_ms;         // our DM: ms clock when we stop waiting for its ACK and mark it failed (0 = not waiting)
     // ==== [/B] ====
 } hx_msg_t;
 
@@ -66,6 +68,7 @@ typedef struct {
     char pub_hex[17];            // first 8 bytes of our public key
     bool radio_ok, named;
     float freq, bw; uint8_t sf, cr; int8_t tx_power; uint8_t path_hash;
+    uint8_t preset;              // index into HX_PRESETS (radio_presets.h), or HX_PRESET_CUSTOM
     uint32_t rx, tx, rx_err, airtime_ms, uptime_s;
     uint32_t rx_err_weak, rx_err_strong;   // receive errors split by SNR (weak = far node at the edge of range)
     int16_t noise_floor;
@@ -88,17 +91,37 @@ extern "C" {
 #endif
 // Start the radio + mesh task. Returns false if the SX1262 did not answer.
 bool hx_node_start(void);
+// Radio settings (radio_presets.h). hx_radio_set checks them, then the mesh task retunes in place (no restart)
+// within ~10 s and saves them. false: not accepted, err says why in one sentence.
+void hx_radio_get(hx_radio_cfg_t *out);
+bool hx_radio_set(const hx_radio_cfg_t *c, char *err, size_t n);
+uint32_t hx_radio_seq(void);     // changes when new settings are in use
+bool hx_radio_chosen(void);
+void hx_node_set_time_rtc(uint32_t t);   // from the clock chip at start (ignored once GPS or internet time set it)
+bool hx_node_time_trusted(void);        // GPS or internet time has set the clock
+// MeshCore companion protocol on the UART 5V IN port (J10). Off until the owner turns it on (saved).
+typedef struct { bool on, app; uint32_t rx, tx; } hx_cmp_status_t;   // app: a client said hello since the port opened
+void hx_companion_enable(bool on);
+void hx_companion_status(hx_cmp_status_t *out);      // false until someone picks settings (first start: the SMF default is in use)
 
 // Commands (safe from any task). Text is copied; length is clamped.
 void hx_cmd_advert(bool flood);
+// Adverts are limited on the mesh task: a flood advert at most once per 30 s, a zero-hop one once per 10 s (a request
+// inside the wait is dropped). ms still to wait for that kind (0 = may send now), so the UI can say "wait N s".
+#define HX_ADV_FLOOD_GAP_MS 30000u
+#define HX_ADV_ZH_GAP_MS 10000u
+uint32_t hx_advert_wait_ms(bool flood);
 // Put our GPS position in adverts? Off by default: an advert's position is public (and LetsMesh maps it).
 // Saved in NVS ("hxnode"/"sharepos"); read by the mesh task each time it builds an advert.
 void hx_set_share_pos(bool on);
 bool hx_get_share_pos(void);
 void hx_cmd_set_name(const char *name);
-void hx_cmd_send_chan(int chan, const char *text);
-void hx_cmd_send_dm(const uint8_t pub6[6], const char *text);
+// Chat sends return false if the mesh task's command queue was full (nothing queued: keep the text and say so).
+bool hx_cmd_send_chan(int chan, const char *text);
+bool hx_cmd_send_dm(const uint8_t pub6[6], const char *text);
 void hx_cmd_add_hashtag(const char *tag);     // "#test" -> channel keyed by the tag, MeshCore style
+bool hx_cmd_add_private(const char *name, const uint8_t key[16]);   // private channel with this 128-bit key (replaces the key if the name exists)
+bool hx_cmd_remove_channel(const char *name);                       // empties that channel's slot (saved)
 void hx_cmd_save_now(void);
 void hx_node_pubkey(uint8_t out[32]);
 void hx_node_sign(const uint8_t *msg, int len, uint8_t sig[64]);   // Ed25519 with the node key (key never leaves)                  // flush contacts/channels to NVS now (before a restart)
@@ -130,7 +153,10 @@ void hx_get_watch_seen(const uint8_t pub6[][6], int n, uint32_t *seen);   // clo
 #define HX_RESEND_GAP_MS 10000       // at most one user resend per message per 10 s
 // Send one of our own messages again as a new message (new timestamp, so a new ACK). User-initiated only.
 // reset_path: DMs only, forget the stored route first so MeshCore floods. The mesh task re-checks everything.
-void hx_cmd_resend(uint32_t msg_id, bool reset_path);
+bool hx_cmd_resend(uint32_t msg_id, bool reset_path);       // false: command queue full, nothing queued
+// Chat sends (channel, DM, resend) are limited on the mesh task: 1 s apart, at most 10 a minute. A send over the
+// limit is kept in the history as failed. The UI can ask first and say "Slow down: N s" (0 = may send now).
+uint32_t hx_chat_wait_ms(void);
 // Heard-by counts change in bursts, so they have their own version (hx_msgs_version does not bump for them) and a
 // small getter: the newest 'max' outgoing messages with heard > 0, newest first. max >= HX_HEARD_TRACK covers every
 // message still being counted. The UI patches its own copy in place instead of re-copying the whole history.

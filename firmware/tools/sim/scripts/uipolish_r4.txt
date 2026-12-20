@@ -1,0 +1,110 @@
+# Core UI review round 4: every chat scenario (send, refused by the limit, command queue full, resend on a channel
+# and a DM, too long, emoji, long-press menu: Resend / Copy / Packet details), unread tracking with more than 8 DM
+# peers, and the map attention banner. Runs in every theme.
+page chats
+tap 230 130                       # Public
+shot r4_chat_public
+# long-press menu on your own post: Resend asks first (everyone would see it twice)
+longpress 820 360
+expect_text Copy to input box
+shot r4_chat_menu_out
+tap 820 306                       # Resend
+expect_text Post again?
+shot r4_chat_post_again
+tap 590 350                       # Post again
+expect_no_text Post again?
+expect_toast Posted again
+# Copy to input box fills the field and the byte counter
+longpress 820 360
+tap 820 360
+expect_text 37 / 140
+# Packet details from the menu
+longpress 820 360
+tap 820 414
+expect_text YOUR MESSAGE
+expect_text HEARD BY
+shot r4_chat_reach_out
+close
+# send with emoji (4 bytes each in the counter), from the keyboard
+tap 560 548
+type hello mesh 👍 📡 emoji test
+expect_text 31 / 140
+shot r4_chat_typed
+tap 990 568                       # keyboard OK sends
+wait 300
+expect_text hello mesh 👍 📡 emoji test
+expect_text 0 / 140
+expect_text WAIT 1 s
+wait 1500
+# too long: refused with the reason, the text stays
+type The quick brown fox jumps over the lazy dog while the mesh carries this deliberately long test message past the one hundred and forty byte limit of a channel post here
+expect_text 160 / 140
+tap 990 568
+expect_toast Too long for one mesh message (160 of 140
+shot r4_chat_toolong
+# the mesh task's command queue is full: Busy, the text stays for another try
+set busy 1
+type queued while busy
+tap 990 568
+expect_toast Busy, try again
+expect_text queued while busy
+shot r4_chat_busy
+set busy 0
+wait 1600
+tap 990 568                       # now it goes
+wait 300
+expect_text 0 / 140
+# DM: resend while the queue is full says Busy; then it goes
+opendm Ava
+expect_text 0 / 159
+expect_text not confirmed
+set busy 1
+tap 928 199                       # Resend on the unconfirmed one
+expect_toast Busy, try again
+set busy 0
+wait 1200
+tap 928 199
+expect_toast Sending again
+shot r4_chat_dm_resend
+# a long-press on someone else's DM: no Resend, no "unverified" note
+longpress 550 392
+expect_text Packet details
+expect_no_text Channel names aren't checked
+shot r4_chat_menu_in
+tap 3 300                         # tap outside closes the menu
+expect_no_text Packet details
+# long channel post wraps inside its bubble
+page chats
+tap 230 194                       # #smf
+shot r4_chat_long
+# unread: more than 8 DM conversations must not bring back ones already read
+msg dm Jordan hi 1
+msg dm Sam hi 2
+msg dm Riley hi 3
+msg dm Chris hi 4
+msg dm Pat hi 5
+msg dm Taylor hi 6
+opendm Mike
+opendm Ava
+opendm Ño
+opendm Jordan
+opendm Sam
+opendm Riley
+opendm Chris
+opendm Pat
+opendm Taylor
+page chats
+tap 230 130
+tap 230 194
+tap 230 256
+tap 230 318
+wait 1200
+expect_unread 0
+msg chan Zed hello again
+wait 1200
+expect_unread 1
+# map: the attention banner is a solid card clear of the attribution
+page map
+wait 1200
+expect_text UPLINK DOWN
+shot r4_map_banner

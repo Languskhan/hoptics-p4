@@ -3,17 +3,19 @@
 #include "ui_int.h"
 LV_IMAGE_DECLARE(hx_logo);
 #include "net.h"
+#include "ui_fieldtest.h"   // [FT]
 
-static const char *NAV_ICON[P_COUNT] = {LV_SYMBOL_HOME, LV_SYMBOL_GPS, LV_SYMBOL_LIST, LV_SYMBOL_ENVELOPE,
+static const char *NAV_ICON[P_COUNT] = {LV_SYMBOL_HOME, LV_SYMBOL_GPS, LV_SYMBOL_EYE_OPEN, LV_SYMBOL_LIST, LV_SYMBOL_ENVELOPE,
                                         LV_SYMBOL_SHUFFLE, LV_SYMBOL_WIFI, LV_SYMBOL_WARNING, LV_SYMBOL_SETTINGS};
-static const char *NAV_TEXT[P_COUNT] = {"HOME", "MAP", "FLEET", "CHATS", "REGION", "RADIO", "ALERTS", "SETTINGS"};
-#define NAV_STEP 68
-#define NAV_H 64
+static const char *NAV_TEXT[P_COUNT] = {"HOME", "MAP", "CHASQUI", "FLEET", "CHATS", "REGION", "RADIO", "ALERTS", "SETTINGS"};
+#define NAV_STEP 60
+#define NAV_H 56
+#define CHIPS_W 680                     // chip row: x 330..1010, so the node name keeps at least 120 px
 
 typedef struct { lv_obj_t *box, *dot, *lbl; } chip_t;
-static lv_obj_t *s_top_name, *s_top_sub, *s_clock, *s_rail_bar, *s_chips;
+static lv_obj_t *s_top, *s_top_name, *s_top_sub, *s_clock, *s_rail_bar, *s_chips;
 static lv_obj_t *s_nav_icon[P_COUNT], *s_nav_text[P_COUNT];
-static chip_t s_wifi, s_gps, s_rxtx, s_mqtt;
+static chip_t s_wifi, s_gps, s_rxtx, s_mqtt, s_ft;   // [FT] s_ft: field test running
 
 static void nav_cb(lv_event_t *e) { show_page((int)(intptr_t)lv_event_get_user_data(e)); }
 
@@ -48,7 +50,7 @@ static void thousands(char *out, size_t n, uint32_t v) {          // 1284 -> "1,
 }
 
 void build_chrome(lv_obj_t *scr) {
-    lv_obj_t *top = lv_obj_create(scr);
+    lv_obj_t *top = s_top = lv_obj_create(scr);
     lv_obj_set_pos(top, 0, 0); lv_obj_set_size(top, 1024, TOP_H);
     lv_obj_set_style_bg_color(top, C_RAIL, 0); lv_obj_set_style_bg_opa(top, LV_OPA_COVER, 0); lv_obj_set_style_radius(top, 0, 0);
     lv_obj_set_style_border_width(top, 1, 0); lv_obj_set_style_border_side(top, LV_BORDER_SIDE_BOTTOM, 0); lv_obj_set_style_border_color(top, C_LINE, 0);
@@ -64,12 +66,15 @@ void build_chrome(lv_obj_t *scr) {
     lv_obj_set_style_text_letter_space(logo, 3, 0);
 
     s_top_name = text(top, &hx_f18, C_TEXT, 200, 5, "");
-    lv_obj_set_width(s_top_name, 300); lv_label_set_long_mode(s_top_name, LV_LABEL_LONG_DOT);   // never runs into the chips
+    one_line(s_top_name, 300);   // never runs into the chips
     s_top_sub = text(top, &hx_mono12, C_DIM, 200, 30, "");
-    lv_obj_set_width(s_top_sub, 300); lv_label_set_long_mode(s_top_sub, LV_LABEL_LONG_DOT);
+    one_line(s_top_sub, 300);
 
-    lv_obj_t *row = lv_obj_create(top);                              // status chips + clock, growing to the left
-    lv_obj_set_size(row, LV_SIZE_CONTENT, TOP_H - 1);
+    // status chips + clock, right-aligned in a fixed-width row: a content-sized row with END alignment measured only
+    // the clock and clipped the chips that grew to its left
+    lv_obj_t *row = lv_obj_create(top);
+    lv_obj_set_size(row, CHIPS_W, TOP_H - 1);
+    lv_obj_remove_flag(row, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_set_style_bg_opa(row, LV_OPA_TRANSP, 0); lv_obj_set_style_border_width(row, 0, 0); lv_obj_set_style_pad_all(row, 0, 0);
     lv_obj_set_style_pad_column(row, 8, 0);
     lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
@@ -77,6 +82,12 @@ void build_chrome(lv_obj_t *scr) {
     lv_obj_align(row, LV_ALIGN_RIGHT_MID, -14, 0);
     no_click(row); s_chips = row;
     s_wifi = chip_new(row, true); s_gps = chip_new(row, true); s_rxtx = chip_new(row, false); s_mqtt = chip_new(row, true);
+    s_ft = chip_new(row, true);                                      // [FT] tap: open the field test view
+    lv_obj_add_flag(s_ft.box, LV_OBJ_FLAG_CLICKABLE); lv_obj_set_ext_click_area(s_ft.box, 10);
+    lv_obj_set_style_border_color(s_ft.box, C_ACC, LV_STATE_PRESSED);
+    lv_obj_add_event_cb(s_ft.box, [](lv_event_t *) { ft_ui_open(); }, LV_EVENT_CLICKED, NULL);
+    lv_obj_add_flag(s_ft.box, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_move_to_index(s_ft.box, 0);                               // leftmost chip
     lv_obj_add_flag(s_mqtt.box, LV_OBJ_FLAG_HIDDEN);
     s_clock = lv_label_create(row);
     lv_obj_set_style_text_font(s_clock, &hx_ox24, 0); lv_obj_set_style_text_color(s_clock, C_TEXT, 0);
@@ -87,7 +98,7 @@ void build_chrome(lv_obj_t *scr) {
     lv_obj_set_pos(rail, 0, TOP_H); lv_obj_set_size(rail, RAIL_W, 600 - TOP_H);
     lv_obj_set_style_bg_color(rail, C_RAIL, 0); lv_obj_set_style_bg_opa(rail, LV_OPA_COVER, 0); lv_obj_set_style_radius(rail, 0, 0);
     lv_obj_set_style_border_width(rail, 1, 0); lv_obj_set_style_border_side(rail, LV_BORDER_SIDE_RIGHT, 0); lv_obj_set_style_border_color(rail, C_LINE, 0);
-    lv_obj_set_style_pad_all(rail, 0, 0); lv_obj_clear_flag(rail, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_style_pad_all(rail, 0, 0); lv_obj_remove_flag(rail, LV_OBJ_FLAG_SCROLLABLE);
     lv_color_t tint = lv_color_mix(C_ACC, C_RAIL, 40);
     for (int i = 0; i < P_COUNT; i++) {
         lv_obj_t *b = lv_button_create(rail);
@@ -119,6 +130,10 @@ void build_chrome(lv_obj_t *scr) {
     no_click(s_rail_bar);
 }
 
+// Called once the pages exist: the top bar goes above them (still below the keyboard and the full-screen
+// overlays built later), so a page slid up for the keyboard passes under the bar instead of over it.
+void chrome_raise(void) { if (s_top) lv_obj_move_foreground(s_top); }
+
 void chrome_page(int p) {
     for (int i = 0; i < P_COUNT; i++) {
         bool on = i == p;
@@ -142,11 +157,6 @@ void chrome_tick(const ui_ctx_t *c) {
     const hx_status_t &st = c->st;
     char b[64], n1[16], n2[16];
     set_text_if(s_top_name, st.named ? st.name : "(unnamed)");
-    if (st.radio_ok) snprintf(b, sizeof b, "%.8s \xC2\xB7 COMPANION \xC2\xB7 SMF %.3f", st.pub_hex, st.freq);
-    else snprintf(b, sizeof b, "%.8s \xC2\xB7 LORA RADIO NOT FOUND", st.pub_hex);
-    set_text_if(s_top_sub, b);
-    lv_color_t sc = st.radio_ok ? C_DIM : C_BAD;
-    text_color_if(s_top_sub, sc);
 
     net_status_t nst; net_get_status(&nst);
     if (!nst.enabled) { set_text_if(s_wifi.lbl, "WIFI OFF"); dot_color(&s_wifi, C_FAINT); }
@@ -162,6 +172,7 @@ void chrome_tick(const ui_ctx_t *c) {
     thousands(n1, sizeof n1, st.rx); thousands(n2, sizeof n2, st.tx);
     snprintf(b, sizeof b, "RX %s  TX %s", n1, n2); set_text_if(s_rxtx.lbl, b);
 
+    { ft_ui_tick(); lv_color_t fc; bool on = ft_ui_chip(b, sizeof b, &fc); show_if(s_ft.box, on); if (on) { set_text_if(s_ft.lbl, b); dot_color(&s_ft, fc); } }   // [FT]
     show_if(s_mqtt.box, s_ops.up_on > 0);
     if (s_ops.up_on) {
         snprintf(b, sizeof b, "MQTT %d/%d", s_ops.up_ok, s_ops.up_on); set_text_if(s_mqtt.lbl, b);
@@ -172,7 +183,19 @@ void chrome_tick(const ui_ctx_t *c) {
     if (st.clock_set) { time_t t = st.clock; struct tm tm; localtime_r(&t, &tm); strftime(tb, sizeof tb, "%H:%M", &tm); }
     set_text_if(s_clock, tb);
     // name and sub line end where the chips start (the chips grow with "WIFI JOINING", MQTT, big RX counts)
-    int32_t nw = lv_obj_get_x(s_chips) - 200 - 12; nw = nw < 120 ? 120 : nw > 300 ? 300 : nw;
+    int32_t cx = lv_obj_get_x(s_clock);                                // leftmost shown chip (layout from the last tick)
+    for (uint32_t i = 0; i < lv_obj_get_child_count(s_chips); i++) {
+        lv_obj_t *ch = lv_obj_get_child(s_chips, (int32_t)i);
+        if (!lv_obj_has_flag(ch, LV_OBJ_FLAG_HIDDEN)) { cx = lv_obj_get_x(ch); break; }
+    }
+    int32_t nw = lv_obj_get_x(s_chips) + cx - 200 - 12; nw = nw < 120 ? 120 : nw > 300 ? 300 : nw;
     if (lv_obj_get_width(s_top_name) != nw) { lv_obj_set_width(s_top_name, nw); lv_obj_set_width(s_top_sub, nw); }
+    // sub line: drop "COMPANION" when the chips leave less than its 259 px (mono12), so the frequency still shows
+    const char *tag = st.preset < HX_PRESET_N ? HX_PRESETS[st.preset].tag : "CUSTOM";
+    int need = 262 + ((int)strlen(tag) - 3) * 8;                       // mono12 is about 7.2 px a character
+    if (st.radio_ok) snprintf(b, sizeof b, nw >= need ? "%.8s \xC2\xB7 COMPANION \xC2\xB7 %s %.3f" : "%.8s \xC2\xB7 %s %.3f", st.pub_hex, tag, st.freq);
+    else snprintf(b, sizeof b, "%.8s \xC2\xB7 LORA RADIO NOT FOUND", st.pub_hex);
+    set_text_if(s_top_sub, b);
+    text_color_if(s_top_sub, st.radio_ok ? C_DIM : C_BAD);
     badges_update();
 }

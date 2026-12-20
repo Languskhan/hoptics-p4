@@ -26,7 +26,7 @@ static void short_name(char *o, size_t n, const char *s, int maxcp) {
 // ================= HOME: ops overview =================
 // ---- KPI cards with per-minute sparklines (30 points = last 30 minutes) ----
 #define SPARK_N 30
-typedef struct { lv_obj_t *val, *unit, *sub, *chart; lv_chart_series_t *ser; } kpi_t;
+typedef struct { lv_obj_t *val, *unit, *sub, *chart; lv_chart_series_t *ser; int pts; } kpi_t;   // pts: minutes pushed (capped)
 static kpi_t h_k[5];
 static lv_obj_t *h_up_dot[MQTT_SLOTS], *h_up_name[MQTT_SLOTS], *h_up_st[MQTT_SLOTS], *h_up_foot;
 static uint32_t h_up_since[MQTT_SLOTS];          // our uptime (s) when we first saw each uplink connected, 0 = not connected
@@ -34,6 +34,12 @@ static uint32_t h_up_since[MQTT_SLOTS];          // our uptime (s) when we first
 // ---- attention ----
 static lv_obj_t *h_att, *h_att_btn[3], *h_att_bar[3], *h_att_tag[3], *h_att_title[3], *h_att_sub[3], *h_att_foot; static int h_att_shown = -1;
 // ---- radar ----
+// Radar dot colour by node type (Hoptics Scope's scheme): repeater cyan (the theme accent), companion violet,
+// room pink, sensor lime. The night theme keeps everything in its own palette.
+static lv_color_t type_col(uint8_t type) {
+    if (hx_th()->night) return C_ACC;
+    switch (type) { case 2: return C_ACC; case 3: return lv_color_hex(0xFF7AD9); case 4: return lv_color_hex(0xC8F25C); default: return lv_color_hex(0xB98CFF); }
+}
 #define H_DOTS 80
 #define H_LBLS 6
 #define RAD_R 180
@@ -58,7 +64,7 @@ static lv_obj_t *kpi_build(lv_obj_t *pg, int i, const char *title, lv_color_t sp
     k->val = lv_label_create(row); lv_obj_set_style_text_font(k->val, &hx_ox32, 0); lv_obj_set_style_text_color(k->val, C_ACC, 0); lv_label_set_text(k->val, "-");
     k->unit = lv_label_create(row); lv_obj_set_style_text_font(k->unit, &hx_f14, 0); lv_obj_set_style_text_color(k->unit, C_DIM, 0);
     lv_obj_set_style_pad_bottom(k->unit, 5, 0); lv_label_set_text(k->unit, "");
-    k->sub = text(t, &hx_mono12, C_MUTE, 0, 48, ""); lv_obj_set_width(k->sub, 152); lv_label_set_long_mode(k->sub, LV_LABEL_LONG_DOT);
+    k->sub = text(t, &hx_mono12, C_MUTE, 0, 48, ""); one_line(k->sub, 152);
     lv_obj_t *c = lv_chart_create(t);
     lv_obj_set_pos(c, 0, 64); lv_obj_set_size(c, 152, 20);
     lv_chart_set_type(c, LV_CHART_TYPE_LINE); lv_chart_set_point_count(c, SPARK_N); lv_chart_set_div_line_count(c, 0, 0);
@@ -66,19 +72,21 @@ static lv_obj_t *kpi_build(lv_obj_t *pg, int i, const char *title, lv_color_t sp
     lv_obj_set_style_bg_opa(c, LV_OPA_TRANSP, 0); lv_obj_set_style_border_width(c, 0, 0); lv_obj_set_style_pad_all(c, 1, 0);
     lv_obj_set_style_size(c, 0, 0, LV_PART_INDICATOR); lv_obj_set_style_line_width(c, 2, LV_PART_ITEMS); no_click(c);
     k->chart = c; k->ser = lv_chart_add_series(c, spark, LV_CHART_AXIS_PRIMARY_Y);
-    lv_chart_set_all_value(c, k->ser, LV_CHART_POINT_NONE);
+    lv_chart_set_all_values(c, k->ser, LV_CHART_POINT_NONE);
+    lv_obj_add_flag(c, LV_OBJ_FLAG_HIDDEN);                      // one point is a lone dot, not a trend: shown from two
     return t;
 }
 // Push one minute's value and fit the y range to what is on screen (counts start at zero; others are centred)
 static void spark_push(kpi_t *k, int32_t v, int32_t min_span, bool from_zero) {
     lv_chart_set_next_value(k->chart, k->ser, v);
-    int32_t *y = lv_chart_get_y_array(k->chart, k->ser);
+    if (v != LV_CHART_POINT_NONE && k->pts < 2) { k->pts++; show_if(k->chart, k->pts >= 2); }
+    int32_t *y = lv_chart_get_series_y_array(k->chart, k->ser);
     int32_t lo = INT32_MAX, hi = INT32_MIN;
     for (int i = 0; i < SPARK_N; i++) if (y[i] != LV_CHART_POINT_NONE) { if (y[i] < lo) lo = y[i]; if (y[i] > hi) hi = y[i]; }
     if (lo > hi) return;
     if (from_zero && lo > 0) lo = 0;
     if (hi - lo < min_span) { if (from_zero) hi = lo + min_span; else { int32_t m = lo + (hi - lo) / 2; lo = m - min_span / 2; hi = lo + min_span; } }
-    lv_chart_set_range(k->chart, LV_CHART_AXIS_PRIMARY_Y, lo, hi + (hi - lo) / 8);
+    lv_chart_set_axis_range(k->chart, LV_CHART_AXIS_PRIMARY_Y, lo, hi + (hi - lo) / 8);
 }
 
 static void sweep_cb(lv_timer_t *) {                             // a short bright arc running around the outer ring
@@ -101,10 +109,10 @@ void build_home(lv_obj_t *pg) {
         lv_obj_set_size(d, 8, 8); lv_obj_set_pos(d, 0, 23 + i * 20); lv_obj_set_style_radius(d, 4, 0);
         lv_obj_set_style_border_width(d, 0, 0); lv_obj_set_style_bg_color(d, C_MUTE, 0); no_click(d); h_up_dot[i] = d;
         h_up_name[i] = text(uc, &hx_f14, C_TEXT, 14, 18 + i * 20, i ? "Custom" : "LetsMesh");
-        lv_obj_set_width(h_up_name[i], 84); lv_label_set_long_mode(h_up_name[i], LV_LABEL_LONG_DOT);
+        one_line(h_up_name[i], 84);
         h_up_st[i] = text(uc, &hx_mono12, C_MUTE, 0, 20 + i * 20, ""); lv_obj_align(h_up_st[i], LV_ALIGN_TOP_RIGHT, 0, 20 + i * 20);
     }
-    h_up_foot = text(uc, &hx_mono12, C_MUTE, 0, 66, ""); lv_obj_set_width(h_up_foot, 152); lv_label_set_long_mode(h_up_foot, LV_LABEL_LONG_DOT);
+    h_up_foot = text(uc, &hx_mono12, C_MUTE, 0, 66, ""); one_line(h_up_foot, 152);
 
     // ---- radar: contacts with a position, around you (tap for the map) ----
     lv_obj_t *r = h_radar = box(pg, 10, 124, 400, 414, C_CARD);
@@ -112,6 +120,7 @@ void build_home(lv_obj_t *pg) {
     lv_obj_set_style_radius(r, 4, 0); lv_obj_set_style_pad_all(r, 0, 0);
     hx_hud_corners(r);
     lv_obj_add_event_cb(r, goto_cb, LV_EVENT_CLICKED, (void *)(intptr_t)P_MAP);
+    lv_obj_set_style_border_color(r, C_ACC, LV_STATE_PRESSED);          // tap feedback
     card_title(r, 12, 10, "AROUND YOU");
     h_rlbl = text(r, &hx_mono12, C_DIM, 0, 0, ""); lv_obj_align(h_rlbl, LV_ALIGN_TOP_RIGHT, -12, 12);
     lv_obj_t *sc = lv_scale_create(r);                           // outer ring + tick marks, drawn once
@@ -165,6 +174,15 @@ void build_home(lv_obj_t *pg) {
     lv_obj_set_size(h_me, 12, 12); lv_obj_set_pos(h_me, RAD_CX - 6, RAD_CY - 6); lv_obj_set_style_radius(h_me, LV_RADIUS_CIRCLE, 0);
     lv_obj_set_style_bg_color(h_me, C_ACC, 0); lv_obj_set_style_border_color(h_me, C_TEXT, 0); lv_obj_set_style_border_width(h_me, 2, 0); no_click(h_me);
     lv_obj_t *op = text(r, &hx_mono12, C_MUTE, 0, 0, "tap for map"); lv_obj_align(op, LV_ALIGN_BOTTOM_RIGHT, -12, -8);
+    if (!hx_th()->night) {                                          // legend for the type colours, in the corner outside the rings
+        static const struct { uint8_t type; const char *t; int x, y; } LG[] = {{2, "RPT", 12, 378}, {3, "ROOM", 58, 378}, {1, "COMP", 12, 394}, {4, "SENS", 58, 394}};
+        for (const auto &g : LG) {
+            lv_obj_t *d = lv_obj_create(r); lv_obj_set_size(d, 7, 7); lv_obj_set_pos(d, g.x, g.y + 4);
+            lv_obj_set_style_radius(d, (g.type == 3 || g.type == 4) ? 2 : LV_RADIUS_CIRCLE, 0); lv_obj_set_style_border_width(d, 0, 0);
+            lv_obj_set_style_bg_color(d, type_col(g.type), 0); no_click(d);
+            text(r, &hx_mono12, C_MUTE, g.x + 10, g.y, g.t);
+        }
+    }
 
     // ---- needs attention (height follows how many items there are) ----
     h_att = hud_card(pg, 420, 124, 498, 60, "NEEDS ATTENTION", true);
@@ -176,9 +194,9 @@ void build_home(lv_obj_t *pg) {
         h_att_bar[i] = lv_obj_create(b);
         lv_obj_set_pos(h_att_bar[i], 0, 0); lv_obj_set_size(h_att_bar[i], 3, 46); lv_obj_set_style_radius(h_att_bar[i], 0, 0);
         lv_obj_set_style_border_width(h_att_bar[i], 0, 0); no_click(h_att_bar[i]);
-        h_att_tag[i] = text(b, &hx_mono12, C_BAD, 12, 15, ""); lv_obj_set_width(h_att_tag[i], 92); lv_label_set_long_mode(h_att_tag[i], LV_LABEL_LONG_CLIP);
-        h_att_title[i] = text(b, &hx_f16, C_TEXT, 110, 4, ""); lv_obj_set_width(h_att_title[i], 360); lv_label_set_long_mode(h_att_title[i], LV_LABEL_LONG_DOT);
-        h_att_sub[i] = text(b, &hx_f14, C_DIM, 110, 25, ""); lv_obj_set_width(h_att_sub[i], 360); lv_label_set_long_mode(h_att_sub[i], LV_LABEL_LONG_DOT);
+        h_att_tag[i] = text(b, &hx_mono12, C_BAD, 12, 15, ""); lv_obj_set_width(h_att_tag[i], 92); lv_label_set_long_mode(h_att_tag[i], LV_LABEL_LONG_MODE_CLIP);
+        h_att_title[i] = text(b, &hx_f16, C_TEXT, 110, 4, ""); one_line(h_att_title[i], 360);
+        h_att_sub[i] = text(b, &hx_f14, C_DIM, 110, 25, ""); one_line(h_att_sub[i], 360);
         lv_obj_add_event_cb(b, attn_cb, LV_EVENT_CLICKED, (void *)(intptr_t)i);
         lv_obj_add_flag(b, LV_OBJ_FLAG_HIDDEN);
         h_att_btn[i] = b;
@@ -186,7 +204,8 @@ void build_home(lv_obj_t *pg) {
     h_att_foot = text(h_att, &hx_f14, C_MUTE, 0, 24, "");
     lv_obj_add_flag(h_att_foot, LV_OBJ_FLAG_CLICKABLE); lv_obj_set_ext_click_area(h_att_foot, 16);
     lv_obj_add_event_cb(h_att_foot, goto_cb, LV_EVENT_CLICKED, (void *)(intptr_t)P_ALERTS);
-    lv_obj_set_width(h_att_foot, 478); lv_label_set_long_mode(h_att_foot, LV_LABEL_LONG_DOT);
+    lv_obj_set_style_text_color(h_att_foot, C_TEXT, LV_STATE_PRESSED);   // tap feedback (the normal colour is set per tick)
+    one_line(h_att_foot, 478);
 
     // ---- my fleet + live traffic ----
     h_fleet = hud_card(pg, 420, 194, 498, 344, NULL, true);
@@ -204,13 +223,13 @@ void build_home(lv_obj_t *pg) {
         lv_obj_set_style_arc_width(w->arc, 4, LV_PART_MAIN); lv_obj_set_style_arc_width(w->arc, 4, LV_PART_INDICATOR);
         lv_obj_set_style_arc_color(w->arc, C_LINE, LV_PART_MAIN); lv_obj_set_style_arc_color(w->arc, C_GOOD, LV_PART_INDICATOR);
         w->ico = text(o, &hx_f14, C_GOOD, 0, 13, ""); lv_obj_set_width(w->ico, 36); lv_obj_set_style_text_align(w->ico, LV_TEXT_ALIGN_CENTER, 0);
-        w->name = text(o, &hx_f16, C_TEXT, 48, 2, ""); lv_obj_set_width(w->name, 300); lv_label_set_long_mode(w->name, LV_LABEL_LONG_DOT);
-        w->sub = text(o, &hx_f14, C_MUTE, 48, 23, ""); lv_obj_set_width(w->sub, 430); lv_label_set_long_mode(w->sub, LV_LABEL_LONG_DOT);
+        w->name = text(o, &hx_f16, C_TEXT, 48, 2, ""); one_line(w->name, 300);
+        w->sub = text(o, &hx_f14, C_MUTE, 48, 23, ""); one_line(w->sub, 430);
         w->st = text(o, &hx_ox14, C_DIM, 0, 4, ""); lv_obj_align(w->st, LV_ALIGN_TOP_RIGHT, 0, 4); lv_obj_set_style_text_letter_space(w->st, 1, 0);
         lv_obj_add_flag(o, LV_OBJ_FLAG_HIDDEN);
     }
     h_fempty = text(h_fleet, &hx_f14, C_DIM, 0, 26, "No devices marked yet.\nOpen Fleet and tap Add next to your own repeaters and radios. They show up here with their status.");
-    lv_obj_set_width(h_fempty, 478); lv_label_set_long_mode(h_fempty, LV_LABEL_LONG_WRAP);
+    lv_obj_set_width(h_fempty, 478); lv_label_set_long_mode(h_fempty, LV_LABEL_LONG_MODE_WRAP);
     lv_obj_t *lt = lv_obj_create(h_fleet);                           // live traffic stays at the bottom of the card
     lv_obj_set_size(lt, 478, 82); lv_obj_align(lt, LV_ALIGN_BOTTOM_LEFT, 0, 0);
     lv_obj_set_style_bg_opa(lt, LV_OPA_TRANSP, 0); lv_obj_set_style_border_width(lt, 0, 0); lv_obj_set_style_pad_all(lt, 0, 0); no_click(lt);
@@ -397,14 +416,16 @@ static void radar_render(const hx_status_t *st) {
             if (dx * dx + dy * dy > (RAD_R + 4.0) * (RAD_R + 4.0)) continue;
             uint32_t ag = age_s(st, (mine && s_mine_relay[mi] > c->last_heard) ? s_mine_relay[mi] : c->last_heard);
             bool recent = ag <= 3600, known = ag != UINT32_MAX;
-            lv_color_t col = !mine ? (recent ? C_ACC : C_FAINT)
+            lv_color_t col = !mine ? (recent ? type_col(c->type) : lv_color_mix(type_col(c->type), C_CARD, 100))   // older than an hour: dimmed
                            : (infra(c->type) && known && ag > MINE_DOWN_S) ? C_BAD
                            : (infra(c->type) && known && ag > MINE_QUIET_S) ? C_WARN : (infra(c->type) && !known) ? C_MUTE : C_GOOD;
-            int sz = mine ? 10 : 7, x = RAD_CX + (int)dx, y = RAD_CY - (int)dy;
+            int sz = mine ? 10 : infra(c->type) ? 8 : 6, x = RAD_CX + (int)dx, y = RAD_CY - (int)dy;
+            int rad = (c->type == 3 || c->type == 4) ? 2 : LV_RADIUS_CIRCLE;   // rooms and sensors square, the rest round
             lv_obj_t *d = h_dot[k++]; shown++;
             if (!inv && (lv_obj_has_flag(d, LV_OBJ_FLAG_HIDDEN) || lv_obj_get_style_x(d, 0) != x - sz / 2 || lv_obj_get_style_y(d, 0) != y - sz / 2 ||
                          lv_obj_get_style_width(d, 0) != sz || !lv_color_eq(lv_obj_get_style_bg_color(d, 0), col))) { lv_obj_invalidate(h_radar); inv = true; }
             lv_obj_set_size(d, sz, sz); lv_obj_set_pos(d, x - sz / 2, y - sz / 2);
+            if (lv_obj_get_style_radius(d, 0) != rad) { lv_obj_set_style_radius(d, rad, 0); if (!inv) { lv_obj_invalidate(h_radar); inv = true; } }
             bg_color_if(d, col);
             if (lv_obj_get_style_outline_width(d, 0) != (mine ? 2 : 0)) lv_obj_set_style_outline_width(d, mine ? 2 : 0, 0);
             if (mine && !lv_color_eq(lv_obj_get_style_outline_color(d, 0), col)) lv_obj_set_style_outline_color(d, col, 0);
@@ -462,8 +483,8 @@ static void map_tab_set(int sel) {
         lv_obj_set_style_border_color(m_tab[i], on ? C_ACC : C_LINE, 0);
         lv_obj_set_style_text_color(lv_obj_get_child(m_tab[i], 0), on ? C_ACC : C_DIM, 0);
     }
-    if (m_tabsel == 0) { lv_obj_clear_flag(m_fleet, LV_OBJ_FLAG_HIDDEN); lv_obj_add_flag(m_pk, LV_OBJ_FLAG_HIDDEN); }
-    else { lv_obj_add_flag(m_fleet, LV_OBJ_FLAG_HIDDEN); lv_obj_clear_flag(m_pk, LV_OBJ_FLAG_HIDDEN); }
+    if (m_tabsel == 0) { lv_obj_remove_flag(m_fleet, LV_OBJ_FLAG_HIDDEN); lv_obj_add_flag(m_pk, LV_OBJ_FLAG_HIDDEN); }
+    else { lv_obj_add_flag(m_fleet, LV_OBJ_FLAG_HIDDEN); lv_obj_remove_flag(m_pk, LV_OBJ_FLAG_HIDDEN); }
 }
 static void map_tab_cb(lv_event_t *e) { map_tab_set((int)(intptr_t)lv_event_get_user_data(e)); }
 void build_map_extras(lv_obj_t *pg) {
@@ -485,19 +506,28 @@ void build_map_extras(lv_obj_t *pg) {
     lv_obj_set_style_bg_opa(m_fleet, LV_OPA_TRANSP, 0); lv_obj_set_style_border_width(m_fleet, 0, 0); lv_obj_set_style_pad_all(m_fleet, 0, 0); no_click(m_fleet);
     frows_build(m_fleet, m_fr, 9, 0, 280);
     m_fempty = text(m_fleet, &hx_f14, C_DIM, 0, 0, "No devices marked yet. Open Fleet and tap Add next to your own nodes.");
-    lv_obj_set_width(m_fempty, 280); lv_label_set_long_mode(m_fempty, LV_LABEL_LONG_WRAP);
+    lv_obj_set_width(m_fempty, 280); lv_label_set_long_mode(m_fempty, LV_LABEL_LONG_MODE_WRAP);
     m_pk = text(d, &hx_mono12, C_SOFT, 0, 112, "Listening on SMF...");
-    lv_obj_set_size(m_pk, 280, 416); lv_label_set_long_mode(m_pk, LV_LABEL_LONG_CLIP);
+    lv_obj_set_size(m_pk, 280, 416); lv_label_set_long_mode(m_pk, LV_LABEL_LONG_MODE_CLIP);
     lv_obj_set_style_text_line_space(m_pk, 3, 0);
     map_tab_set(0);
     m_banner = lv_button_create(pg);
-    lv_obj_set_pos(m_banner, 12, CONTENT_H - 48 - 36); lv_obj_set_size(m_banner, mw - 24 - 220, 48);
-    lv_obj_set_style_bg_color(m_banner, C_CARD, 0); lv_obj_set_style_shadow_width(m_banner, 0, 0);
+    const int bw = mw - 24 - 150;                                    // clear of the attribution's right part
+    lv_obj_set_pos(m_banner, 12, CONTENT_H - 48 - 36); lv_obj_set_size(m_banner, bw, 48);
+    lv_obj_set_style_bg_color(m_banner, C_CARD, 0); lv_obj_set_style_bg_opa(m_banner, LV_OPA_COVER, 0);   // solid over the tiles
+    lv_obj_set_style_shadow_width(m_banner, 0, 0);
     lv_obj_set_style_border_width(m_banner, 1, 0); lv_obj_set_style_radius(m_banner, 4, 0);
-    m_banner_l = text(m_banner, &hx_f16, C_TEXT, 0, 0, ""); lv_obj_set_width(m_banner_l, mw - 24 - 220 - 32);
-    lv_label_set_long_mode(m_banner_l, LV_LABEL_LONG_DOT); lv_obj_align(m_banner_l, LV_ALIGN_LEFT_MID, 0, 0);
+    m_banner_l = text(m_banner, &hx_f16, C_TEXT, 0, 0, ""); one_line(m_banner_l, bw - 32);
+    lv_obj_align(m_banner_l, LV_ALIGN_LEFT_MID, 0, 0);
     lv_obj_add_event_cb(m_banner, goto_cb, LV_EVENT_CLICKED, (void *)(intptr_t)P_ALERTS);   // full list
     lv_obj_add_flag(m_banner, LV_OBJ_FLAG_HIDDEN);
+}
+// Contact labels give way to the attention banner: map.cpp asks before placing one (box in map view coordinates,
+// which are the Map page's: the view sits at 0,0). False while the banner is hidden.
+bool map_banner_busy(int x1, int y1, int x2, int y2) {
+    if (!m_banner || lv_obj_has_flag(m_banner, LV_OBJ_FLAG_HIDDEN)) return false;
+    int32_t bx = lv_obj_get_x(m_banner), by = lv_obj_get_y(m_banner);
+    return x1 <= bx + lv_obj_get_width(m_banner) + 4 && x2 >= bx - 4 && y1 <= by + lv_obj_get_height(m_banner) + 4 && y2 >= by - 4;
 }
 static void map_extras_render(const hx_status_t *st) {
     char b[160];
@@ -511,7 +541,7 @@ static void map_extras_render(const hx_status_t *st) {
         else snprintf(b, sizeof b, "%d need attention \xC2\xB7 %s \xC2\xB7 %s", s_attn_n, s_attn[0].title, s_attn[1].title);
         set_text_if(m_banner_l, b);
         if (!lv_color_eq(lv_obj_get_style_border_color(m_banner, 0), s_attn[0].c)) lv_obj_set_style_border_color(m_banner, s_attn[0].c, 0);
-        if (lv_obj_has_flag(m_banner, LV_OBJ_FLAG_HIDDEN)) { lv_obj_clear_flag(m_banner, LV_OBJ_FLAG_HIDDEN); lv_obj_move_foreground(m_banner); }
+        if (lv_obj_has_flag(m_banner, LV_OBJ_FLAG_HIDDEN)) { lv_obj_remove_flag(m_banner, LV_OBJ_FLAG_HIDDEN); lv_obj_move_to_index(m_banner, -1); }
     } else lv_obj_add_flag(m_banner, LV_OBJ_FLAG_HIDDEN);
 }
 static void map_packets(const hx_pkt_t *pk, int pn, const hx_status_t *st, uint64_t now_ms) {

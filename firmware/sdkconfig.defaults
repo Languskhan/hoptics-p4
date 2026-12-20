@@ -8,6 +8,9 @@ CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y
 CONFIG_SPIRAM=y
 CONFIG_SPIRAM_MODE_HEX=y
 CONFIG_SPIRAM_SPEED_200M=y
+# Run code and constants from PSRAM: flash writes (settings saves, updates) then no longer stall the cache, so the
+# screen, whose frame buffer is in PSRAM, doesn't flash blue while flash is written. Costs about 4 MB of PSRAM.
+CONFIG_SPIRAM_XIP_FROM_PSRAM=y
 CONFIG_FREERTOS_HZ=1000
 CONFIG_ESP_MAIN_TASK_STACK_SIZE=8192
 CONFIG_ESP_CONSOLE_UART_DEFAULT=y
@@ -170,6 +173,11 @@ CONFIG_ESP_HOSTED_CLI_ENABLED=n
 CONFIG_LV_USE_LODEPNG=y
 CONFIG_FATFS_LFN_HEAP=y
 CONFIG_LV_USE_IMGFONT=y
+# LVGL 9.3.0 + esp_lvgl_port 2.9.3. No PPA draw unit: LVGL 9.3 has none, and the one in 9.4.0 fills/blends at the
+# wrong place in partial-render buffers (fixed only in 9.5). Port's PPA option (CONFIG_LVGL_PORT_ENABLE_PPA) only
+# rotates the screen, which this panel does not need. See tools/lvgl93_migration.md.
+# LVGL 9.3's Kconfig dropped ']' from the default line-break characters; keep 9.1's so text wraps exactly as before
+CONFIG_LV_TXT_BREAK_CHARS=" ,.;:-_)]}"
 
 # MQTT: queued uploads (the outbox) go to PSRAM instead of internal RAM
 CONFIG_MQTT_USE_CUSTOM_CONFIG=y

@@ -1,0 +1,28 @@
+# Quakes and fires from the Area desk on the map, and their switch in the style panel.
+#@ themes 0
+page alerts
+tap 782 80
+tap 612 38
+expect_toast Area desk on
+wait 1200
+tap 928 38
+page map
+wait 1200
+shot mh_map
+tap 684 283
+expect_text Quakes and fires
+shot mh_panel
+tap 684 283
+tap 684 155
+tap 684 155
+tap 684 155
+tap 684 155
+wait 600
+expect_text M4.1
+expect_text Ridge Fire 35%
+shot mh_zoomed
+tap 684 283
+tap 600 349                        # switch off: markers go
+tap 684 283
+wait 300
+expect_no_text M4.1

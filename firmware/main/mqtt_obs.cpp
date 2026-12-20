@@ -41,6 +41,7 @@ typedef struct {
     char note[64];
     char err[48];                   // last error reason, shown with "retrying" so it isn't lost
     char *token;                    // JWT password (heap, wiped on stop)
+    bool mem_wait;                  // waiting for internal RAM to start (a Wi-Fi rejoin would not help)
 } slot_t;
 
 static SemaphoreHandle_t s_lock;
@@ -55,7 +56,7 @@ static char s_pubhex[65], s_topic_pk[96], s_topic_st[96];
 // ---------------- settings ----------------
 static void load(void) {
     memset(&s_cfg, 0, sizeof s_cfg);
-    s_cfg.lm_on = true; strcpy(s_cfg.iata, "SMF"); s_cfg.c_auth = MQTT_AUTH_USERPASS;
+    s_cfg.lm_on = true; strlcpy(s_cfg.iata, "SMF", sizeof s_cfg.iata); s_cfg.c_auth = MQTT_AUTH_USERPASS;
     nvs_handle_t h;
     if (nvs_open("hxmqtt", NVS_READONLY, &h) != ESP_OK) return;
     uint8_t v;
@@ -151,6 +152,17 @@ static bool start_slot(int i, const hx_status_t &st) {
         url = s_run.c_url; auth = s_run.c_auth;
         if (!mqttfmt::url_ok(url, host, sizeof host)) { note(i, "Server address is not set"); return false; }
     }
+    // Each client needs its task stack (6 KB) and two 2 KB buffers in internal RAM (TLS itself lives in PSRAM).
+    // Wait for room rather than squeezing Wi-Fi, the dashboard and the Region fetch: the loop retries every second.
+    // Counts as down (so the screen raises "uplink down" with this note after 2 minutes) and recovers by itself.
+    size_t big = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    if (big < 24 * 1024) {
+        if (!s->mem_wait) ESP_LOGW(TAG, "slot %d waits for memory: largest internal block %u B", i, (unsigned)big);
+        s->mem_wait = true; set_down_if_unset(i, esp_timer_get_time());
+        char m[48]; snprintf(m, sizeof m, "Low on memory (%u KB block), retrying", (unsigned)(big / 1024)); note(i, m);
+        return false;
+    }
+    s->mem_wait = false;
     char user[80] = "", lwt[512];
     char cid[40]; snprintf(cid, sizeof cid, "hoptics_%.16s", s_pubhex);
     const char *pass = NULL;
@@ -195,6 +207,7 @@ static bool start_slot(int i, const hx_status_t &st) {
 static void mqtt_task(void *) {
     char *json = (char *)heap_caps_malloc(2048, MALLOC_CAP_SPIRAM);
     mqtt_pkt_t *p = (mqtt_pkt_t *)heap_caps_malloc(sizeof(mqtt_pkt_t), MALLOC_CAP_SPIRAM);
+    if (!json || !p) { ESP_LOGE(TAG, "no memory, observer off"); free(json); free(p); s_running_any = false; vTaskDelete(NULL); return; }
     int64_t last_status = 0;
     for (;;) {
         bool got = xQueueReceive(s_q, p, pdMS_TO_TICKS(1000)) == pdTRUE;
@@ -217,11 +230,11 @@ static void mqtt_task(void *) {
         int up = 0, on = 0;
         for (int i = 0; i < MQTT_SLOTS; i++) {
             slot_t *s = &s_slot[i];
-            if (!want[i]) { if (s->c) stop_slot(i); clear_down(i); note(i, "Off"); continue; }
+            if (!want[i]) { if (s->c) stop_slot(i); clear_down(i); s->mem_wait = false; note(i, "Off"); continue; }
             on++;
             if (!can) {
                 if (s->c) stop_slot(i);
-                set_down_if_unset(i, now_us);
+                s->mem_wait = false; set_down_if_unset(i, now_us);
                 note(i, !ns.connected ? "Waiting for Wi-Fi" : !clock_ok ? "Waiting for the clock (GPS or internet time)" : !st.named ? "Name this node first" : "Radio not found");
                 continue;
             }
@@ -243,9 +256,13 @@ static void mqtt_task(void *) {
             static int64_t kicked_us;
             int64_t oldest = 0;
             xSemaphoreTake(s_lock, portMAX_DELAY);
-            for (int i = 0; i < MQTT_SLOTS; i++) if (want[i] && s_slot[i].down_since_us && (!oldest || s_slot[i].down_since_us < oldest)) oldest = s_slot[i].down_since_us;
+            bool mem = false;                                    // short of RAM: a Wi-Fi rejoin would not help
+            for (int i = 0; i < MQTT_SLOTS; i++) {
+                if (want[i] && s_slot[i].mem_wait) mem = true;
+                if (want[i] && s_slot[i].down_since_us && (!oldest || s_slot[i].down_since_us < oldest)) oldest = s_slot[i].down_since_us;
+            }
             xSemaphoreGive(s_lock);
-            bool all_down = on > 0 && up == 0 && oldest;
+            bool all_down = on > 0 && up == 0 && oldest && !mem;
             if (can && all_down && now_us - oldest > (int64_t)WIFI_KICK_AFTER_S * 1000000 && (!kicked_us || now_us - kicked_us > (int64_t)WIFI_KICK_AFTER_S * 1000000)) {
                 kicked_us = now_us;
                 ESP_LOGW(TAG, "all uplinks down %lld s with Wi-Fi up, rejoining Wi-Fi", (long long)((now_us - oldest) / 1000000));
@@ -254,7 +271,7 @@ static void mqtt_task(void *) {
         }
         s_running_any = (s_slot[0].c || s_slot[1].c);
 
-        if (got && json && s_running_any) {
+        if (got && s_running_any) {
             struct timeval tv; gettimeofday(&tv, NULL);
             size_t n = mqttfmt::packet_json(json, 2048, st.name, s_pubhex, tv.tv_sec, tv.tv_usec, p->raw, p->len, p->ptype, p->direct,
                                             p->payload_len, p->tx, p->snr, p->rssi, p->score, p->hash, p->path, p->hops, p->hash_size);

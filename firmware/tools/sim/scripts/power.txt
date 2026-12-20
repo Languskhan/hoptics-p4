@@ -1,0 +1,64 @@
+# Screen sleep and night dim (Settings > Display). Defaults: dim after 5 min to 10 %, never off, night dim off.
+#@ themes 0
+page settings
+expect_backlight 80
+wait 301000
+expect_backlight 10
+# first touch on a dim screen only wakes it: the rail button under the finger must not fire
+tap 48 264
+expect_tap noclick
+expect_page settings
+expect_backlight 80
+tap 48 264
+expect_tap click
+expect_page fleet
+page settings
+# screen off after 10 min
+tap 470 203
+tap 473 272
+shot 30_display_off10
+close
+wait 601000
+expect_backlight 0
+shot 31_screen_off
+# a direct message wakes it
+msg dm Mike Are you on the air?
+wait 600
+expect_backlight 80
+# night dim from 10:00 to 12:00 (the simulated clock says 10:4x)
+tap 470 203
+tap 365 332
+tap 492 332
+tap 492 332
+tap 492 332
+tap 492 332
+tap 492 332
+tap 492 332
+tap 492 332
+tap 492 332
+tap 492 332
+tap 492 332
+tap 492 332
+tap 492 332
+tap 848 332
+tap 848 332
+tap 848 332
+tap 848 332
+tap 848 332
+tap 848 332
+wait 1500
+expect_backlight 10
+shot 32_display_night
+# no clock: night dim waits, full brightness
+set clock 0
+wait 1500
+expect_backlight 80
+shot 33_display_noclock
+close
+# at night, dim and awake look the same: an idle touch must work at once (not be swallowed)
+set clock 1
+wait 301000
+expect_backlight 10
+tap 48 324
+expect_tap click
+expect_page chats

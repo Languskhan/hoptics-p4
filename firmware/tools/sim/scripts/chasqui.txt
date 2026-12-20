@@ -1,0 +1,38 @@
+# Hoptics Chasqui: create a team, runners report in, roll call, HELP, map layer.
+#@ themes 0
+page chasqui
+expect_text HOPTICS CHASQUI
+shot chq_setup
+tap 330 318
+type SMF Ops
+tap 990 568
+wait 400
+expect_text SMF Ops
+wait 4000
+expect_text Ana
+expect_text Spring by the oak
+expect_text 1 hop
+shot chq_team
+tap 473 148
+wait 300
+expect_text 0 of 5 answered
+wait 2500
+expect_text 3 of 5 answered
+expect_text NEED HELP: Dee (twisted ankle at the creek)
+shot chq_help
+tap 940 146
+wait 1500
+expect_page map
+shot chq_map
+page chasqui
+tap 426 88
+wait 300
+expect_text Team code
+shot chq_code
+tap 813 69
+wait 300
+tap 643 297
+wait 300
+expect_text Drop a marker
+shot chq_marker
+close

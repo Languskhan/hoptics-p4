@@ -1,0 +1,99 @@
+# Tap checks (theme 0): every rail button, the Radio page buttons and the packet log. Each tap prints what it hit
+# ("CLICKED btn "Advert" ...") or "(tap x,y: no click)"; expect_* lines print PASS/FAIL and set the exit code.
+#@ themes 0
+tap 48 144
+expect_page map
+tap 48 264
+expect_page fleet
+tap 48 324
+expect_page chats
+tap 48 384
+expect_page region
+tap 48 504
+expect_page alerts
+tap 48 564
+expect_page settings
+tap 48 84
+expect_page home
+tap 48 444
+expect_page radio
+# Advert: flood advert, then the 30 s rate limit message
+tap 788 181
+expect_toast Advert sent across the mesh
+wait 4000
+expect_text Wait 2                # the button shows the wait, greyed (flood: once per 30 s)
+tap 788 181
+expect_tap noclick
+shot 20_advert_wait
+wait 4000
+tap 876 181
+expect_toast zero hop
+wait 4000
+# pressed state of a packet log row, then its details
+press 500 471
+shot 21_log_pressed
+release
+shot 22_log_reach
+close
+tap 963 181
+shot 23_nearby_tap
+close
+# packet log rows are 44 px: tap near the top and bottom edge of row 3 (y 493..536)
+tap 300 496
+shot 24_log_row_edge
+close
+tap 860 533
+close
+expect_clicks 18                  # the second Advert tap hits the greyed button (no click)
+# ---- top bar, home, chats, alerts, confirm (each tap must do something visible) ----
+page home
+tap 453 25                         # FT chip: opens the field test view
+expect_text FIELD TEST
+close
+expect_no_text FIELD TEST
+tap 300 400                        # radar: tap for map
+expect_page map
+page home
+tap 760 234                        # needs-attention row: goes to the fix (uplink -> Settings)
+expect_page settings
+page home
+tap 680 269                        # "tap for the full list"
+expect_page alerts
+tap 920 155                        # alert card: Open Settings
+expect_page settings
+page chats
+tap 230 194                        # #smf
+expect_text Very Long Node Name
+tap 230 412                        # DM with emoji in the name
+expect_text Ünïcödé
+tap 930 548                        # SEND with an empty box
+expect_toast Type a message first
+page chats
+tap 230 130                        # back to Public
+longpress 600 170                  # bubble menu
+expect_text Packet details
+shot 25_chat_menu
+tap 3 300                          # tap outside closes it
+expect_no_text Packet details
+longpress 600 170
+tap 600 311                        # Packet details
+expect_text MESSAGE REACH
+shot 26_msg_reach
+close
+longpress 600 170
+tap 600 257                        # Copy to input box
+expect_text 52 / 140
+page chats
+longpress 820 340                  # our own post: Resend asks first (everyone sees it twice)
+shot 27_own_menu
+tap 860 300
+expect_text Post again?
+tap 519 350                        # Cancel
+expect_no_text Post again?
+# confirm dialog: Cancel and the action button
+confirm
+tap 519 350
+expect_no_text Restart now?
+confirm
+tap 661 350
+expect_no_text Restart now?

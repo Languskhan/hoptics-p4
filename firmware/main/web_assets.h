@@ -23,6 +23,7 @@ static const char WEB_INDEX[] = R"HX(<!doctype html>
  </div>
  <div class="card"><h3>Firmware update</h3>
   <p>Pick a Hoptics P4 app file (<code>hoptics_p4.bin</code>). After it uploads, someone must tap <b>Install</b> on the device screen. If the new version fails to start, the device goes back to the old one by itself.</p>
+  <div id="ob" class="ban" hidden><b id="obt"></b><span id="obs"></span></div>
   <input type="file" id="fw" accept=".bin"> <button id="up">Upload</button> <button id="cancel" hidden>Cancel</button>
   <progress id="prog" max="100" value="0" hidden></progress><p id="omsg" class="msg"></p>
  </div>
@@ -37,68 +38,124 @@ static const char WEB_INDEX[] = R"HX(<!doctype html>
   <div class="row"><input id="m_user" placeholder="username" maxlength="63" autocomplete="off"> <input id="m_pass" type="password" placeholder="password" maxlength="95" autocomplete="new-password"> <label><input type="checkbox" id="m_clr"> clear saved password</label></div>
   <button id="m_save">Save</button> <span id="m_msg" class="msg"></span>
  </div>
+ <div class="card"><h3>Radio settings</h3>
+  <p>Frequency, bandwidth and SF must match your local mesh. Coding rate, TX power and path hash size are yours. The radio retunes in place.</p>
+  <div class="row"><select id="r_pre"></select> <label>MHz <input id="r_f" size="9" inputmode="decimal"></label>
+   <label>BW <select id="r_bw"><option>62.5</option><option>125</option><option>250</option><option>500</option></select></label>
+   <label>SF <select id="r_sf"><option>7</option><option>8</option><option>9</option><option>10</option><option>11</option><option>12</option></select></label></div>
+  <div class="row"><label>Band <select id="r_band"></select></label> <label>CR 4/<select id="r_cr"><option>5</option><option>6</option><option>7</option><option>8</option></select></label>
+   <label>TX dBm <input id="r_tx" type="number" size="4"></label> <label>Path hash <select id="r_ph"><option value="1">1 byte</option><option value="2">2 bytes</option><option value="3">3 bytes</option></select></label></div>
+  <button id="r_save">Apply</button> <span id="r_msg" class="msg"></span>
+ </div>
+ <div class="card"><h3>Field tests</h3>
+  <p>Coverage tests saved on the device's SD card. They hold GPS positions: they never leave the device unless you download them here.</p>
+  <button id="ft_r">Refresh</button> <span id="ft_m" class="msg"></span>
+  <table><thead><tr><th>File</th><th>Size</th><th></th></tr></thead><tbody id="ft"></tbody></table>
+ </div>
+ <div class="card"><h3>SD card files</h3>
+  <p>Files in the <code>files</code> folder of the device's SD card. Names: letters, digits, dot, dash and underscore; up to 32 MB each.</p>
+  <input id="sd_f" type="file"> <button id="sd_up">Upload</button> <button id="sd_r">Refresh</button> <progress id="sd_p" max="100" value="0" hidden></progress> <span id="sd_m" class="msg"></span>
+  <table><thead><tr><th>File</th><th>Size</th><th></th></tr></thead><tbody id="sd"></tbody></table>
+ </div>
  <div class="card"><h3>Live packets</h3><table><thead><tr><th>Age</th><th>Dir</th><th>Type</th><th>Hops</th><th>Via</th><th>RSSI</th><th>SNR</th><th>Bytes</th></tr></thead><tbody id="pk"></tbody></table></div>
- <div class="card"><h3>Contacts</h3><table><thead><tr><th>Name</th><th>Type</th><th>Hops</th><th>Heard</th></tr></thead><tbody id="ct"></tbody></table></div>
+ <div class="card"><h3>Contacts</h3><table><thead><tr><th>Name</th><th>Type</th><th>Hops</th><th>Heard</th><th>Repeater stats</th></tr></thead><tbody id="ct"></tbody></table></div>
 </section>
 </main>
 <script src="/app.js"></script>
 </body></html>
 )HX";
 
-static const char WEB_CSS[] = R"HX(body{margin:0;background:#0b0f14;color:#d8e1ea;font:15px system-ui,sans-serif}
+static const char WEB_CSS[] = R"HX([hidden]{display:none!important}td,pre,#hname{unicode-bidi:isolate}body{margin:0;background:#0b0f14;color:#d8e1ea;font:15px system-ui,sans-serif}
 header{background:#0e151d;padding:12px 16px;display:flex;gap:12px;align-items:center}header b{color:#22d3ee;font-size:20px;letter-spacing:2px}header svg{flex:none;margin-right:-4px}
-header button{margin-left:auto}#stale{color:#f2a93b;font-size:14px}main{padding:16px;max-width:1100px;margin:auto}
+header button{margin-left:auto}#hname{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#stale{color:#f2a93b;font-size:14px}main{padding:16px;max-width:1100px;margin:auto}
 .card{background:#121a24;border:1px solid #1f2c3a;border-radius:12px;padding:14px;margin-bottom:14px}
-.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:14px}.grid .card{margin:0}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:14px;margin-bottom:14px}.grid .card{margin:0}
 h2,h3{margin:0 0 8px;color:#7a8a9a;font-size:14px;letter-spacing:.05em;text-transform:uppercase}
-pre{margin:0;font:14px ui-monospace,monospace;white-space:pre-wrap}
-table{width:100%;border-collapse:collapse;font:13px ui-monospace,monospace}th,td{text-align:left;padding:3px 6px;border-bottom:1px solid #1f2c3a}
+pre{margin:0;font:14px ui-monospace,monospace;white-space:pre-wrap;overflow-wrap:anywhere}
+table{width:100%;border-collapse:collapse;font:13px ui-monospace,monospace}th,td{text-align:left;padding:3px 6px;border-bottom:1px solid #1f2c3a;overflow-wrap:anywhere}.card{overflow-x:auto}td:first-child{max-width:28ch}
 th{color:#7a8a9a}input{background:#0b0f14;color:#d8e1ea;border:1px solid #1f2c3a;border-radius:8px;padding:8px}
 button{background:#22d3ee;color:#0b0f14;border:0;border-radius:8px;padding:8px 14px;font-weight:600;cursor:pointer}
-button:disabled{opacity:.5}progress{width:100%;margin-top:8px}.msg{color:#f59e0b;min-height:1em}code{color:#22d3ee}.row{margin:6px 0;display:flex;gap:10px;flex-wrap:wrap;align-items:center}select{background:#0b0f14;color:#d8e1ea;border:1px solid #1f2c3a;border-radius:8px;padding:8px}
+button:disabled{opacity:.5}progress{width:100%;margin-top:8px}.msg{color:#f59e0b;min-height:1em}p.msg:empty{margin:0;min-height:0}code{color:#22d3ee}.ban{display:flex;flex-direction:column;gap:2px;border:1px solid;border-radius:10px;padding:10px 14px;margin-bottom:10px}.ban b{font-size:17px}.ban span{color:#9fb0c0;font-size:14px}.ban.ok{background:#0f2a1f;border-color:#1f7a4d}.ban.ok b{color:#46e08a}.ban.warn{background:#2a220f;border-color:#8a6a1f}.ban.warn b{color:#f2a93b}.ban.bad{background:#2a1215;border-color:#8a2f3a}.ban.bad b{color:#f87171}.ban.info{background:#0f2230;border-color:#1f5a7a}.ban.info b{color:#22d3ee}a{color:#22d3ee}.row{margin:6px 0;display:flex;gap:10px;flex-wrap:wrap;align-items:center}select{background:#0b0f14;color:#d8e1ea;border:1px solid #1f2c3a;border-radius:8px;padding:8px}
 )HX";
 
 static const char WEB_JS[] = R"HX('use strict';
 const $=id=>document.getElementById(id);
 const H={'X-Hoptics':'1'};
-let timer=null,busy=false;
+let timer=null,busy=false,inst=null,last=null;   // inst: an update waiting for its restart; last: previous status
 function show(logged){$('login').hidden=logged;$('dash').hidden=!logged;$('logout').hidden=!logged;
- if(logged&&!timer){tick();mload();timer=setInterval(tick,2000);} if(!logged&&timer){clearInterval(timer);timer=null;}}
-function row(tb,cells){const tr=document.createElement('tr');for(const c of cells){const td=document.createElement('td');td.textContent=c;tr.appendChild(td);}tb.appendChild(tr);}
+ if(logged&&!timer){tick();mload();rload();ftload();sdload();timer=setInterval(tick,2000);} if(!logged&&timer){clearInterval(timer);timer=null;}}
+function row(tb,cells){const tr=document.createElement('tr');for(const c of cells){const td=document.createElement('td');td.textContent=c??'-';tr.appendChild(td);}tb.appendChild(tr);}
+function dur(s){return s<3600?Math.floor(s/60)+'m':s<172800?Math.floor(s/3600)+'h':Math.floor(s/86400)+'d';}
+function rs(x){if(!x)return'';const p=[];if(x.mv)p.push((x.mv/1000).toFixed(2)+' V');p.push('up '+dur(x.up));if(x.noise)p.push('noise '+x.noise);
+ p.push(`rx ${x.rx} tx ${x.tx}`);return p.join(' \u00b7 ')+` (${ago(x.age)} ago)`;}
 function ago(s){if(s<0)return'-';if(s<90)return s+'s';if(s<5400)return Math.floor(s/60)+'m';if(s<172800)return Math.floor(s/3600)+'h';return Math.floor(s/86400)+'d';}
 async function tick(){
  if(busy)return;
- let r;try{r=await fetch('/api/status',{cache:'no-store'});}catch(e){$('stale').textContent='Connection to the device lost, retrying...';return;}
+ let r;try{r=await fetch('/api/status',{cache:'no-store'});}catch(e){$('stale').textContent='Connection to the device lost, retrying...';
+  if(inst&&!inst.done)$('omsg').textContent=`Installing ${inst.ver}: waiting for the device to restart...`;return;}
  $('stale').textContent='';
- if(r.status===401){show(false);return;}
- const s=await r.json();
- $('hname').textContent=s.name||'';
- $('node').textContent=`${s.name||'(unnamed)'}\nID ${s.id}\nVersion ${s.ver}\nUp ${Math.floor(s.up/3600)}h ${Math.floor(s.up/60)%60}m`;
- const R=s.radio;$('radio').textContent=`${R.ok?'SMF':'RADIO NOT FOUND'} ${R.freq} MHz / ${R.bw} kHz / SF${R.sf} / CR${R.cr}, ${R.pwr} dBm\nReceived ${R.rx}  Sent ${R.tx}  Errors ${R.err}`+(R.err?` (${R.err_weak} weak signal, ${R.err_strong} strong signal)`:``)+`\nNoise floor ${R.noise?R.noise+' dBm':'not measured yet'}\nMy airtime ${R.air.toFixed(2)}% since restart`;
- const G=s.gps;$('gps').textContent=G.fix?`Fix, ${G.sats} used of ${G.view} in view, HDOP ${G.hdop.toFixed(1)}\n${G.lat.toFixed(5)}, ${G.lon.toFixed(5)}\n${G.share?'Shared in your adverts (public)':'Not in your adverts (share GPS is off)'}`:(G.data?`Searching for a fix \u00b7 ${G.view} satellites in view`:`No GPS data (check the GPS wiring and power)`);
- $('sys').textContent=`Wi-Fi ${s.wifi.ssid} ${s.wifi.ip}\nRunning ${s.app.run}, next update to ${s.app.next}\nFree RAM ${Math.round(s.heap.int/1024)} KB (lowest ${Math.round(s.heap.int_min/1024)} KB, biggest block ${Math.round(s.heap.int_big/1024)} KB), PSRAM ${Math.round(s.heap.ps/1024)} KB`+(s.diag?`\nLast restart: ${s.diag.resets[0]||'?'} (restart #${s.diag.boots})`+(s.diag.resets.length>1?`\nBefore that: ${s.diag.resets.slice(1).join(', ')}`:'')+`\nWi-Fi drops ${s.diag.wifi_drops}, rejoins ${s.diag.rejoins}`:'');
- const pk=$('pk');pk.replaceChildren();for(const p of s.packets)row(pk,[ago(p.age),p.tx?'TX':'RX',p.type,p.hops,p.via||'-',p.tx?'':p.rssi.toFixed(0),p.tx?'':p.snr.toFixed(1),p.len]);
- const ct=$('ct');ct.replaceChildren();for(const c of s.contacts)row(ct,[c.name,c.type,c.hops===255?'flood':c.hops,ago(c.heard)]);
- ota(s.ota);
- if(s.mqtt){const S=s.mqtt.slots,f=x=>x.on?(x.up?`Connected, ${x.sent} packets sent`:(x.note||'Connecting...')+(x.down>60?` (down ${Math.round(x.down/60)} min)`:''))+(x.drops?`, dropped ${x.drops}x since restart`:''):'Off';
-  $('m_s1').textContent='LetsMesh: '+f(S[0])+'\nCustom: '+f(S[1])+(s.mqtt.dropped?`\n${s.mqtt.dropped} packets skipped while busy`:'');}
+ if(r.status===401){if(inst)$('lmsg').textContent='The device restarted (sessions end on a restart). Sign in again to see how the update went.';show(false);return;}
+ if(!r.ok){$('stale').textContent='Device busy, retrying...';return;}
+ let s;try{s=await r.json();}catch(e){$('stale').textContent='Unreadable answer from the device, retrying...';return;}
+ if(!s||typeof s!=='object'){$('stale').textContent='Unreadable answer from the device, retrying...';return;}
+ render(s);
 }
-async function mload(){const r=await fetch('/api/mqtt',{cache:'no-store'});if(!r.ok)return;const c=await r.json();
- $('m_on').checked=c.on;$('m_lm').checked=c.lm_on;$('m_con').checked=c.c_on;$('m_iata').value=c.iata;$('m_url').value=c.c_url;
- $('m_auth').value=String(c.c_auth);$('m_user').value=c.c_user;$('m_pass').value='';$('m_clr').checked=false;
+function render(s){
+ // a restart shows as uptime going back, a new restart count or a new version: settle a pending install
+ if(last&&inst&&(s.up<last.up||(s.diag&&s.diag.boots!==last.boots)||s.ver!==last.ver))inst.done=s.ver===inst.ver?'ok':'old';
+ last={up:s.up,boots:s.diag?s.diag.boots:-1,ver:s.ver};
+ let bad=0;const sec=f=>{try{f();}catch(e){bad++;}};   // one odd or missing field only blanks its own part
+ sec(()=>{$('hname').textContent=s.name||'';});
+ sec(()=>{$('node').textContent=`${s.name||'(unnamed)'}\nID ${s.id}\nVersion ${s.ver}\nUp ${Math.floor(s.up/3600)}h ${Math.floor(s.up/60)%60}m`;});
+ sec(()=>{const R=s.radio;$('radio').textContent=`${R.ok?R.tag:'RADIO NOT FOUND'} ${R.freq} MHz / ${R.bw} kHz / SF${R.sf} / CR${R.cr}, ${R.pwr} dBm\nReceived ${R.rx}  Sent ${R.tx}  Errors ${R.err}`+(R.err?` (${R.err_weak} weak signal, ${R.err_strong} strong signal)`:``)+`\nNoise floor ${R.noise?R.noise+' dBm':'not measured yet'}\nMy airtime ${R.air.toFixed(2)}% since restart`;});
+ sec(()=>{const G=s.gps;$('gps').textContent=G.fix?`Fix, ${G.sats} used of ${G.view} in view, HDOP ${G.hdop.toFixed(1)}\n${G.lat.toFixed(5)}, ${G.lon.toFixed(5)}\n${G.share?'Shared in your adverts (public)':'Not in your adverts (share GPS is off)'}`:(G.data?`Searching for a fix \u00b7 ${G.view} satellites in view`:`No GPS data (check the GPS wiring and power)`);});
+ sec(()=>{$('sys').textContent=`Wi-Fi ${s.wifi.ssid} ${s.wifi.ip}${s.wifi.rssi?` (${s.wifi.rssi} dBm)`:''}\nRunning ${s.app.run}, next update to ${s.app.next}\nFree RAM ${Math.round(s.heap.int/1024)} KB (lowest ${Math.round(s.heap.int_min/1024)} KB, biggest block ${Math.round(s.heap.int_big/1024)} KB), PSRAM ${Math.round(s.heap.ps/1024)} KB`+(s.diag?`\nLast restart: ${s.diag.resets[0]||'?'} (restart #${s.diag.boots})`+(s.diag.resets.length>1?`\nBefore that: ${s.diag.resets.slice(1).join(', ')}`:'')+`\nWi-Fi drops ${s.diag.wifi_drops}, rejoins ${s.diag.rejoins}`:'');});
+ sec(()=>{const pk=$('pk');pk.replaceChildren();for(const p of s.packets)row(pk,[ago(p.age),p.tx?'TX':'RX',p.type,p.hops,p.via||'-',p.tx?'':p.rssi.toFixed(0),p.tx?'':p.snr.toFixed(1),p.len]);});
+ sec(()=>{const ct=$('ct');ct.replaceChildren();for(const c of s.contacts)row(ct,[c.name,c.type,c.hops===255?'flood':c.hops,ago(c.heard),rs(c.rs)]);});
+ sec(()=>{ota(s);});
+ sec(()=>{if(s.mqtt){const S=s.mqtt.slots,f=x=>x.on?(x.up?`Connected, ${x.sent} packets sent`:(x.note||'Connecting...')+(x.down>60?` (down ${Math.round(x.down/60)} min)`:''))+(x.drops?`, dropped ${x.drops}x since restart`:''):'Off';
+  $('m_s1').textContent='LetsMesh: '+f(S[0])+'\nCustom: '+f(S[1])+(s.mqtt.dropped?`\n${s.mqtt.dropped} packets skipped while busy`:'');}});
+ if(bad)$('stale').textContent='Some of the device data could not be shown';
+}
+async function mload(){const r=await fetch('/api/mqtt',{cache:'no-store'}).catch(()=>null);if(!r||!r.ok)return;const c=await r.json().catch(()=>null);if(!c)return;
+ $('m_on').checked=c.on;$('m_lm').checked=c.lm_on;$('m_con').checked=c.c_on;$('m_iata').value=c.iata||'';$('m_url').value=c.c_url||'';
+ $('m_auth').value=String(c.c_auth??2);$('m_user').value=c.c_user||'';$('m_pass').value='';$('m_clr').checked=false;
  $('m_pass').placeholder=c.c_pass_set?'password saved (type to change)':'password';}
 $('m_save').addEventListener('click',async()=>{
  const b={on:$('m_on').checked,lm_on:$('m_lm').checked,c_on:$('m_con').checked,iata:$('m_iata').value.trim().toUpperCase(),
   c_url:$('m_url').value.trim(),c_auth:Number($('m_auth').value),c_user:$('m_user').value.trim(),c_pass:$('m_pass').value,c_pass_clear:$('m_clr').checked};
  const r=await fetch('/api/mqtt',{method:'POST',headers:{'X-Hoptics':'1','Content-Type':'application/json'},body:JSON.stringify(b)});
  const j=await r.json().catch(()=>({}));$('m_msg').textContent=j.msg||('Error '+r.status);if(r.ok)mload();});
-function ota(o){const m=$('omsg'),c=$('cancel');c.hidden=true;
+let RP=[];
+async function rload(){const r=await fetch('/api/radio',{cache:'no-store'}).catch(()=>null);if(!r||!r.ok)return;const c=await r.json().catch(()=>null);if(!c)return;
+ RP=c.presets||[];const p=$('r_pre');p.replaceChildren();RP.forEach((x,i)=>p.add(new Option(x.name,String(i))));p.add(new Option('Custom','-1'));
+ const b=$('r_band');b.replaceChildren();(c.bands||[]).forEach((x,i)=>b.add(new Option(x,String(i))));
+ $('r_tx').min=c.tx_min;$('r_tx').max=c.tx_max;rfill(c.cur);p.value=String(c.cur.preset);}
+function rfill(x){$('r_f').value=Number(x.freq).toFixed(3);$('r_bw').value=String(x.bw);$('r_sf').value=String(x.sf);$('r_cr').value=String(x.cr);
+ $('r_band').value=String(x.band);if(x.tx!==undefined)$('r_tx').value=x.tx;if(x.ph!==undefined)$('r_ph').value=String(x.ph);}
+$('r_pre').addEventListener('change',()=>{const i=Number($('r_pre').value);if(i>=0&&RP[i])rfill(RP[i]);});
+['r_f','r_bw','r_sf','r_band'].forEach(id=>$(id).addEventListener('change',()=>{$('r_pre').value='-1';}));
+$('r_save').addEventListener('click',async()=>{const i=Number($('r_pre').value);
+ const b={preset:i,freq:Number($('r_f').value),bw:Number($('r_bw').value),sf:Number($('r_sf').value),cr:Number($('r_cr').value),
+  band:Number($('r_band').value),tx:Number($('r_tx').value),ph:Number($('r_ph').value)};
+ if(!confirm('Change the radio settings? Nodes on other settings will not hear this console.'))return;
+ const r=await fetch('/api/radio',{method:'POST',headers:{'X-Hoptics':'1','Content-Type':'application/json'},body:JSON.stringify(b)});
+ const j=await r.json().catch(()=>({}));$('r_msg').textContent=j.msg||('Error '+r.status);if(r.ok)setTimeout(rload,1500);});
+function ban(cls,t,sub){const b=$('ob');b.hidden=!cls;if(!cls)return;b.className='ban '+cls;$('obt').textContent=t;$('obs').textContent=sub||'';$('obs').hidden=!sub;}
+function ota(s){const o=s.ota,m=$('omsg'),c=$('cancel');c.hidden=true;
  if(!o)return;
- if(o.state===1){m.textContent=`Receiving... ${o.pct}%`;}
- else if(o.state===2){m.textContent=`Version ${o.ver} uploaded and checked. Tap Install on the device screen to finish.`;c.hidden=false;}
- else if(o.state===3){m.textContent=`Installing ${o.ver}: the device is restarting.`;}
- else if(o.state===4){m.textContent='Update failed: '+o.note;}
- $('up').disabled=(o.state===1||o.state===2||o.state===3);}
+ // inst remembers an upload until its restart has been seen; from = the version that was running before it
+ if((o.state===2||o.state===3)&&!(inst&&inst.ver===o.ver&&!inst.done))inst={ver:o.ver,from:s.ver,done:null};
+ const ago_t=s.up<90?'just now':ago(s.up)+' ago';
+ m.textContent='';
+ if(o.state===1)ban('info',`Receiving... ${o.pct}%`);
+ else if(o.state===2){ban('warn',`Version ${o.ver} uploaded and checked`,'Tap Install on the device screen to finish (within 5 minutes), or Cancel here.');c.hidden=false;}
+ else if(o.state===3)ban('info',`Installing ${o.ver}`,'The device is restarting. This page reconnects by itself.');
+ else if(o.state===4){inst=null;ban('bad','Update failed',o.note);}
+ else if(inst&&inst.done==='ok')ban('ok',`Running ${s.ver} \u00b7 restarted ${ago_t}`,(s.app&&s.app.pend?'Started. It is kept once the radio, screen and Wi-Fi are back (checked from 20 s, up to 2 minutes); if not, the device goes back by itself.':'The update installed and started cleanly.')+(inst.from&&inst.from!==s.ver?` Was ${inst.from}.`:'')+' Contacts and settings were kept.');
+ else if(inst&&inst.done)ban('bad',`The update to ${inst.ver} did not stay`,`The device restarted ${ago_t} and is running ${s.ver}: the new version failed to start, so the previous one came back.`);
+ else{inst=null;ban(null);m.textContent=`Running ${s.ver}`+(s.app&&s.app.pend?' (new version still being checked: uploads open again once it is kept)':'');}   // idle (also: an upload that was cancelled or timed out)
+ $('up').disabled=(o.state===1||o.state===2||o.state===3)||!!(s.app&&s.app.pend);}   // the device refuses uploads until a new version is kept
 $('lf').addEventListener('submit',async e=>{e.preventDefault();$('lmsg').textContent='';
  const r=await fetch('/api/login',{method:'POST',headers:H,body:$('code').value.trim()});
  const j=await r.json().catch(()=>({}));
@@ -106,11 +163,40 @@ $('lf').addEventListener('submit',async e=>{e.preventDefault();$('lmsg').textCon
 $('logout').addEventListener('click',async()=>{await fetch('/api/logout',{method:'POST',headers:H});show(false);});
 $('cancel').addEventListener('click',()=>fetch('/api/ota/cancel',{method:'POST',headers:H}).then(tick));
 $('up').addEventListener('click',()=>{const f=$('fw').files[0];if(!f){$('omsg').textContent='Choose the .bin file first.';return;}
+ inst=null;
  const x=new XMLHttpRequest();x.open('POST','/api/ota');x.setRequestHeader('X-Hoptics','1');x.setRequestHeader('Content-Type','application/octet-stream');
  const pr=$('prog');pr.hidden=false;pr.value=0;$('up').disabled=true;busy=true;
  x.upload.onprogress=e=>{if(e.lengthComputable)pr.value=Math.round(100*e.loaded/e.total);};
- x.onload=()=>{busy=false;pr.hidden=true;let j={};try{j=JSON.parse(x.responseText);}catch(e){}$('omsg').textContent=j.msg||('Upload failed ('+x.status+')');tick();};
- x.onerror=()=>{busy=false;pr.hidden=true;$('up').disabled=false;$('omsg').textContent='Upload interrupted.';};
+ x.onload=()=>{busy=false;pr.hidden=true;let j={};try{j=JSON.parse(x.responseText);}catch(e){}tick().then(()=>{if(x.status!==200&&x.status!==400)ban('bad','Upload failed',j.msg||('Error '+x.status));});};   // 400: the device's own failure note shows
+ x.onerror=()=>{busy=false;pr.hidden=true;$('up').disabled=false;ban('bad','Upload interrupted','Check the Wi-Fi link and try again.');tick();};   // a refusal the device closed early shows its own reason
  x.send(f);});
+async function ftload(){const r=await fetch('/api/ft',{cache:'no-store'}).catch(()=>null);const tb=$('ft');tb.replaceChildren();
+ const j=r&&r.ok?await r.json().catch(()=>null):null;
+ if(!j||!Array.isArray(j.files)){$('ft_m').textContent='Could not read the list.';return;}
+ $('ft_m').textContent=!j.sd?'No SD card in the device.':(j.files.length?'':'No field tests saved yet.');
+ for(const f of j.files){const tr=document.createElement('tr');const a=document.createElement('td'),b=document.createElement('td'),c=document.createElement('td');
+  a.textContent=f.name;b.textContent=f.size<1024?f.size+' B':Math.round(f.size/1024)+' KB';
+  const l=document.createElement('a');l.href='/api/ft/file?name='+encodeURIComponent(f.name);l.download=f.name;l.textContent='Download CSV';c.appendChild(l);
+  tr.append(a,b,c);tb.appendChild(tr);}}
+$('ft_r').addEventListener('click',ftload);
+function sz(n){return n<1024?n+' B':n<1048576?Math.round(n/1024)+' KB':(n/1048576).toFixed(1)+' MB';}
+async function sdload(){const r=await fetch('/api/sd',{cache:'no-store'}).catch(()=>null);const tb=$('sd');tb.replaceChildren();
+ const j=r&&r.ok?await r.json().catch(()=>null):null;
+ if(!j||!Array.isArray(j.files)){$('sd_m').textContent='Could not read the list.';return;}
+ $('sd_m').textContent=!j.sd?'No SD card in the device.':((j.files.length?'':'No files yet. ')+sz(j.free)+' free');
+ for(const f of j.files){const tr=document.createElement('tr');const a=document.createElement('td'),b=document.createElement('td'),c=document.createElement('td');
+  a.textContent=f.name;b.textContent=sz(f.size);
+  const l=document.createElement('a');l.href='/api/sd/file?name='+encodeURIComponent(f.name);l.download=f.name;l.textContent='Download';
+  const d=document.createElement('button');d.textContent='Delete';d.addEventListener('click',async()=>{if(!confirm('Delete '+f.name+' from the SD card?'))return;
+   await fetch('/api/sd/del?name='+encodeURIComponent(f.name),{method:'POST',headers:{'X-Hoptics':'1'}}).catch(()=>null);sdload();});
+  c.append(l,' ',d);tr.append(a,b,c);tb.appendChild(tr);}}
+$('sd_r').addEventListener('click',sdload);
+$('sd_up').addEventListener('click',()=>{const f=$('sd_f').files[0];if(!f){$('sd_m').textContent='Choose a file first.';return;}
+ if(!/^[A-Za-z0-9_-][A-Za-z0-9._-]{0,47}$/.test(f.name)||f.name.includes('..')){$('sd_m').textContent='Rename the file: letters, digits, dot, dash, underscore (48 max).';return;}
+ const x=new XMLHttpRequest();x.open('POST','/api/sd/up?name='+encodeURIComponent(f.name));x.setRequestHeader('X-Hoptics','1');x.setRequestHeader('Content-Type','application/octet-stream');
+ const pr=$('sd_p');pr.hidden=false;pr.value=0;$('sd_up').disabled=true;
+ x.upload.onprogress=e=>{if(e.lengthComputable)pr.value=Math.round(100*e.loaded/e.total);};
+ const done=()=>{pr.hidden=true;$('sd_up').disabled=false;let j={};try{j=JSON.parse(x.responseText);}catch(e){}$('sd_m').textContent=j.msg||(x.status===200?'Saved':'Upload failed ('+x.status+')');sdload();};
+ x.onload=done;x.onerror=done;x.send(f);});
 fetch('/api/status',{cache:'no-store'}).then(r=>show(r.ok)).catch(()=>show(false));
 )HX";

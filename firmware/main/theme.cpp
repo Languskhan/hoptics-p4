@@ -5,16 +5,19 @@
 #include "esp_log.h"
 #include "nvs.h"
 #include "theme.h"
+#include "src/themes/lv_theme_private.h"   // LVGL 9.2+: lv_theme_t is opaque; the child theme below copies one
 
 static const hx_theme_t THEMES[] = {
     // name           bg        rail      card      line      text      dim       mute      soft      faint
     //                acc       ok        good      warn      bad       mine      on_acc    opa  grid  hud   night
     // Contrast (WCAG, on the card as drawn over the background): text >= 8:1, dim >= 5:1, mute >= 4.5:1,
-    // on_acc on acc >= 5:1. Night red keeps every colour red/orange (no white, blue or green) for dark-adapted eyes.
+    // on_acc on acc >= 5:1. Night red keeps every colour red/orange (no white, blue or green) for dark-adapted eyes;
+    // its good / warn / bad step down in lightness as well as hue (pale amber 13.7:1, orange 7:1, red 5.2:1 on the
+    // card) so they stay apart when the hue differences are small.
     {"Hoptics HUD",   0x050B13, 0x03080E, 0x0C1C2B, 0x1B3A52, 0xE6F4FF, 0x8FA6BB, 0x7790A6, 0xBFD6E6, 0x3D5366,
                       0x43D9FF, 0x8FA6BB, 0x3DFFA8, 0xFFB23D, 0xFF4D6A, 0x0C3A52, 0x04121C, 200, true,  true,  false},
     {"Night red",     0x080202, 0x050101, 0x1A0707, 0x3A1414, 0xFF8F80, 0xD06E62, 0xB06056, 0xEA8474, 0x5A2420,
-                      0xFF4433, 0xD06E62, 0xFF9A66, 0xFFB04A, 0xFF2A2A, 0x3A0F0B, 0x140302, 210, true,  true,  true},
+                      0xFF4433, 0xD06E62, 0xFFD27A, 0xF07A1E, 0xFF2A2A, 0x3A0F0B, 0x140302, 210, true,  true,  true},
     {"Phosphor",      0x020A05, 0x010603, 0x081A0F, 0x16402A, 0xD8FFE6, 0x7FB894, 0x5F927A, 0xB4E8C6, 0x2E5A40,
                       0x3DFF8C, 0x7FB894, 0x9DFF3D, 0xFFD23D, 0xFF5A5A, 0x0A3A20, 0x021208, 200, true,  true,  false},
     {"Amber ops",     0x0B0803, 0x070502, 0x1C150A, 0x3F3018, 0xFFEFD6, 0xBFA582, 0x947E5F, 0xE6D2B0, 0x5C4B30,
@@ -103,8 +106,8 @@ extern "C" void hx_theme_paint_bg(lv_obj_t *scr) {
     s_bg_dsc.data_size = sz; s_bg_dsc.data = (const uint8_t *)px;
     lv_obj_t *img = lv_image_create(scr);
     lv_image_set_src(img, &s_bg_dsc); lv_obj_set_pos(img, 0, 0);
-    lv_obj_clear_flag(img, (lv_obj_flag_t)(LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE));
-    lv_obj_move_background(img);
+    lv_obj_remove_flag(img, (lv_obj_flag_t)(LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE));
+    lv_obj_move_to_index(img, 0);
 }
 
 // HUD corner brackets: drawn by the card itself after its children (two rectangles per corner), so there are no
@@ -138,7 +141,11 @@ static lv_style_t st_txt, st_sb, st_btn, st_btn_pr, st_kb, st_kb_key, st_kb_key_
                   st_track, st_acc_bg, st_knob, st_list, st_list_btn, st_list_txt, st_ta, st_ta_focus, st_ta_cursor,
                   st_ta_ph, st_dd_sel;
 static void lvth_apply(lv_theme_t *, lv_obj_t *o) {
-    if (!lv_obj_check_type(o, &lv_label_class)) lv_obj_add_style(o, &st_txt, 0);   // labels keep inheriting from their parent
+    // Labels keep inheriting their colour from the parent, and get no scrollbar style: a label's measured size is its
+    // whole text, so a fixed-size label cut with "..." or CLIP counts as overflowing and would draw a scrollbar.
+    // (Flags can't be changed here: the theme is applied before the constructor sets them.)
+    if (lv_obj_check_type(o, &lv_label_class)) return;
+    lv_obj_add_style(o, &st_txt, 0);
     lv_obj_add_style(o, &st_sb, LV_PART_SCROLLBAR);
     if (lv_obj_check_type(o, &lv_button_class) || lv_obj_check_type(o, &lv_msgbox_footer_button_class) ||
         lv_obj_check_type(o, &lv_msgbox_header_button_class)) {

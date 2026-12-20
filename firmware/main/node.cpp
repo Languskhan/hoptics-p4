@@ -1,6 +1,35 @@
 // Hoptics P4 node engine. MeshCore BaseChatMesh on core 1; NVS persistence; command queue from the UI.
 // Security: every byte from the air is parsed by MeshCore (signatures verified before a contact is trusted);
 // everything this file copies out is length-bounded, and text is sanitised before the UI sees it.
+//
+// ---- Every transmit path, its limit, and where the limit is enforced ----
+// All user sends reach the radio only through the command queue (post() -> handle() on the mesh task), so each
+// limit below is checked on the mesh task whatever the UI did; the UI only mirrors them to say "wait N s".
+//   Path                          Started by                       Limit (mesh task)                        Where
+//   Flood advert                  Radio page "Advert"              1 per 30 s                               handle() C_ADVERT
+//   Zero-hop advert               Radio page "Zero-hop"            1 per 10 s                               handle() C_ADVERT
+//   Channel message               Chat send                        chat limiter: 1 s apart, 10 per minute   chat_take()
+//   Direct message                Chat send                        chat limiter (shared with the above)     chat_take()
+//   Resend (channel or DM)        Chat long-press menu             per message 1 per 10 s, not while a DM   do_resend()
+//                                                                  awaits its ACK; plus the chat limiter
+//   Path reset (resend option)    Chat long-press menu             sends nothing itself (next DM floods)    do_resend()
+//   Trace (path or contact)       Reach/Fleet "Trace", field test  1 per 15 s, one in flight (5-90 s wait)  do_trace()
+//   Discover ("who hears me")     Radio "Nearby", field test       1 per 60 s (zero hop)                    do_discover()
+//   Repeater stats login+status   Fleet drawer "Repeater stats"    1 per 30 s, same repeater 1 per 60 s,    repstat.cpp start()
+//                                                                  20 per hour; status only after a login
+//   Field test session            Field test "Start test"          the trace/discover limits above, plus    fieldtest.cpp ping(),
+//                                                                  1 % airtime per 10 min; repeats at its   then do_trace() /
+//                                                                  interval only until Stop or its time     do_discover()
+//                                                                  limit (5 min - 4 h)
+// Automatic protocol replies (MeshCore, in answer to a packet addressed to us; no user action, none repeat):
+//   ACK / path return for a DM we received (one per new packet: MeshCore's seen table drops repeats)
+//   reciprocal path return for a flood PATH from a contact; return-path retry (direct, 3 s) when a contact we have a
+//   direct route to still answers by flood. Each needs a packet MAC'd with a contact's key, so it costs the sender
+//   at least the airtime it causes.
+// Never sent: forwarding (allowPacketForward = false), CLI replies (reply left empty), request replies (0 bytes),
+// keep-alives (startConnection is never called), automatic DM retries (BaseChatMesh has none; dm_timeouts() only
+// marks a DM failed; any retry is a user resend through the chat limiter).
+// Backstop for everything: MeshCore's Dispatcher airtime budget (getAirtimeBudgetFactor 1.0 = at most 50 % duty).
 #include <string.h>
 #include <stdlib.h>
 #include <stdio.h>
@@ -35,18 +64,20 @@
 
 #include "board.h"
 #include "node.h"
+#include "tm.h"
 #include "mqtt_obs.h"
+#include "repstat.h"   // [R]
+#include "fieldtest.h"   // [FT]
 #include <sys/time.h>
+#include "node_util.h"   // clean_text, chat send limiter (pure: host-tested)
+#include "radio_presets.h"   // presets + checks (pure: host-tested)
 
 static const char *TAG = "NODE";
 
-// SMF preset (sacmesh.org, same as Hoptics-MC's SMF preset)
-#define HX_FREQ 909.875f
-#define HX_BW 62.5f
-#define HX_SF 9
-#define HX_CR 5
-#define HX_TX_DBM 22
-#define HX_PATH_HASH 2              // SMF uses 2-byte path hashes
+// Radio settings: a preset from radio_presets.h (default SMF, as before presets) or checked custom values, saved in
+// NVS "hxnode"/"radio". The mesh task owns the radio; the UI asks for a change with hx_radio_set().
+static hx_radio_cfg_t s_rcfg;                       // in use (mesh task writes; copies taken under s_lock)
+static volatile uint8_t s_path_hash = 2;            // bytes per hop in our flood paths (read on the mesh task)
 #define PUBLIC_GROUP_PSK "izOH6cXN6mrJ5e26oRXNcg=="
 
 // MeshCore companion timing (examples/companion_radio)
@@ -155,47 +186,6 @@ static uint32_t s_ver_msgs = 0, s_ver_contacts = 0;
 static inline void bump_msgs(void) { __atomic_add_fetch(&s_ver_msgs, 1, __ATOMIC_RELAXED); bump(); }
 static inline void bump_contacts(void) { __atomic_add_fetch(&s_ver_contacts, 1, __ATOMIC_RELAXED); bump(); }
 
-// "Fancy text" letters (math bold/script/double-struck..., small caps, a few look-alikes) have no glyph in
-// any font we carry, so show them as the plain letter they imitate. Returns 0 if cp is not one of them.
-static char fold_cp(uint32_t cp) {
-    if (cp >= 0x1D400 && cp <= 0x1D6A3) { uint32_t k = (cp - 0x1D400) % 52; return (char)(k < 26 ? 'A' + k : 'a' + k - 26); }
-    if (cp >= 0x1D7CE && cp <= 0x1D7FF) return (char)('0' + (cp - 0x1D7CE) % 10);
-    if (cp >= 0xFF01 && cp <= 0xFF5E) return (char)(cp - 0xFF01 + 0x21);          // full-width ASCII
-    static const struct { uint32_t cp; char c; } T[] = {
-        {0x1D00,'A'},{0x0299,'B'},{0x1D04,'C'},{0x1D05,'D'},{0x1D07,'E'},{0xA730,'F'},{0x0262,'G'},{0x029C,'H'},{0x026A,'I'},
-        {0x1D0A,'J'},{0x1D0B,'K'},{0x029F,'L'},{0x1D0D,'M'},{0x0274,'N'},{0x1D0F,'O'},{0x1D18,'P'},{0x0280,'R'},{0xA731,'S'},
-        {0x1D1B,'T'},{0x1D1C,'U'},{0x1D20,'V'},{0x1D21,'W'},{0x028F,'Y'},{0x1D22,'Z'},{0x019D,'N'},{0x0272,'n'}};
-    for (size_t i = 0; i < sizeof T / sizeof T[0]; i++) if (T[i].cp == cp) return T[i].c;
-    return 0;
-}
-static void clean_text(char *dst, size_t cap, const char *src) {
-    // Keep only valid UTF-8 (overlong, surrogate and out-of-range forms dropped), drop control chars,
-    // and drop invisible emoji joiners/modifiers the font can't draw (ZWJ, variation selectors, skin tones,
-    // keycap). A sequence that would not fit whole is cut, so the result is always valid UTF-8.
-    size_t o = 0;
-    const unsigned char *s = (const unsigned char *)src;
-    for (size_t i = 0; s && s[i] && o + 1 < cap;) {
-        unsigned char c = s[i];
-        if (c < 0x80) {
-            if (c >= 0x20 && c != 0x7F) dst[o++] = (char)c; else if (c == '\n' || c == '\t') dst[o++] = ' ';
-            i++; continue;
-        }
-        int n = (c & 0xE0) == 0xC0 ? 2 : (c & 0xF0) == 0xE0 ? 3 : (c & 0xF8) == 0xF0 ? 4 : 0;
-        uint32_t cp = n == 2 ? c & 0x1F : n == 3 ? c & 0x0F : c & 0x07;
-        bool ok = n != 0;
-        for (int k = 1; ok && k < n; k++) { if ((s[i + k] & 0xC0) != 0x80) ok = false; else cp = cp << 6 | (s[i + k] & 0x3F); }
-        if (ok && ((n == 2 && cp < 0x80) || (n == 3 && cp < 0x800) || (n == 4 && cp < 0x10000) || cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF))) ok = false;
-        if (!ok) { i++; continue; }                             // skip one bad byte and resync
-        bool hide = cp == 0x200D || (cp >= 0xFE00 && cp <= 0xFE0F) || (cp >= 0x1F3FB && cp <= 0x1F3FF) || cp == 0x20E3 ||
-                    (cp >= 0x200B && cp <= 0x200F) || (cp >= 0xE0020 && cp <= 0xE007F);
-        char f = hide ? 0 : fold_cp(cp);
-        if (f) dst[o++] = f;
-        else if (!hide) { if (o + n >= cap) break; memcpy(dst + o, s + i, n); o += n; }
-        i += n;
-    }
-    dst[o] = 0;
-}
-
 // ==== [C] heard history: which hours of the last 24 a contact was heard ====
 // One entry per contact (up to HX_CONTACTS_MAX, PSRAM), sorted by key prefix so lookups are a binary search.
 // Owned by the mesh task alone (written from logPkt / onDiscoveredContact, read by hx_contacts_refresh), so it needs
@@ -275,7 +265,12 @@ static inline void bump_heard(void) { __atomic_add_fetch(&s_ver_heard, 1, __ATOM
 // ==== [/B] ====
 
 // ---------------- the mesh ----------------
-static void hx_mark_last_dm_failed(void);
+// [CMP] companion port hooks (companion.inc, included below)
+static void cmp_on_dm(const ContactInfo &from, mesh::Packet *pkt, uint32_t ts, const char *text);
+static void cmp_on_chan(int idx, mesh::Packet *pkt, uint32_t ts, const char *text);
+static void cmp_on_ack(const uint8_t *data);
+static void cmp_on_advert(const ContactInfo &c, bool is_new);
+static void cmp_on_path(const ContactInfo &c);
 class HxMesh : public BaseChatMesh {
 public:
     HxMesh(mesh::Radio &radio, mesh::MillisecondClock &ms, mesh::RNG &rng, mesh::RTCClock &rtc,
@@ -322,6 +317,7 @@ public:
             nvs_close(h);
         }
         node_name[sizeof node_name - 1] = 0;
+        char tmp[HX_NAME_MAX]; clean_text(tmp, sizeof tmp, node_name); memcpy(node_name, tmp, sizeof tmp);   // valid UTF-8, no controls
     }
     void setName(const char *name) {
         char tmp[HX_NAME_MAX]; clean_text(tmp, sizeof tmp, name);
@@ -374,10 +370,11 @@ public:
         heap_caps_free(b); nvs_close(h);
     }
     struct __attribute__((packed)) ChRec { char name[32]; uint8_t secret[32]; };
+    bool dropped(const char *nm) { for (int i = 0; i < 4; i++) if (drop[i][0] && !strcmp(drop[i], nm)) return true; return false; }
     void saveChannels() {
         ChRec recs[HX_UI_CHANNELS]; int n = 0; ChannelDetails d;
         for (int i = 0; i < MAX_GROUP_CHANNELS && n < HX_UI_CHANNELS; i++)
-            if (getChannel(i, d) && d.name[0]) { memcpy(recs[n].name, d.name, 32); recs[n].name[31] = 0; memcpy(recs[n].secret, d.channel.secret, 32); n++; }
+            if (getChannel(i, d) && d.name[0] && !dropped(d.name)) { memcpy(recs[n].name, d.name, 32); recs[n].name[31] = 0; memcpy(recs[n].secret, d.channel.secret, 32); n++; }
         nvs_handle_t h; if (nvs_open("hx", NVS_READWRITE, &h) != ESP_OK) return;
         nvs_set_blob(h, "chans", recs, n * sizeof(ChRec)); nvs_commit(h); nvs_close(h);
         memset(recs, 0, sizeof recs);
@@ -412,15 +409,43 @@ public:
         return ok;
     }
 
-    // ---- sending ----
-    void sendFloodScoped(const ContactInfo &, mesh::Packet *pkt, uint32_t delay_millis) override { capture(pkt); sendFlood(pkt, delay_millis, HX_PATH_HASH); }
-    void sendFloodScoped(const mesh::GroupChannel &, mesh::Packet *pkt, uint32_t delay_millis) override { capture(pkt); sendFlood(pkt, delay_millis, HX_PATH_HASH); }
+    // a private channel with its own random key (Chasqui team): replaces the key if the name exists
+    bool addPrivate(const char *nm, const uint8_t key[16]) {
+        char name[32]; clean_text(name, sizeof name, nm);
+        if (!name[0] || name[0] == '#') return false;
+        ChannelDetails d; char k[32]; b64(key, 16, k, sizeof k);
+        for (int i = 0; i < 4; i++) if (!strcmp(drop[i], name)) drop[i][0] = 0;     // joined again before the restart
+        int slot = -1;                                         // same name: replace its key in place
+        for (int i = 0; i < MAX_GROUP_CHANNELS && slot < 0; i++) if (getChannel(i, d) && !strcmp(d.name, name)) slot = i;
+        if (slot >= 0) {
+            ChannelDetails n = {}; StrHelper::strncpy(n.name, name, sizeof n.name); memcpy(n.channel.secret, key, 16);
+            mesh::Utils::sha256(n.channel.hash, sizeof n.channel.hash, n.channel.secret, 16);
+            bool ok = setChannel(slot, n); memset(&n, 0, sizeof n); memset(k, 0, sizeof k); channels_dirty |= ok; return ok;
+        }
+        bool ok = addChannel(name, k) != NULL;
+        memset(k, 0, sizeof k); channels_dirty |= ok; return ok;
+    }
+    // Removing a channel at run time would shift the slot numbers the UI and the message history use, so a removed
+    // channel is left out of the saved list now and is gone after the next restart (until then it still works).
+    char drop[4][32] = {};
+    bool removeChannel(const char *nm) {
+        ChannelDetails d; bool have = false;
+        for (int i = 0; i < MAX_GROUP_CHANNELS; i++) if (getChannel(i, d) && d.name[0] && !strcmp(d.name, nm)) have = true;
+        if (!have) return false;
+        for (int i = 0; i < 4; i++) if (!drop[i][0] || !strcmp(drop[i], nm)) { StrHelper::strncpy(drop[i], nm, sizeof drop[i]); channels_dirty = true; return true; }
+        return false;
+    }
 
-    void advert(bool flood, bool have_pos, double lat, double lon) {
-        if (!node_name[0]) return;                          // never advertise before the owner names the node
+    // ---- sending ----
+    void sendFloodScoped(const ContactInfo &, mesh::Packet *pkt, uint32_t delay_millis) override { capture(pkt); sendFlood(pkt, delay_millis, s_path_hash); }
+    void sendFloodScoped(const mesh::GroupChannel &, mesh::Packet *pkt, uint32_t delay_millis) override { capture(pkt); sendFlood(pkt, delay_millis, s_path_hash); }
+
+    bool advert(bool flood, bool have_pos, double lat, double lon) {
+        if (!node_name[0]) return false;                    // never advertise before the owner names the node
         mesh::Packet *pkt = have_pos ? createSelfAdvert(node_name, lat, lon) : createSelfAdvert(node_name);
-        if (!pkt) return;
-        if (flood) sendFlood(pkt, (uint32_t)1200, (uint8_t)HX_PATH_HASH); else sendZeroHop(pkt, (uint32_t)0);
+        if (!pkt) return false;
+        if (flood) sendFlood(pkt, (uint32_t)1200, (uint8_t)s_path_hash); else sendZeroHop(pkt, (uint32_t)0);
+        return true;
     }
 
     // ---- MeshCore callbacks ----
@@ -442,24 +467,30 @@ protected:
     void onDiscoveredContact(ContactInfo &ci, bool is_new, uint8_t, const uint8_t *) override {
         if (s_st.clock_set) { hh_t *e = hh_get(ci.id.pub_key, true); e->relays = ci.type == 2 || ci.type == 3; hh_mark(e, getRTCClock()->getCurrentTime()); }   // [C]
         contacts_dirty = true; bump_contacts();
+        cmp_on_advert(ci, is_new);                                         // [CMP]
     }
-    void onContactPathUpdated(const ContactInfo &) override { contacts_dirty = true; bump_contacts(); }
+    void onContactPathUpdated(const ContactInfo &c) override { contacts_dirty = true; bump_contacts(); cmp_on_path(c); }
     ContactInfo *processAck(const uint8_t *data) override {
+        cmp_on_ack(data);
         uint32_t ack; memcpy(&ack, data, 4);
         xSemaphoreTake(s_lock, portMAX_DELAY);
         for (int i = 0; i < s_msg_count; i++) {
             hx_msg_t *m = &s_msgs[(s_msg_head + HX_MSG_HIST - 1 - i) % HX_MSG_HIST];
-            if (m->outgoing && m->ack == ack && m->state == HX_ST_SENT) { m->state = HX_ST_ACKED; bump_msgs(); break; }
+            // a late ACK still counts after the deadline marked the DM failed (ack_due_ms: it really went out)
+            if (m->outgoing && m->kind == HX_MSG_DM && m->ack_due_ms && m->ack == ack && (m->state == HX_ST_SENT || m->state == HX_ST_FAILED)) {
+                m->state = HX_ST_ACKED; bump_msgs(); break;
+            }
         }
         xSemaphoreGive(s_lock);
         return checkConnectionsAck(data);
     }
-    void onMessageRecv(const ContactInfo &from, mesh::Packet *pkt, uint32_t ts, const char *text) override { storeDm(from, pkt, text); }
-    void onSignedMessageRecv(const ContactInfo &from, mesh::Packet *pkt, uint32_t ts, const uint8_t *, const char *text) override { storeDm(from, pkt, text); }
+    void onMessageRecv(const ContactInfo &from, mesh::Packet *pkt, uint32_t ts, const char *text) override { storeDm(from, pkt, text); cmp_on_dm(from, pkt, ts, text); }
+    void onSignedMessageRecv(const ContactInfo &from, mesh::Packet *pkt, uint32_t ts, const uint8_t *, const char *text) override { storeDm(from, pkt, text); cmp_on_dm(from, pkt, ts, text); }
     void onCommandDataRecv(const ContactInfo &, mesh::Packet *, uint32_t, const char *) override {}
     void onCLICommandRecv(const ContactInfo &, mesh::Packet *, uint32_t, const char *, char *reply) override { reply[0] = 0; }
     void onChannelMessageRecv(const mesh::GroupChannel &ch, mesh::Packet *pkt, uint32_t ts, const char *text) override {
         int idx = findChannelIdx(ch);
+        cmp_on_chan(idx, pkt, ts, text);
         xSemaphoreTake(s_lock, portMAX_DELAY);
         hx_msg_t *m = msg_push_locked();
         m->kind = HX_MSG_CHAN; m->chan = (int8_t)idx; m->t = getRTCClock()->getCurrentTime();
@@ -476,14 +507,15 @@ protected:
     }
     void onChannelDataRecv(const mesh::GroupChannel &, mesh::Packet *, uint16_t, const uint8_t *, size_t) override {}
     uint8_t onContactRequest(const ContactInfo &, uint32_t, const uint8_t *, uint8_t, uint8_t *) override { return 0; }
-    void onContactResponse(const ContactInfo &, const uint8_t *, uint8_t) override {}
+    void onContactResponse(const ContactInfo &c, const uint8_t *d, uint8_t len) override { repstat_on_response(c.id.pub_key, c.type, d, len); }   // [R]
     uint32_t calcFloodTimeoutMillisFor(uint32_t air) const override { return SEND_TIMEOUT_BASE_MILLIS + (uint32_t)(FLOOD_SEND_TIMEOUT_FACTOR * air); }
     uint32_t calcDirectTimeoutMillisFor(uint32_t air, uint8_t path_len) const override {
         uint8_t hops = path_len & 63;
         return SEND_TIMEOUT_BASE_MILLIS + (uint32_t)((air * DIRECT_SEND_PERHOP_FACTOR + DIRECT_SEND_PERHOP_EXTRA_MILLIS) * (hops + 1));
     }
-    // MeshCore gave up waiting for the ACK of the last DM: mark the newest still-unacked DM as failed
-    void onSendTimeout() override { hx_mark_last_dm_failed(); }
+    // MeshCore keeps ONE ACK timer (the newest DM's): a second DM sent while the first waits replaces it, and an ACK
+    // we match doesn't stop it. Each DM carries its own deadline instead (ack_due_ms, checked in dm_timeouts()).
+    void onSendTimeout() override {}
     // Contacts heard before the clock was set carry times from the RTC's built-in start date; move them
     // forward by the jump so they don't look years old (and don't get evicted first) once the clock is right.
 public:
@@ -547,13 +579,14 @@ private:
         s_pkts[s_pkt_head] = p; s_pkt_head = (s_pkt_head + 1) % HX_PKT_HIST; if (s_pkt_count < HX_PKT_HIST) s_pkt_count++;
         bump();
         xSemaphoreGive(s_lock);
+        if (s_st.clock_set) tm_add(&p, getRTCClock()->getCurrentTime());   // Time Machine (copies only, never waits)
     }
 
 public:
-    int sendDm(const uint8_t pub6[6], const char *text, uint32_t &ack, uint8_t attempt = 0) {
+    int sendDm(const uint8_t pub6[6], const char *text, uint32_t &ack, uint32_t &est, uint8_t attempt = 0) {
         ContactInfo *c = lookupContactByPubKey(pub6, 6);
+        est = 0;
         if (!c) return MSG_SEND_FAILED;
-        uint32_t est;
         return sendMessage(*c, getRTCClock()->getCurrentTime(), attempt > 3 ? 3 : attempt, text, ack, est);
     }
     bool sendChan(int idx, const char *text) {
@@ -725,6 +758,23 @@ public:
         if (c && c->out_path_len != OUT_PATH_UNKNOWN) { resetPathTo(*c); contacts_dirty = true; bump_contacts(); }
     }
     // ==== [/B] ====
+    // ==== [R] repeater stats (repstat.cpp): a guest login and a status request, nothing else ====
+    int rsLogin(const uint8_t pub6[6], const char *pw, uint8_t &type, uint8_t &plen) {
+        ContactInfo *c = lookupContactByPubKey(pub6, 6);
+        if (!c) return -1;
+        type = c->type; plen = c->out_path_len;
+        if (c->type != ADV_TYPE_REPEATER) return -1;
+        uint32_t est;
+        return sendLogin(*c, pw, est);
+    }
+    int rsStatus(const uint8_t pub6[6], uint32_t &tag, uint8_t &plen) {
+        ContactInfo *c = lookupContactByPubKey(pub6, 6);
+        if (!c || c->type != ADV_TYPE_REPEATER) return -1;
+        plen = c->out_path_len;
+        uint32_t est;
+        return sendRequest(*c, (uint8_t)REQ_TYPE_GET_STATUS, tag, est);
+    }
+    // ==== [/R] ====
 };
 
 // ---------------- objects ----------------
@@ -741,10 +791,21 @@ public:
     int recvRaw(uint8_t *bytes, int sz) override {
         uint32_t before = getPacketsRecvErrors();
         int n = CustomSX1262Wrapper::recvRaw(bytes, sz);
-        if (getPacketsRecvErrors() != before) { if (getLastSNR() < ERR_WEAK_SNR) err_weak++; else err_strong++; }
+        if (getPacketsRecvErrors() != before) { if (getLastSNR() < weak_snr) err_weak++; else err_strong++; }
         return n;
     }
-    static constexpr float ERR_WEAK_SNR = -7.0f;   // within ~5 dB of SF9's demodulation floor (about -12.5 dB)
+    float weak_snr = -7.0f;                         // set from the SF (hx_weak_snr): ~5.5 dB above the demodulation floor
+    // Safe to retune now: listening, and not in the middle of receiving a packet (not sending either).
+    bool quiet() { return isInRecvMode() && !isReceivingPacket(); }
+    // Retune in place (no restart). The next recvRaw() starts receiving again on the new settings.
+    void apply(const hx_radio_cfg_t &c) {
+        idle();
+        setParams(c.freq, c.bw, c.sf, c.cr);
+        setTxPower(c.tx);
+        weak_snr = hx_weak_snr(c.sf);
+        _num_floor_samples = 0; _floor_sample_sum = 0; _noise_floor = 0;   // noise floor belongs to the old channel
+        idle();
+    }
 };
 static HxRadio s_radio_drv(s_radio, s_board);
 static ArduinoMillis s_ms;
@@ -755,17 +816,22 @@ static SimpleMeshTables s_tables;
 static HxMesh *s_mesh;
 
 // ---------------- commands from the UI ----------------
-enum { C_ADVERT, C_NAME, C_CHAN, C_DM, C_TAG, C_SAVE };
-typedef struct { uint8_t op; int8_t chan; bool flag; uint8_t pub[6]; char text[HX_TEXT_MAX]; } cmd_t;
+enum { C_ADVERT, C_NAME, C_CHAN, C_DM, C_TAG, C_SAVE, C_PRIV, C_CHDEL };
+typedef struct { uint8_t op; int8_t chan; bool flag; uint8_t pub[6]; uint8_t key[16]; char text[HX_TEXT_MAX]; } cmd_t;
 static QueueHandle_t s_q;
 
-static void post(const cmd_t &c) { if (s_q) xQueueSend(s_q, &c, 0); }
+static bool post(const cmd_t &c) { return s_q && xQueueSend(s_q, &c, 0) == pdTRUE; }   // false: queue full (or no radio)
 extern "C" void hx_cmd_advert(bool flood) { cmd_t c = {}; c.op = C_ADVERT; c.flag = flood; post(c); }
 extern "C" void hx_cmd_set_name(const char *n) { cmd_t c = {}; c.op = C_NAME; clean_text(c.text, HX_NAME_MAX, n); post(c); }
-extern "C" void hx_cmd_send_chan(int ch, const char *t) { cmd_t c = {}; c.op = C_CHAN; c.chan = (int8_t)ch; clean_text(c.text, sizeof c.text, t); post(c); }
-extern "C" void hx_cmd_send_dm(const uint8_t p[6], const char *t) { cmd_t c = {}; c.op = C_DM; memcpy(c.pub, p, 6); clean_text(c.text, sizeof c.text, t); post(c); }
+extern "C" bool hx_cmd_send_chan(int ch, const char *t) { cmd_t c = {}; c.op = C_CHAN; c.chan = (int8_t)ch; clean_text(c.text, sizeof c.text, t); return post(c); }
+extern "C" bool hx_cmd_send_dm(const uint8_t p[6], const char *t) { cmd_t c = {}; c.op = C_DM; memcpy(c.pub, p, 6); clean_text(c.text, sizeof c.text, t); return post(c); }
 extern "C" void hx_cmd_add_hashtag(const char *t) { cmd_t c = {}; c.op = C_TAG; clean_text(c.text, HX_NAME_MAX, t); post(c); }
 extern "C" void hx_cmd_save_now(void) { cmd_t c = {}; c.op = C_SAVE; post(c); }
+extern "C" bool hx_cmd_add_private(const char *name, const uint8_t key[16]) {
+    cmd_t c = {}; c.op = C_PRIV; clean_text(c.text, HX_NAME_MAX, name); memcpy(c.key, key, 16);
+    bool ok = post(c); memset(c.key, 0, 16); return ok;
+}
+extern "C" bool hx_cmd_remove_channel(const char *name) { cmd_t c = {}; c.op = C_CHDEL; clean_text(c.text, HX_NAME_MAX, name); return post(c); }
 
 static volatile bool s_have_pos; static double s_lat, s_lon;
 static volatile int8_t s_share_pos = -1;                // -1 = not read from NVS yet
@@ -810,6 +876,7 @@ static uint32_t build_epoch(void) {
 }
 static bool time_plausible(uint32_t t) { uint32_t b = build_epoch(); return t >= b && t <= b + 5u * 365u * 86400u; }
 static volatile int64_t s_gps_set_us;                              // when GPS last set the clock (0 = never)
+static volatile bool s_time_trusted;                               // GPS or internet time has set it (worth saving to the clock chip)
 static void set_time_any(uint32_t t);
 // Internet time is unauthenticated: use it only when GPS hasn't set the clock in the last hour, and once the
 // clock is set, ignore jumps of more than an hour (GPS can still correct anything).
@@ -817,28 +884,42 @@ extern "C" void hx_node_set_time_ntp(uint32_t t) {
     if (!time_plausible(t)) { ESP_LOGW(TAG, "ignoring internet time %lu (implausible)", (unsigned long)t); return; }
     if (s_gps_set_us && esp_timer_get_time() - s_gps_set_us < 3600LL * 1000000) return;
     time_t now = time(NULL);
-    if (now > 1700000000 && ((time_t)t - now > 3600 || now - (time_t)t > 3600)) { ESP_LOGW(TAG, "ignoring internet time jump of %lld s", (long long)((time_t)t - now)); return; }
+    // the one-hour jump limit only protects a clock that GPS or internet time set (the clock chip may have drifted)
+    if (s_time_trusted && now > 1700000000 && ((time_t)t - now > 3600 || now - (time_t)t > 3600)) { ESP_LOGW(TAG, "ignoring internet time jump of %lld s", (long long)((time_t)t - now)); return; }
+    s_time_trusted = true;
     set_time_any(t);
 }
 extern "C" void hx_node_set_time(uint32_t t) {                    // from GPS
     if (!time_plausible(t)) return;
     s_gps_set_us = esp_timer_get_time();
+    s_time_trusted = true;
     set_time_any(t);
 }
+// From the board's clock chip at start: only when nothing better has set the clock yet.
+extern "C" void hx_node_set_time_rtc(uint32_t t) {
+    if (!time_plausible(t) || s_time_trusted) return;
+    set_time_any(t);
+}
+extern "C" bool hx_node_time_trusted(void) { return s_time_trusted; }
 static void set_time_any(uint32_t t) {
     s_gps_time = t;
     time_t now = time(NULL);
     if (now < 1700000000 || now - (time_t)t > 2 || (time_t)t - now > 2) { struct timeval tv = { (time_t)t, 0 }; settimeofday(&tv, NULL); }
 }
+// [R] repeater stats: mesh task only (called from repstat_tick)
+extern "C" int hx_mesh_login(const uint8_t pub6[6], const char *pw, uint8_t *type, uint8_t *pl) { return s_mesh ? s_mesh->rsLogin(pub6, pw, *type, *pl) : -1; }
+extern "C" int hx_mesh_status_req(const uint8_t pub6[6], uint32_t *tag, uint8_t *pl) { return s_mesh ? s_mesh->rsStatus(pub6, *tag, *pl) : -1; }
 extern "C" void hx_node_pubkey(uint8_t out[32]) { if (s_mesh) memcpy(out, s_mesh->self_id.pub_key, 32); else memset(out, 0, 32); }
-extern "C" void hx_node_sign(const uint8_t *msg, int len, uint8_t sig[64]) { s_mesh->self_id.sign(sig, msg, len); }
+extern "C" void hx_node_sign(const uint8_t *msg, int len, uint8_t sig[64]) {   // no node (radio init failed): an all-zero, invalid signature
+    if (s_mesh && msg && len >= 0) s_mesh->self_id.sign(sig, msg, len); else memset(sig, 0, 64);
+}
 
 // ==== [B] sending our messages (mesh task) ====
 #define C_RESEND 0x40                 // payload: msg id in text[0..3], reset-path flag in 'flag'
-extern "C" void hx_cmd_resend(uint32_t id, bool reset_path) { cmd_t c = {}; c.op = C_RESEND; c.flag = reset_path; memcpy(c.text, &id, 4); post(c); }
+extern "C" bool hx_cmd_resend(uint32_t id, bool reset_path) { cmd_t c = {}; c.op = C_RESEND; c.flag = reset_path; memcpy(c.text, &id, 4); return post(c); }
 static void our_pk(hx_msg_t *m, uint8_t route, uint8_t ptype) {
     m->pk.tx = true; m->pk.t_ms = ms_now(); m->pk.route = route; m->pk.ptype = ptype;
-    m->pk.hash_size = HX_PATH_HASH; m->pk.rssi = NAN; m->pk.snr = NAN;
+    m->pk.hash_size = s_path_hash; m->pk.rssi = NAN; m->pk.snr = NAN;
 }
 static uint32_t send_chan_msg(int chan, const char *text, uint8_t tries, uint32_t resend_ms) {
     s_mesh->cap_on = true; s_mesh->cap_got = false;
@@ -858,16 +939,19 @@ static uint32_t send_chan_msg(int chan, const char *text, uint8_t tries, uint32_
     if (got) s_mesh->track(id, s_mesh->cap_hash);
     return id;
 }
+static int s_dm_last_r; static uint32_t s_dm_last_ack, s_dm_last_est;   // [CMP] the last send's result (mesh task)
 static uint32_t send_dm_msg(const uint8_t pub[6], const char *text, uint8_t tries, uint32_t resend_ms) {
-    uint32_t ack = 0;
+    uint32_t ack = 0, est = 0;
     s_mesh->cap_on = true; s_mesh->cap_got = false;
-    int r = s_mesh->sendDm(pub, text, ack, tries);                      // attempt number = resend count (max 3)
+    int r = s_mesh->sendDm(pub, text, ack, est, tries);                 // attempt number = resend count (max 3)
+    s_dm_last_r = r; s_dm_last_ack = ack; s_dm_last_est = est;
     s_mesh->cap_on = false;
     bool got = r == MSG_SEND_SENT_FLOOD && s_mesh->cap_got;
     xSemaphoreTake(s_lock, portMAX_DELAY);
     hx_msg_t *m = msg_push_locked();
     m->kind = HX_MSG_DM; memcpy(m->peer, pub, 6); m->outgoing = true; m->t = s_rtc.getCurrentTime(); m->ack = ack;
     m->state = r == MSG_SEND_FAILED ? HX_ST_FAILED : HX_ST_SENT;
+    if (m->state == HX_ST_SENT) { uint32_t due = ms_now() + (est < 5000 ? 5000 : est > 600000 ? 600000 : est); m->ack_due_ms = due ? due : 1; }
     memcpy(m->from, s_mesh->node_name, HX_NAME_MAX); snprintf(m->text, sizeof m->text, "%s", text);
     m->tries = tries; m->resend_ms = resend_ms;
     our_pk(m, r == MSG_SEND_SENT_DIRECT ? ROUTE_TYPE_DIRECT : ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_TXT_MSG); if (got) m->pk.len = s_mesh->cap_len;
@@ -877,6 +961,33 @@ static uint32_t send_dm_msg(const uint8_t pub[6], const char *text, uint8_t trie
     if (got) s_mesh->track(id, s_mesh->cap_hash);
     return id;
 }
+// Chat send limiter (node_util.h), under s_lock so the UI can ask how long to wait. Mesh task decides.
+static hx_chat_rl_t s_chat_rl;
+static bool chat_take(void) {                                   // true = may send now (and counted)
+    uint32_t now = ms_now(); if (!now) now = 1;
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    bool ok = hx_chat_wait(&s_chat_rl, now) == 0;
+    if (ok) hx_chat_note(&s_chat_rl, now);
+    xSemaphoreGive(s_lock);
+    return ok;
+}
+extern "C" uint32_t hx_chat_wait_ms(void) {
+    uint32_t now = ms_now(); if (!now) now = 1;
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    uint32_t w = hx_chat_wait(&s_chat_rl, now);
+    xSemaphoreGive(s_lock);
+    return w;
+}
+// A send the limiter refused: keep the text in the history as failed, so the user sees it and can resend later.
+static void chat_refused(uint8_t kind, int chan, const uint8_t *pub, const char *text) {
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    hx_msg_t *m = msg_push_locked();
+    m->kind = kind; m->chan = (int8_t)chan; if (pub) memcpy(m->peer, pub, 6); m->outgoing = true;
+    m->t = s_rtc.getCurrentTime(); m->state = HX_ST_FAILED;
+    memcpy(m->from, s_mesh->node_name, HX_NAME_MAX); snprintf(m->text, sizeof m->text, "%s", text);
+    bump_msgs();
+    xSemaphoreGive(s_lock);
+}
 // User-initiated resend. Checked here, on the mesh task, whatever the UI did: own message, not resent in the
 // last 10 s, a DM not still waiting for its ACK. Sends once; never loops.
 static void do_resend(uint32_t id, bool reset_path) {
@@ -884,9 +995,12 @@ static void do_resend(uint32_t id, bool reset_path) {
     xSemaphoreTake(s_lock, portMAX_DELAY);
     hx_msg_t *m = msg_find_locked(id);
     if (m && m->outgoing && m->text[0] && !(m->resend_ms && now - m->resend_ms < HX_RESEND_GAP_MS) &&
-        !(m->kind == HX_MSG_DM && m->state == HX_ST_SENT)) { m->resend_ms = now; o = *m; ok = true; }
+        !(m->kind == HX_MSG_DM && m->state == HX_ST_SENT)) { o = *m; ok = true; }
     xSemaphoreGive(s_lock);
-    if (!ok) return;
+    if (!ok || !chat_take()) return;                                // limiter: the original stays as it was (no 10 s wait)
+    xSemaphoreTake(s_lock, portMAX_DELAY);                          // only this task resends: nothing changed meanwhile
+    if ((m = msg_find_locked(id)) != NULL) m->resend_ms = now;
+    xSemaphoreGive(s_lock);
     uint8_t tries = o.tries < 250 ? o.tries + 1 : 250;
     if (o.kind == HX_MSG_CHAN) send_chan_msg(o.chan, o.text, tries, now);
     else { if (reset_path) s_mesh->resetPath(o.peer); send_dm_msg(o.peer, o.text, tries, now); }
@@ -904,6 +1018,56 @@ extern "C" void hx_cmd_trace(const uint8_t *path, int n, int hs) {
 }
 extern "C" void hx_cmd_trace_contact(const uint8_t pub6[6]) { cmd_t c = {}; c.op = C_TRACE_CONTACT; memcpy(c.pub, pub6, 6); post(c); }
 extern "C" void hx_cmd_discover(void) { cmd_t c = {}; c.op = C_DISCOVER; post(c); }
+
+// ---- radio settings ----
+#define C_RADIO 0x44                                     // payload: hx_radio_cfg_t in text[]
+static_assert(sizeof(hx_radio_cfg_t) <= HX_TEXT_MAX, "radio settings must fit a command");
+static hx_radio_cfg_t s_rpend; static bool s_rpend_on; static uint32_t s_rpend_ms;   // mesh task only
+static volatile uint32_t s_radio_seq;
+static bool s_radio_saved;                               // false: never chosen (the UI suggests picking a preset)
+extern "C" bool hx_radio_chosen(void) { return s_radio_saved || __atomic_load_n(&s_radio_seq, __ATOMIC_RELAXED) > 1; }                    // +1 each time new settings are in use (UI watches it)
+static bool radio_load(hx_radio_cfg_t *c) {
+    nvs_handle_t h; size_t n = sizeof *c;
+    if (nvs_open("hxnode", NVS_READONLY, &h) != ESP_OK) return false;
+    bool ok = nvs_get_blob(h, "radio", c, &n) == ESP_OK && n == sizeof *c;
+    nvs_close(h);
+    char err[96];
+    if (ok && !hx_radio_check(c, err, sizeof err)) { ESP_LOGW(TAG, "saved radio settings ignored: %s", err); ok = false; }
+    return ok;
+}
+static void radio_save(const hx_radio_cfg_t &c) {
+    nvs_handle_t h;
+    if (nvs_open("hxnode", NVS_READWRITE, &h) != ESP_OK) return;
+    nvs_set_blob(h, "radio", &c, sizeof c); nvs_commit(h); nvs_close(h);
+}
+static void radio_publish(const hx_radio_cfg_t &c) {   // into the status snapshot (caller holds no lock)
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    s_rcfg = c;
+    s_st.freq = c.freq; s_st.bw = c.bw; s_st.sf = c.sf; s_st.cr = c.cr; s_st.tx_power = c.tx; s_st.path_hash = c.path_hash;
+    s_st.preset = c.preset;
+    xSemaphoreGive(s_lock);
+    s_path_hash = c.path_hash;
+    __atomic_add_fetch(&s_radio_seq, 1, __ATOMIC_RELAXED);
+}
+extern "C" void hx_radio_get(hx_radio_cfg_t *out) { xSemaphoreTake(s_lock, portMAX_DELAY); *out = s_rcfg; xSemaphoreGive(s_lock); }
+extern "C" uint32_t hx_radio_seq(void) { return __atomic_load_n(&s_radio_seq, __ATOMIC_RELAXED); }
+extern "C" bool hx_radio_set(const hx_radio_cfg_t *c, char *err, size_t n) {
+    if (!hx_radio_check(c, err, n)) return false;
+    cmd_t m = {}; m.op = C_RADIO; memcpy(m.text, c, sizeof *c);
+    if (!post(m)) { if (err && n) snprintf(err, n, "Radio is busy, try again"); return false; }
+    return true;
+}
+// mesh task: retune when the radio is quiet, or after 10 s anyway (a packet in flight is then lost, not the setting)
+static void radio_poll(void) {
+    if (!s_rpend_on) return;
+    if (!s_radio_drv.quiet() && (int32_t)(ms_now() - s_rpend_ms) < 10000) return;
+    s_rpend_on = false;
+    s_radio_drv.apply(s_rpend);
+    radio_save(s_rpend);
+    radio_publish(s_rpend);
+    ESP_LOGI(TAG, "radio now %.3f MHz / %.1f kHz / SF%u / CR%u, %d dBm, %u-byte path hashes",
+             (double)s_rpend.freq, (double)s_rpend.bw, s_rpend.sf, s_rpend.cr, s_rpend.tx, s_rpend.path_hash);
+}
 static void tr_result(uint8_t state) {                    // a trace that never went out
     xSemaphoreTake(s_lock, portMAX_DELAY); s_tr.state = state; s_tr.n = 0; s_tr.snr_n = 0; s_tr.seq++; xSemaphoreGive(s_lock);
 }
@@ -962,24 +1126,43 @@ extern "C" int hx_get_heard(hx_heard_t *out, int max) {
 }
 // ==== [/B] ====
 
+// Advert limits (see the table at the top): written by the mesh task, read by the UI through hx_advert_wait_ms.
+static uint32_t s_adv_flood_ms, s_adv_zh_ms;            // ms clock of the last advert sent, 0 = none since boot
+static uint32_t advert_wait(bool flood) {
+    uint32_t last = __atomic_load_n(flood ? &s_adv_flood_ms : &s_adv_zh_ms, __ATOMIC_RELAXED), gap = flood ? HX_ADV_FLOOD_GAP_MS : HX_ADV_ZH_GAP_MS;
+    uint32_t el = ms_now() - last;
+    return last && el < gap ? gap - el : 0;
+}
+extern "C" uint32_t hx_advert_wait_ms(bool flood) { return advert_wait(flood); }
+
+static void cmp_open(bool on);                          // [CMP]
 static void handle(const cmd_t &c) {
     char text[HX_TEXT_MAX]; memcpy(text, c.text, sizeof text); text[sizeof text - 1] = 0;
     if (c.op == C_RESEND) { uint32_t id; memcpy(&id, c.text, 4); do_resend(id, c.flag); return; }   // [B]
     if (c.op == C_TRACE || c.op == C_TRACE_CONTACT) { do_trace(c); return; }                      // [B]
     if (c.op == C_DISCOVER) { do_discover(); return; }                                             // [B]
+    if (c.op == 0x45) { cmp_open(c.flag); return; }                                                 // [CMP] C_CMP
+    if (c.op == C_RADIO) {                               // checked again here: the queue is the trust boundary
+        hx_radio_cfg_t r; memcpy(&r, c.text, sizeof r); char err[96];
+        if (!hx_radio_check(&r, err, sizeof err)) { ESP_LOGW(TAG, "radio change refused: %s", err); return; }
+        s_rpend = r; s_rpend_on = true; s_rpend_ms = ms_now(); radio_poll(); return;
+    }
     switch (c.op) {
     case C_ADVERT: {                                   // the GPS task writes the position under s_lock (doubles can tear)
-        static uint32_t last_flood_ms;                 // a double tap must not flood the mesh twice
-        uint32_t now = (uint32_t)(esp_timer_get_time() / 1000);
-        if (c.flag && last_flood_ms && now - last_flood_ms < 30000) break;
-        if (c.flag) last_flood_ms = now ? now : 1;
+        if (advert_wait(c.flag)) break;                // a double tap must not send twice
         xSemaphoreTake(s_lock, portMAX_DELAY); bool hp = s_have_pos; double la = s_lat, lo = s_lon; xSemaphoreGive(s_lock);
-        s_mesh->advert(c.flag, hp && hx_get_share_pos(), la, lo); break; }
+        if (s_mesh->advert(c.flag, hp && hx_get_share_pos(), la, lo)) {   // only a real send starts the wait
+            uint32_t now = ms_now();
+            __atomic_store_n(c.flag ? &s_adv_flood_ms : &s_adv_zh_ms, now ? now : 1, __ATOMIC_RELAXED);
+        }
+        break; }
     case C_NAME: s_mesh->setName(text); break;
     case C_TAG: s_mesh->addHashtag(text); if (s_mesh->channels_dirty) s_mesh->saveChannels(); break;
+    case C_PRIV: s_mesh->addPrivate(text, c.key); if (s_mesh->channels_dirty) s_mesh->saveChannels(); break;
+    case C_CHDEL: s_mesh->removeChannel(text); if (s_mesh->channels_dirty) s_mesh->saveChannels(); break;
     case C_SAVE: if (s_mesh->contacts_dirty) s_mesh->saveContacts(); if (s_mesh->channels_dirty) s_mesh->saveChannels(); break;
-    case C_CHAN: if (text[0]) send_chan_msg(c.chan, text, 0, 0); break;     // [B] (also tracks heard-by)
-    case C_DM: if (text[0]) send_dm_msg(c.pub, text, 0, 0); break;
+    case C_CHAN: if (text[0]) { if (chat_take()) send_chan_msg(c.chan, text, 0, 0); else chat_refused(HX_MSG_CHAN, c.chan, NULL, text); } break;   // [B]
+    case C_DM: if (text[0]) { if (chat_take()) send_dm_msg(c.pub, text, 0, 0); else chat_refused(HX_MSG_DM, 0, c.pub, text); } break;
     }
 }
 
@@ -1011,13 +1194,16 @@ static void airtime_roll(uint32_t tx_ms, uint32_t rx_ms, uint64_t now_ms) {
 // ==== [/A] ====
 
 void hx_contacts_refresh(void);
+static void dm_timeouts(void);
+#include "companion.inc"                              // [CMP] companion protocol on the J10 port
+
 static void mesh_task(void *) {
     int64_t t_save = esp_timer_get_time(), t_ref = 0;
     uint32_t seen = (uint32_t)-1;
     hx_contacts_refresh();
     for (;;) {
         cmd_t c;
-        while (xQueueReceive(s_q, &c, 0) == pdTRUE) handle(c);
+        while (xQueueReceive(s_q, &c, 0) == pdTRUE) { handle(c); memset(c.key, 0, sizeof c.key); }
         if (s_gps_time) {
             uint32_t old = s_rtc.getCurrentTime(), nt = s_gps_time; s_gps_time = 0;
             bool first = !s_st.clock_set;                         // only this task writes clock_set
@@ -1026,7 +1212,13 @@ static void mesh_task(void *) {
             xSemaphoreTake(s_lock, portMAX_DELAY); s_st.clock_set = true; xSemaphoreGive(s_lock);
         }
         s_mesh->loop();
+        radio_poll();
+        cmp_poll();                                       // [CMP] companion port
+        repstat_tick();                                   // [R]
+        static int64_t t_dm;
+        if (esp_timer_get_time() - t_dm > 500000) { t_dm = esp_timer_get_time(); dm_timeouts(); }
         s_rtc.tick();
+        ft_mesh_poll();                                   // [FT] field test session (cheap when idle)
         int64_t now = esp_timer_get_time();
         uint32_t chg = hx_change_counter();
         if (now - t_ref > 1000000 && seen != chg) { t_ref = now; seen = chg; hx_contacts_refresh(); }
@@ -1050,15 +1242,23 @@ static void mesh_task(void *) {
 extern "C" bool hx_node_start(void) {
     s_lock = xSemaphoreCreateMutex();
     s_q = xQueueCreate(16, sizeof(cmd_t));
-    s_st.freq = HX_FREQ; s_st.bw = HX_BW; s_st.sf = HX_SF; s_st.cr = HX_CR; s_st.tx_power = HX_TX_DBM; s_st.path_hash = HX_PATH_HASH;
+    hx_radio_cfg_t rc;
+    bool saved = radio_load(&rc);
+    if (!saved) rc = hx_radio_default();                  // SMF, what every Console ran before presets
+    s_radio_saved = saved;
+    radio_publish(rc);
     if (!s_radio.std_init(NULL)) { ESP_LOGE(TAG, "SX1262 init failed"); return false; }
     s_st.radio_ok = true;
     s_mesh = new HxMesh(s_radio_drv, s_ms, s_rng, s_rtc, s_pool, s_tables);
     s_mesh->beginNode();                                  // Dispatcher::begin() starts the radio driver
+    s_radio_drv.apply(rc);                                // the build-time LORA_* values are only a starting point
     mesh::Utils::toHex(s_st.pub_hex, s_mesh->self_id.pub_key, 8);
-    ESP_LOGI(TAG, "node %s ready, id %s, SMF %.3f/%.1f/SF%d/CR%d, %d dBm, %d-byte path hashes",
-             s_mesh->node_name[0] ? s_mesh->node_name : "(unnamed)", s_st.pub_hex, HX_FREQ, HX_BW, HX_SF, HX_CR, HX_TX_DBM, HX_PATH_HASH);
+    ESP_LOGI(TAG, "node %s ready, id %s, %s %.3f/%.1f/SF%d/CR%d, %d dBm, %d-byte path hashes%s",
+             s_mesh->node_name[0] ? s_mesh->node_name : "(unnamed)", s_st.pub_hex,
+             rc.preset < HX_PRESET_N ? HX_PRESETS[rc.preset].tag : "custom", (double)rc.freq, (double)rc.bw, rc.sf, rc.cr, rc.tx, rc.path_hash,
+             saved ? "" : " (default)");
     hx_get_share_pos();                                   // load the privacy setting now: the lazy load never races a UI write
+    cmp_start();                                          // [CMP] companion port (opens only if the owner turned it on)
     xTaskCreatePinnedToCore(mesh_task, "mesh", 12288, NULL, 6, NULL, 1);
     return true;
 }
@@ -1066,12 +1266,16 @@ extern "C" bool hx_node_start(void) {
 // ---------------- snapshot reads ----------------
 extern "C" void hx_get_status(hx_status_t *o) { xSemaphoreTake(s_lock, portMAX_DELAY); *o = s_st; xSemaphoreGive(s_lock); }
 extern "C" uint32_t hx_change_counter(void) { return __atomic_load_n(&s_changes, __ATOMIC_RELAXED); }
-static void hx_mark_last_dm_failed(void) {
+// Every DM still waiting past its own ACK deadline is marked failed (mesh task, twice a second). MeshCore's single
+// timer could only fail the newest one, leaving an earlier unanswered DM "sent" for good (and never resendable).
+static void dm_timeouts(void) {
+    uint32_t now = ms_now(); bool any = false;
     xSemaphoreTake(s_lock, portMAX_DELAY);
-    for (int k = 0; k < s_msg_count; k++) {                       // newest first
+    for (int k = 0; k < s_msg_count; k++) {
         hx_msg_t *m = &s_msgs[(s_msg_head - 1 - k + HX_MSG_HIST) % HX_MSG_HIST];
-        if (m->kind == HX_MSG_DM && m->outgoing && m->state == HX_ST_SENT) { m->state = HX_ST_FAILED; bump_msgs(); break; }
+        if (m->state == HX_ST_SENT && m->ack_due_ms && (int32_t)(now - m->ack_due_ms) >= 0) { m->state = HX_ST_FAILED; any = true; }
     }
+    if (any) bump_msgs();
     xSemaphoreGive(s_lock);
 }
 extern "C" uint32_t hx_msgs_version(void) { return __atomic_load_n(&s_ver_msgs, __ATOMIC_RELAXED); }

@@ -1,0 +1,71 @@
+# Every page, then the main pop-ups. Runs once per theme (run.sh).
+page home
+shot 01_home
+page map
+shot 02_map
+page fleet
+shot 03_fleet
+page chats
+shot 04_chats
+page region
+shot 05_region
+page radio
+wait 2000
+shot 06_radio
+page alerts
+shot 07_alerts
+page settings
+shot 08_settings
+# pop-ups
+page radio
+reach 0
+shot 10_reach
+close
+trace Auburn
+wait 2500
+shot 11_trace
+close
+nearby
+wait 4000
+shot 12_nearby
+close
+confirm
+shot 13_confirm
+close
+set ota 2
+wait 500
+shot 14_ota_prompt
+set ota 0
+wait 500
+page settings
+tap 470 203
+shot 15_display
+close
+# repeater stats pop-up: two readings (deltas), one reading, a login in flight
+repstat Folsom Lake
+shot 16_repstat
+close
+repstat Auburn Ridge
+shot 17_repstat_one
+close
+repstat Placerville
+shot 18_repstat_wait
+close
+# field test: live (default fake state), set-up, summary
+fieldtest
+wait 600
+shot 19_ft_live
+close
+set ft 0
+fieldtest
+wait 600
+shot 20_ft_setup
+close
+set ft 3
+fieldtest
+wait 600
+shot 21_ft_summary
+close
+set ft 1
+page map
+shot 22_map_ft

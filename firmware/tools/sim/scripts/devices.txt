@@ -1,0 +1,17 @@
+# Devices pop-up: open from Settings, live values, switch a sensor off and on, rescan.
+#@ themes 0
+page settings
+shot 80_settings_devices_button
+tap 920 395
+expect_text Devices
+expect_text Real-time clock PCF8563
+expect_text 61.3 F
+shot 81_devices
+# companion port switch
+tap 965 538
+expect_toast Companion port on
+wait 1500
+expect_text App connected
+shot 82_devices_companion_on
+tap 965 538
+expect_toast Companion port off

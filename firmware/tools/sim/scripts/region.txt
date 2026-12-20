@@ -1,0 +1,59 @@
+# Region page: every button, run with RG_MODE unset (fresh data). RG_MODE=1..4 for loading / error / empty / stale.
+page region
+expect_page region
+shot rg_main
+# tiles
+tap 192 114
+expect_toast Repeaters and rooms
+tap 376 114
+expect_toast Nodes of every kind
+tap 560 114
+expect_toast Packets SMF observers
+tap 928 114
+expect_toast Refreshing the region feed
+wait 3200
+# observers tile opens the observer card
+tap 744 114
+expect_tap click
+shot rg_observers
+tap 860 96
+expect_tap click
+# sort chips
+tap 640 209
+expect_tap click
+shot rg_best_snr
+tap 530 209
+expect_tap click
+# a row opens the detail card (row 1 is in contacts: Fleet + Trace shown)
+tap 300 283
+expect_tap click
+shot rg_detail
+tap 272 432
+expect_page fleet
+page region
+tap 300 283
+tap 518 432
+expect_tap click
+close
+page region
+# row 3 is not in contacts
+tap 300 375
+shot rg_detail_notin
+tap 1000 580
+expect_tap click
+# change source card
+tap 865 555
+expect_tap click
+shot rg_source
+tap 416 294
+expect_tap click
+tap 750 294
+expect_toast Source saved
+tap 865 555
+tap 260 294
+expect_tap click
+# refresh button
+wait 1200
+tap 865 498
+expect_tap click
+shot rg_after

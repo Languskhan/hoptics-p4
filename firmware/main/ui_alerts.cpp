@@ -43,7 +43,8 @@ static int cat_of(const attn_t *a) {
     return 0;
 }
 static lv_color_t cat_color(int cat) {
-    switch (cat) { case CAT_FLEET: return C_WARN; case CAT_UPLINK: return C_ACC; case CAT_NOISE: return C_SOFT; default: return C_BAD; }
+    // Night red: its accent is red like 'bad', so uplink takes the pale amber there (radio and uplink stay apart)
+    switch (cat) { case CAT_FLEET: return C_WARN; case CAT_UPLINK: return hx_th()->night ? C_GOOD : C_ACC; case CAT_NOISE: return C_SOFT; default: return C_BAD; }
 }
 
 // ---- timeline: 48 half-hour buckets, newest on the right, by time since boot (no clock needed) ----
@@ -93,7 +94,11 @@ static lv_obj_t *al_list, *al_sub, *al_unmute; static uint32_t al_sig = 1;
 typedef struct { uint32_t key; int page; } act_t;
 static act_t s_act[ATTN_MAX];                                         // per card: what its buttons act on
 static lv_obj_t *al_ti[ATTN_MAX], *al_su[ATTN_MAX];                    // per card: title and detail, updated in place
-static void open_cb(lv_event_t *e) { int i = (int)(intptr_t)lv_event_get_user_data(e); if (i >= 0 && i < ATTN_MAX) show_page(s_act[i].page); }
+static void open_cb(lv_event_t *e) {
+    int i = (int)(intptr_t)lv_event_get_user_data(e);
+    if (i < 0 || i >= ATTN_MAX) return;
+    if (s_act[i].page == P_ALERTS) area_open(); else show_page(s_act[i].page);   // area desk items open the desk
+}
 static void mute_cb(lv_event_t *e) {
     int i = (int)(intptr_t)lv_event_get_user_data(e);
     if (i < 0 || i >= ATTN_MAX || !s_act[i].key) return;
@@ -125,8 +130,8 @@ static lv_obj_t *alert_card(const char *icon, lv_color_t c, const char *tag, con
     lv_obj_set_style_pad_all(ib, 0, 0); no_click(ib);
     lv_obj_t *il = text(ib, &hx_f24, c, 0, 0, icon); lv_obj_center(il);
     lv_obj_t *tg = text(k, &hx_mono12, c, 92, 14, tag); lv_obj_set_style_text_letter_space(tg, 1, 0);
-    lv_obj_t *ti = text(k, &hx_ox18, C_TEXT, 92, 32, title); lv_obj_set_width(ti, 500); lv_label_set_long_mode(ti, LV_LABEL_LONG_DOT);
-    lv_obj_t *su = text(k, &hx_f14, C_DIM, 92, 60, sub); lv_obj_set_width(su, 500); lv_label_set_long_mode(su, LV_LABEL_LONG_DOT);
+    lv_obj_t *ti = text(k, &hx_ox18, C_TEXT, 92, 32, title); one_line(ti, 500);
+    lv_obj_t *su = text(k, &hx_f14, C_DIM, 92, 60, sub); one_line(su, i < 0 ? CONTENT_W - 92 - 40 : 500);   // no buttons: use the width
     if (i >= 0 && i < ATTN_MAX) { al_ti[i] = ti; al_su[i] = su; }
     return k;
 }
@@ -155,7 +160,7 @@ static void alerts_render(void) {
     if (s_attn_n) snprintf(h, sizeof h, "%d OPEN \xC2\xB7 %d NEED%s YOU%s \xC2\xB7 NOTHING IS SENT WITHOUT YOUR OK", s_attn_n, need, need == 1 ? "S" : "", mt);
     else snprintf(h, sizeof h, "ALL CLEAR%s \xC2\xB7 NOTHING IS SENT WITHOUT YOUR OK", mt);
     set_text_if(al_sub, h);
-    if (nm) lv_obj_clear_flag(al_unmute, LV_OBJ_FLAG_HIDDEN); else lv_obj_add_flag(al_unmute, LV_OBJ_FLAG_HIDDEN);
+    if (nm) lv_obj_remove_flag(al_unmute, LV_OBJ_FLAG_HIDDEN); else lv_obj_add_flag(al_unmute, LV_OBJ_FLAG_HIDDEN);
     lv_obj_clean(al_list);
     memset(s_act, 0, sizeof s_act); memset(al_ti, 0, sizeof al_ti); memset(al_su, 0, sizeof al_su);
     if (!s_attn_n) {
@@ -174,11 +179,11 @@ static void alerts_render(void) {
         case CAT_UPLINK: snprintf(tag, sizeof tag, "UPLINK \xC2\xB7 %s", strcmp(a->tag, "WI-FI") ? "MQTT DOWN" : "WI-FI"); icon = LV_SYMBOL_WIFI; break;
         case CAT_NOISE:  snprintf(tag, sizeof tag, "RADIO \xC2\xB7 NOISE"); icon = LV_SYMBOL_CHARGE; break;
         case CAT_RADIO:  snprintf(tag, sizeof tag, "RADIO \xC2\xB7 HARDWARE"); break;
-        default:         snprintf(tag, sizeof tag, "%s", a->tag); icon = LV_SYMBOL_EDIT; break;
+        default:         snprintf(tag, sizeof tag, "AREA \xC2\xB7 %s", a->tag); icon = LV_SYMBOL_WARNING; break;
         }
         lv_obj_t *k = alert_card(icon, a->c, tag, a->title, a->sub, i);
         s_act[i].key = mute_key(a->tag, a->title); s_act[i].page = a->page;
-        const char *go = a->page == P_CONTACTS ? "Show on Fleet" : a->page == P_RADIO ? "Open Radio" : a->page == P_SETTINGS ? "Open Settings" : "Open";
+        const char *go = a->page == P_CONTACTS ? "Show on Fleet" : a->page == P_RADIO ? "Open Radio" : a->page == P_SETTINGS ? "Open Settings" : a->page == P_ALERTS ? "Area desk" : "Open";
         if (cat == CAT_FLEET) {
             act_btn(k, RX - 16 - 124, 124, "Mute 24 h", a->c, false, mute_cb, i);
             act_btn(k, RX - 16 - 124 - 10 - 150, 150, go, a->c, true, open_cb, i);
@@ -189,10 +194,12 @@ static void alerts_render(void) {
 void build_alerts(lv_obj_t *pg) {
     text(pg, &hx_ox24, C_TEXT, 16, 10, "Alerts");
     al_sub = text(pg, &hx_mono12, C_DIM, 120, 21, "");
-    lv_obj_set_width(al_sub, 640); lv_label_set_long_mode(al_sub, LV_LABEL_LONG_DOT);
+    one_line(al_sub, 640);
     al_unmute = button(pg, CONTENT_W - 12 - 140, 6, 140, 44, "Unmute all", unmute_cb, NULL, false);
     lv_obj_set_style_text_font(lv_obj_get_child(al_unmute, 0), &hx_f16, 0);
     lv_obj_add_flag(al_unmute, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_t *ad = button(pg, CONTENT_W - 12 - 140 - 10 - 160, 6, 160, 44, LV_SYMBOL_EYE_OPEN " Area desk", [](lv_event_t *) { area_open(); }, NULL, false);
+    lv_obj_set_style_text_font(lv_obj_get_child(ad, 0), &hx_f16, 0);
 
     al_list = lv_obj_create(pg);
     lv_obj_set_pos(al_list, 12, 56); lv_obj_set_size(al_list, CONTENT_W - 24, 318);
@@ -226,7 +233,7 @@ void build_alerts(lv_obj_t *pg) {
         lv_obj_t *l = text(tc, &hx_mono12, C_MUTE, 0, 76, AX[i]);
         if (i == 4) lv_obj_align(l, LV_ALIGN_TOP_RIGHT, 0, 76); else lv_obj_set_x(l, i * tw / 4);
     }
-    text(tc, &hx_f14, C_MUTE, 0, 96, "Weather and power-outage alerts are coming in a later update.");
+    text(tc, &hx_f14, C_MUTE, 0, 96, "Weather, quakes, fires and space weather: Area desk (top right).");
 }
 
 void alerts_tick(const ui_ctx_t *c) {

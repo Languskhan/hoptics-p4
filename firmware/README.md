@@ -2,7 +2,55 @@
 
 A native ESP-IDF MeshCore companion for the CrowPanel Advanced 10.1" (ESP32-P4 rev v1.3) with the SX1262 module. No Arduino framework is used.
 
-**Status: 0.4.6-alpha.** Console with ops-overview Home, live map, My fleet, MQTT observer (LetsMesh + a custom server such as SacMesh), Wi-Fi, an HTTPS dashboard and Wi-Fi updates with rollback. 0.4.3 made the uplinks heal themselves, stopped false fleet alarms and added restart/memory diagnostics; 0.4.4 frees internal RAM (LVGL heap, MQTT outbox and UI buffers moved to PSRAM) and splits radio errors by signal strength. 0.4.5 is a review-and-polish pass: security hardening of the web dashboard, OTA and MQTT, a real Alerts page, direct-message list with unread badges, saved screen settings, and smoother lists. 0.4.6 brings the HUD look with five colour themes, message resend and heard-by, a packet "reach" view, trace and nearby-repeater tools, a 24-hour history per contact, and Alerts you can mute.
+**Status: 0.4.8-alpha.** Console with ops-overview Home, live map, My fleet, MQTT observer (LetsMesh + a custom server such as SacMesh), Wi-Fi, an HTTPS dashboard and Wi-Fi updates with rollback. 0.4.3 made the uplinks heal themselves, stopped false fleet alarms and added restart/memory diagnostics; 0.4.4 frees internal RAM (LVGL heap, MQTT outbox and UI buffers moved to PSRAM) and splits radio errors by signal strength. 0.4.5 is a review-and-polish pass: security hardening of the web dashboard, OTA and MQTT, a real Alerts page, direct-message list with unread badges, saved screen settings, and smoother lists. 0.4.6 brings the HUD look with five colour themes, message resend and heard-by, a packet "reach" view, trace and nearby-repeater tools, a 24-hour history per contact, and Alerts you can mute. 0.4.7 updates the Wi-Fi link (ESP-Hosted 2.12) and adds the Hoptics logo. 0.4.8 adds the Region page, repeater stats, a field tester, screen sleep, LVGL 9.3 and a wide security pass.
+
+### New in 0.4.29
+- **Hoptics Chasqui** (the new **CHASQUI** page): your team on the mesh, with no internet needed. This console is the command post.
+  - **Set up:** create a team, then tap **Code** to show its team code. Runners join with that code, from another Hoptics console or handheld, or in a stock MeshCore app as a private channel.
+  - **What runners share:** positions and status (OK, MOVE, RALLY, OUT), markers (rally point, hazard, water, aid, CP, note) and short reports.
+  - **From the command post:**
+    - **Roll call** shows who has answered.
+    - **NEED HELP** sends an alarm with your position to every runner.
+    - **Share position** sends yours once; **Beacon** sends it on its own every 5, 10 or 15 minutes. The beacon is off unless you switch it on.
+  - **Where things show:** runners and markers appear on the Map; tap a runner or marker to jump there.
+  - **Ops log:** every event is logged and also saved to the SD card each day.
+  - **Removing markers:** long-press one of your own markers to remove it for the whole team.
+  - **How it works:** [docs/chasqui.md](docs/chasqui.md).
+- **Removed:** Hoptics Link, the Wi-Fi status view from 0.4.28. Chasqui replaces it, and the console clears Link's saved boards at start.
+
+### New in 0.4.28
+- **Mesh Time Machine** (Map > 3D > **Time Machine**): every packet the console hears is kept and can be replayed on the 3D terrain.
+  - **How it stores:** the last day is kept in memory, and every packet is written to the SD card once a minute (`/sd/hoptics/tm/`, one file per UTC day, the last 7 days kept). Recording starts once the clock is set from GPS or Wi-Fi.
+  - **How to use it:**
+    - **Play/pause** runs the replay at 60x, 300x or 1800x; tap the speed button to change it.
+    - **⏮ ⏭** jump an hour, or 6 hours in the 7-day view.
+    - **24 h / 7 d** switches the activity strip; tap or drag on the strip to jump.
+    - **LIVE** goes back to new packets.
+    - Replayed packets glow amber and travel their real path to you.
+- **Backup and restore** (Settings > About > **Backup**): saves everything to one `.hxb` file on the SD card, locked with your passphrase (PBKDF2-SHA256, 100,000 rounds, then AES-256-GCM).
+  - **What it holds:** settings, contacts, channels, the node identity and the Wi-Fi, MQTT, repeater and dashboard passwords. GPS positions are left out.
+  - **Getting the file:** download it, or upload one, on the web dashboard's **SD card files** list.
+  - **Restoring:** pick the backup, type its passphrase and tap **Unlock and check**. Nothing changes until you confirm. The console then restarts and writes the backup first thing, before the radio starts.
+  - **Passphrase:** without it, no one can open the backup, you included.
+- **Removed:** the Shack page. A ham console of its own will come later.
+
+### What changed in 0.4.8
+- **Region page:** what every observer in the Sacramento region hears, from the CoreScope server SacMesh runs at live.sacmesh.org: summary tiles, repeaters ranked by traffic or signal (tap one for details), packets per hour over 24 h and the observer list. Fetched over HTTPS only while Wi-Fi is up, every 5 minutes while the page is open and every 30 minutes otherwise (a manual refresh at most every 30 s, longer waits after failures). It never transmits on the mesh.
+- **Repeater stats:** on a repeater in Fleet, tap the row for its node drawer (type, key, route, distance, 24-hour heard bars, last SNR) and **Repeater stats** to log in as a guest and read its battery, uptime, noise floor, packet counts and airtime. The web dashboard shows the last reading too.
+- **Field test:** Radio → **Field test** pings one repeater on a timer while you walk or drive, records the result with your GPS position, and shows it on a map and in charts. Each session is saved as a CSV on the SD card; download it from the dashboard's **Field tests** card.
+- **Screen sleep and night dim:** Settings → **Display** dims the screen after a few idle minutes, can turn it off (only when a touch panel was found, so it can always be woken), and can keep it at the dim level between two hours at night. The first touch on a dim or dark screen only wakes it; it never presses a button. Direct messages, new alerts and update prompts wake it too.
+- **Packet log:** bigger rows (44 px, easy to hit) with a signal bar; tap one for the packet's path.
+- **Dashboard:** clearer update status (uploading, waiting for Install, installed, or rolled back), repeater stats in the contact list, and the Field tests card.
+- **LVGL 9.3:** the graphics library goes from 9.1 to 9.3 (esp_lvgl_port 2.9.3).
+- **Security hardening:** three fixes in the vendored MeshCore receive path (marked `HOPTICS PATCH`): PATH replies longer than their data, TRACE packets shorter than their header and partial path codes are now dropped instead of being read past the end, and login passwords are wiped from memory after sending. A host test feeds the real receive code hostile packets under ASan/UBSan.
+- **Chat send limit:** channel posts, direct messages and resends are limited on the mesh task to one per second and 10 a minute, whatever the screen does. A message over the limit stays in the chat marked as not sent, so you can send it again later.
+- **Web server hardening:** a request that claims a body the server won't read gets its connection closed (nobody can tie up the server with a fake huge upload), browser Origin headers must match the device exactly, and a cut-off status answer is never sent.
+- **Safer updates:** a new version is kept only once the radio and screen are up and, if a Wi-Fi network is set up, Wi-Fi has joined and the dashboard is serving again (checked from 20 s on). The previous version comes back if the radio or screen is missing, or if by 2 minutes the Wi-Fi chip has never answered or Wi-Fi has joined but the dashboard isn't serving, so a version that breaks Wi-Fi can't strand a panel you update remotely. A network that is down or slow to give an address (the chip still answers) doesn't count against the update: it is kept after 90 s. Uploads are refused until the new version is kept. If the Wi-Fi chip doesn't start at boot, the panel now retries by itself (15 s, then longer waits up to 2 minutes).
+- **Simulator for developers:** `tools/sim` runs the real touch UI on a Linux PC with fake data, renders every page in all five themes to PNG and checks scripted taps. See `tools/sim/README.md`.
+
+**Field test and the radio.** Nothing is sent until you start a session. Pings go at most every 30 s (choices: 30 s, 1, 2 or 5 min), and the mesh task holds the session's own sends to 1 % airtime over any 10 minutes; pings that would go over are skipped and counted. When both tests are on, the trace comes first: "who hears me" only uses the airtime the traces leave over, and goes at most once a minute. A trace or Nearby you start by hand gets the radio first; the session waits and carries on. GPS positions stay on the device unless you download the CSV.
+
+**Repeater stats and other people's repeaters.** Only two things are ever sent: MeshCore's login and a status request. No admin or settings commands, nothing that changes a repeater. Use the guest password (blank on most repeaters) or a read-only one. Limits on the mesh task: one request every 30 s, the same repeater at most once a minute, 20 an hour. A password is saved only if you tick **Remember**, and only after the login worked with guest or read-only rights (never admin). Saved passwords sit in NVS **unencrypted**, like the node's private key, because flash encryption is not turned on; anyone who has the board in hand could read them. They can be forgotten from the stats pop-up.
 
 ### What changed in 0.4.7
 - **Wi-Fi link updated:** the panel's Wi-Fi support (ESP-Hosted) goes from 2.7.0 to 2.12.13, matching the 2.12 firmware already on the ESP32-C6 Wi-Fi chip, so the boot warning about a version mismatch is gone. It also brings upstream fixes, including one for a crash when reading the Wi-Fi signal strength (which the top bar does every 10 s) and memory-leak fixes in the SDIO link. esp_wifi_remote goes from 0.16.1 to 1.6.5 to match.
@@ -34,7 +82,7 @@ A native ESP-IDF MeshCore companion for the CrowPanel Advanced 10.1" (ESP32-P4 r
 - **MeshCore core:** pinned at commit `75b04ef` (vendored in `components/meshcore`), with direct messages, channels and contacts
 - **SMF preset:** 909.875 MHz, 62.5 kHz, SF9, CR5, 22 dBm, 2-byte path hashes
 - **Companion only:** it never repeats packets
-- **Touch UI:** 1024×600 screens for Home, Map, Fleet, Chats, Region (coming next), Radio, Alerts and Settings, plus first-boot naming
+- **Touch UI:** 1024×600 screens for Home, Map, Fleet, Chats, Region, Radio, Alerts and Settings, plus first-boot naming
 - **No advert before naming:** the node stays silent until it has a name
 - **GPS on UART1 (J2):** auto-baud, NMEA checksums checked; sets position and clock
 - **Message chimes:** played on the built-in speaker
@@ -62,7 +110,7 @@ Dependencies are pinned in `main/idf_component.yml`. For an offline build, put t
 Partition layout (`partitions.csv`): NVS 256 KB, two 5 MB app slots, 5.7 MB storage.
 
 ## Tests
-`test/run.sh` runs host tests under ASan/UBSan. They cover base64, hashtag channel keys and HMAC (checked against Python), the rolling airtime and channel-busy sums, the 24-hour heard history, and the LoRa airtime and SNR helpers of the reach view.
+`test/run.sh` runs host tests under ASan/UBSan. They cover base64, hashtag channel keys and HMAC (checked against Python), the rolling airtime and channel-busy sums, the 24-hour heard history, the LoRa airtime and SNR helpers of the reach view, the Region feed parsers (saved CoreScope replies and hostile input), the repeater stats parser, the MQTT observer formats, the field test helpers, the screen sleep and night dim rules, and the vendored MeshCore receive path fed hostile PATH and TRACE packets. Since 0.4.28 they also cover the Time Machine record format, the backup format and encryption (PBKDF2 checked against Python). They also cover the Chasqui message format and team codes, including hostile input. They need `libmbedtls-dev`.
 
 ## Uplinks and fleet status (0.4.3)
 - **Uplink self-heal:** an MQTT server that stays down for 3 minutes gets a fresh client (new DNS lookup, TLS session and login). If every server is down for 10 minutes while Wi-Fi still has an address, the Console rejoins Wi-Fi (at most once per 10 minutes).

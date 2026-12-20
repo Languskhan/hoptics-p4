@@ -1,0 +1,101 @@
+# Fleet node drawer + repeater stats pop-up (REVIEW-REPSTAT). Run in every theme:
+#   FW=... bash run.sh /tmp/out scripts/repstat.txt
+# Drawer: x 712..1012, y 158..588; buttons (270x46) centred x 862 at y 392 / 446 / 500 / 554; close X at 981,187.
+page fleet
+shot rs_01_fleet
+# a repeater row -> drawer with Repeater stats
+tap 250 188
+expect_tap click
+shot rs_02_drawer_rpt
+# Repeater stats -> the stats pop-up for that repeater
+tap 862 392
+expect_tap click
+shot rs_03_repstat_from_drawer
+close
+# Trace route -> trace view
+tap 862 446
+expect_tap click
+shot rs_04_trace_from_drawer
+close
+# Mark as mine (and back)
+tap 862 554
+expect_toast Added to your fleet
+wait 1200
+tap 862 554
+expect_toast Removed from your fleet
+wait 1200
+# Show on map (this repeater has a position)
+tap 862 500
+expect_page map
+page fleet
+shot rs_05_drawer_kept
+# close the drawer
+tap 981 187
+expect_tap click
+shot rs_06_drawer_closed
+# a chat node with no position: Show on map disabled with its reason, Message opens the DM
+tap 250 344
+expect_tap click
+shot rs_07_drawer_chat_nopos
+tap 862 500
+expect_tap noclick
+tap 862 392
+expect_page chats
+page fleet
+# a room: no stats, no DMs (disabled)
+tap 803 95
+wait 1200
+tap 250 188
+expect_tap click
+shot rs_08_drawer_room
+tap 862 392
+expect_tap noclick
+tap 981 187
+tap 608 95
+wait 1200
+# repeater stats pop-up states and buttons (card x 92..932, y 30..570; Get stats 803,155; Forget 593,155;
+# Remember 450,155; password field 248,155; close X ~903,60)
+set rs 4
+repstat Folsom Lake
+shot rs_10_repstat_two
+tap 593 155
+expect_tap click
+shot rs_11_forget_confirm
+close
+repstat Auburn Ridge
+shot rs_12_repstat_one
+tap 450 155
+expect_tap click
+shot rs_13_remember_ticked
+tap 803 155
+expect_tap click
+wait 600
+shot rs_14_repstat_login
+wait 3000
+shot rs_15_repstat_done
+tap 803 155
+expect_tap noclick
+close
+set rs 5
+repstat Placerville
+shot rs_16_repstat_noanswer
+close
+set clock 0
+set rs 0
+repstat Placerville
+shot rs_17_repstat_noclock
+tap 903 60
+expect_tap click
+set clock 1
+set rs 2
+# a direct neighbour says so (not "0 hops"), in the pop-up and in its Fleet row
+repstat Folsom Lake
+expect_text direct neighbour
+expect_no_text 0 hops
+close
+# no reading yet while a login is in flight: the empty state says what is happening, not "Tap Get stats"
+repstat Placerville
+expect_text asking the repeater now
+expect_no_text Tap Get stats
+shot rs_18_repstat_waiting
+close

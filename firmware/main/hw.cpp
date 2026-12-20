@@ -8,6 +8,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "freertos/queue.h"
+#include "freertos/semphr.h"
 #include "esp_log.h"
 #include "esp_check.h"
 #include "esp_timer.h"
@@ -26,12 +27,27 @@
 #include "board.h"
 #include "hw.h"
 #include "node.h"
+#include "fieldtest.h"   // [FT]
+#include "gps_nmea.h"
 
 static const char *TAG = "HW";
 
 // ---------------- display ----------------
 static lv_display_t *s_disp;
 static i2c_master_bus_handle_t s_i2c;
+// Two-finger state for pinch zoom: written in the touch read (LVGL task), read by the map (LVGL task too)
+static uint8_t s_tn; static uint16_t s_tx[2], s_ty[2]; static int64_t s_tt;
+static void touch_points(esp_lcd_touch_handle_t, uint16_t *x, uint16_t *y, uint16_t *, uint8_t *n, uint8_t max) {
+    uint8_t k = *n < max ? *n : max;
+    s_tn = k; for (int i = 0; i < 2 && i < k; i++) { s_tx[i] = x[i]; s_ty[i] = y[i]; }
+    s_tt = esp_timer_get_time();
+}
+bool hw_touch_two(int *x0, int *y0, int *x1, int *y1) {
+    if (s_tn < 2 || esp_timer_get_time() - s_tt > 120000) return false;   // no read with two fingers just now
+    *x0 = s_tx[0]; *y0 = s_ty[0]; *x1 = s_tx[1]; *y1 = s_ty[1];
+    return true;
+}
+void *hw_i2c_bus(void) { return s_i2c; }                 // devices.cpp (the bus is thread-safe in ESP-IDF 5)
 
 void hw_backlight(uint8_t pct) {
     if (pct > 100) pct = 100;
@@ -95,9 +111,11 @@ esp_err_t hw_display_init(void) {
     ib.clk_source = I2C_CLK_SRC_DEFAULT; ib.glitch_ignore_cnt = 7; ib.flags.enable_internal_pullup = true;
     ESP_RETURN_ON_ERROR(i2c_new_master_bus(&ib, &s_i2c), TAG, "i2c");
     esp_lcd_panel_io_i2c_config_t io = ESP_LCD_TOUCH_IO_I2C_GT911_CONFIG();
+    io.transaction_timeout_ms = 50;     // the default waits forever: a stuck I2C bus would freeze the whole screen
     io.dev_addr = ESP_LCD_TOUCH_IO_I2C_GT911_ADDRESS_BACKUP;   // this board answers at 0x14; 0x5D is the fallback
     io.scl_speed_hz = 400000;
     esp_lcd_touch_config_t tcfg = {};
+    tcfg.process_coordinates = touch_points;         // keeps the first two fingers for pinch zoom (LVGL sees one)
     tcfg.x_max = HX_LCD_H; tcfg.y_max = HX_LCD_V; tcfg.rst_gpio_num = (gpio_num_t)HX_PIN_TP_RST; tcfg.int_gpio_num = (gpio_num_t)HX_PIN_TP_INT;
     // The GT911 picks its I2C address from the INT pin level while it leaves reset. Without driving INT the
     // address is random after some resets (touch dead). Passing driver_data makes the driver do that sequence.
@@ -120,32 +138,40 @@ esp_err_t hw_display_init(void) {
 
 // ---------------- sound ----------------
 static i2s_chan_handle_t s_spk;
-typedef struct { uint16_t hz, ms; } beep_t;
+typedef struct { uint16_t hz, ms; uint8_t wave, vol; } beep_t;   // hz 0 = rest
 static QueueHandle_t s_beep_q;
 
 static void beep_task(void *) {
     const int SR = 16000;
     EXT_RAM_BSS_ATTR static int16_t buf[SR / 10 * 2];                                    // 100 ms stereo chunk
-    beep_t b;
+    beep_t b; bool amp_on = false;
     for (;;) {
         if (xQueueReceive(s_beep_q, &b, portMAX_DELAY) != pdTRUE || !s_spk) continue;
-        gpio_set_level((gpio_num_t)HX_PIN_AMP_EN, 0);
-        vTaskDelay(pdMS_TO_TICKS(15));
+        if (!amp_on) { gpio_set_level((gpio_num_t)HX_PIN_AMP_EN, 0); vTaskDelay(pdMS_TO_TICKS(15)); amp_on = true; }   // notes of one tone run back to back
         int total = SR * b.ms / 1000, done = 0;
+        float amp = 80.0f * (b.vol > 100 ? 100 : b.vol);       // 100 % = 8000 of 32767: loud on this amp, no clipping
+        if (b.wave == HW_WAVE_SQUARE) amp *= 0.45f;             // same loudness by ear as the sine
         while (done < total) {
             int n = total - done; if (n > SR / 10) n = SR / 10;
             for (int i = 0; i < n; i++) {
                 int k = done + i;
                 float env = k < 80 ? k / 80.0f : (total - k < 80 ? (total - k) / 80.0f : 1.0f);
-                int16_t s = (int16_t)(5000 * env * sinf(2 * (float)M_PI * b.hz * k / SR));
+                float ph = b.hz * (float)k / SR; ph -= (int)ph;  // 0..1
+                float w = b.hz == 0 ? 0.0f
+                        : b.wave == HW_WAVE_SQUARE ? (ph < 0.5f ? 1.0f : -1.0f)
+                        : b.wave == HW_WAVE_TRIANGLE ? (ph < 0.5f ? 4 * ph - 1 : 3 - 4 * ph)
+                        : sinf(2 * (float)M_PI * ph);
+                int16_t s = (int16_t)(amp * env * w);
                 buf[2 * i] = s; buf[2 * i + 1] = s;
             }
             size_t w; i2s_channel_write(s_spk, buf, n * 4, &w, pdMS_TO_TICKS(500));
             done += n;
         }
-        memset(buf, 0, sizeof buf); size_t w; i2s_channel_write(s_spk, buf, 1024, &w, pdMS_TO_TICKS(100));
-        vTaskDelay(pdMS_TO_TICKS(40));
-        if (uxQueueMessagesWaiting(s_beep_q) == 0) gpio_set_level((gpio_num_t)HX_PIN_AMP_EN, 1);
+        if (uxQueueMessagesWaiting(s_beep_q) == 0) {           // last note: flush silence, then the amp off
+            memset(buf, 0, sizeof buf); size_t w; i2s_channel_write(s_spk, buf, 1024, &w, pdMS_TO_TICKS(100));
+            vTaskDelay(pdMS_TO_TICKS(40));
+            if (uxQueueMessagesWaiting(s_beep_q) == 0) { gpio_set_level((gpio_num_t)HX_PIN_AMP_EN, 1); amp_on = false; }
+        }
     }
 }
 
@@ -160,42 +186,22 @@ void hw_sound_init(void) {
     sc.gpio_cfg.mclk = I2S_GPIO_UNUSED; sc.gpio_cfg.bclk = (gpio_num_t)HX_PIN_I2S_BCLK; sc.gpio_cfg.ws = (gpio_num_t)HX_PIN_I2S_WS;
     sc.gpio_cfg.dout = (gpio_num_t)HX_PIN_I2S_DOUT; sc.gpio_cfg.din = I2S_GPIO_UNUSED;
     if (i2s_channel_init_std_mode(s_spk, &sc) != ESP_OK || i2s_channel_enable(s_spk) != ESP_OK) { s_spk = NULL; return; }
-    s_beep_q = xQueueCreate(8, sizeof(beep_t));
+    s_beep_q = xQueueCreate(HW_TONE_QUEUE, sizeof(beep_t));
     xTaskCreate(beep_task, "beep", 4096, NULL, 2, NULL);
 }
 
 void hw_beep(uint16_t hz, uint16_t ms) {
     if (!s_beep_q || hz < 100 || hz > 8000 || ms > 2000) return;
-    beep_t b = {hz, ms}; xQueueSend(s_beep_q, &b, 0);
+    beep_t b = {hz, ms, HW_WAVE_SINE, 62}; xQueueSend(s_beep_q, &b, 0);   // 62 % = the level beeps always had
 }
+void hw_note(uint16_t hz, uint16_t ms, uint8_t wave, uint8_t vol) {
+    if (!s_beep_q || (hz && (hz < 100 || hz > 8000)) || ms > 2000 || wave > HW_WAVE_TRIANGLE) return;
+    beep_t b = {hz, ms, wave, vol}; xQueueSend(s_beep_q, &b, 0);
+}
+void hw_sound_stop(void) { if (s_beep_q) xQueueReset(s_beep_q); }   // the note playing now still ends (<= 2 s)
+bool hw_sound_busy(void) { return s_beep_q && uxQueueMessagesWaiting(s_beep_q) > 0; }
 
 // ---------------- GPS (UART1 header) ----------------
-static bool nmea_ok(const char *s) {
-    const char *star = strchr(s, '*');
-    if (!star || star - s < 2 || strlen(star) < 3) return false;
-    uint8_t c = 0; for (const char *p = s + 1; p < star; p++) c ^= (uint8_t)*p;
-    char hx[3] = {star[1], star[2], 0}; char *end = NULL; long v = strtol(hx, &end, 16);
-    return end == hx + 2 && v == c;
-}
-static int split(char *s, char **f, int max) {
-    int n = 0; char *star = strchr(s, '*'); if (star) *star = 0;
-    f[n++] = s;
-    for (char *p = s; *p && n < max; p++) if (*p == ',') { *p = 0; f[n++] = p + 1; }
-    return n;
-}
-static double nmea_deg(const char *v, const char *h) {
-    if (!v || strlen(v) < 4) return NAN;
-    double raw = atof(v); int deg = (int)(raw / 100);
-    double d = deg + (raw - deg * 100) / 60.0;
-    return (h && (*h == 'S' || *h == 'W')) ? -d : d;
-}
-static int dig2(const char *p) { return (p[0] >= '0' && p[0] <= '9' && p[1] >= '0' && p[1] <= '9') ? (p[0] - '0') * 10 + (p[1] - '0') : -1; }
-// days since 1970-01-01 for a proleptic Gregorian date (Howard Hinnant's algorithm)
-static int64_t days_from_civil(int y, unsigned m, unsigned d) {
-    y -= m <= 2; const int64_t era = (y >= 0 ? y : y - 399) / 400; const unsigned yoe = (unsigned)(y - era * 400);
-    const unsigned doy = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + d - 1; const unsigned doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    return era * 146097 + (int64_t)doe - 719468;
-}
 
 static void gps_task(void *) {
     static const int bauds[] = {9600, 38400, 115200, 57600, 4800};
@@ -232,20 +238,22 @@ static void gps_task(void *) {
                     line[ll] = 0;
                     if (ll > 6 && line[0] == '$' && nmea_ok(line)) {
                         last_ok = esp_timer_get_time();
-                        char *f[22]; int n = split(line, f, 22); const char *type = f[0] + 3;
+                        char *f[22]; int n = nmea_split(line, f, 22); const char *type = f[0] + 3;
                         if (!strcmp(type, "GGA") && n >= 10) {
-                            fix = atoi(f[6]); sats = atoi(f[7]); hdop = (float)atof(f[8]);
-                            lat = nmea_deg(f[2], f[3]); lon = nmea_deg(f[4], f[5]);
+                            fix = atoi(f[6]); sats = atoi(f[7]); hdop = f[8][0] ? (float)atof(f[8]) : 99;   // empty: unknown, not 0.0
+                            if (!(hdop >= 0 && hdop < 100)) hdop = 99;                  // "nan", "inf", junk: unknown
+                            lat = nmea_deg(f[2], f[3], 90); lon = nmea_deg(f[4], f[5], 180);
                             bool ok = fix > 0 && !isnan(lat) && !isnan(lon);
                             hx_node_set_position(ok, ok ? lat : 0, ok ? lon : 0, (uint8_t)(sats < 0 ? 0 : sats > 99 ? 99 : sats), hdop);
+                            ft_set_alt(ok && f[9][0] ? (float)atof(f[9]) : NAN);   // [FT] altitude (m) for field test samples
                         } else if (!strcmp(type, "GSV") && n >= 4 && !strcmp(f[2], "1")) {
                             // First GSV sentence of each cycle carries the total in view for that system
                             int v = atoi(f[3]); if (v < 0) v = 0; if (v > 99) v = 99;
                             if (f[0][1] == 'G' && f[0][2] == 'P') gp_view = v; else gl_view = v;   // $GPGSV vs $GLGSV/$GAGSV/$BDGSV...
                             int tot = gp_view + gl_view; hx_node_set_gps_link(true, (uint8_t)(tot > 99 ? 99 : tot));
                         } else if (!strcmp(type, "RMC") && n >= 10 && f[2][0] == 'A' && strlen(f[1]) >= 6 && strlen(f[9]) == 6) {
-                            int hh = dig2(f[1]), mi = dig2(f[1] + 2), ss = dig2(f[1] + 4);
-                            int dd = dig2(f[9]), mo = dig2(f[9] + 2), yy = dig2(f[9] + 4);
+                            int hh = nmea_dig2(f[1]), mi = nmea_dig2(f[1] + 2), ss = nmea_dig2(f[1] + 4);
+                            int dd = nmea_dig2(f[9]), mo = nmea_dig2(f[9] + 2), yy = nmea_dig2(f[9] + 4);
                             if (hh >= 0 && hh < 24 && mi >= 0 && mi < 60 && ss >= 0 && ss < 61 && dd >= 1 && dd <= 31 && mo >= 1 && mo <= 12 && yy >= 0) {
                                 int64_t t = days_from_civil(2000 + yy, (unsigned)mo, (unsigned)dd) * 86400 + hh * 3600 + mi * 60 + ss;
                                 static int64_t last_set = 0;
@@ -274,10 +282,18 @@ bool hw_sd_ok(void) { return s_sd_ok; }
 // must NOT start or stop it again (Espressif host_sdcard_with_hosted example / IDF issue 16233).
 static esp_err_t sd_host_init_noop(void) { return ESP_OK; }
 static esp_err_t sd_host_deinit_noop(void) { return ESP_OK; }
+// Called from the map tile task (boot-time retries) and the field test logger: one mount at a time, and a caller
+// that waited behind another one sees its result. Never held across anything but the mount itself.
 bool hw_sd_mount(void) {
     if (s_sd_ok) return true;
+    static SemaphoreHandle_t m = xSemaphoreCreateMutex();   // C++ local static: created once, thread-safe
+    if (!m || xSemaphoreTake(m, pdMS_TO_TICKS(15000)) != pdTRUE) return s_sd_ok;
+    if (s_sd_ok) { xSemaphoreGive(m); return true; }
     esp_vfs_fat_sdmmc_mount_config_t mc = {};
-    mc.format_if_mount_failed = false; mc.max_files = 4; mc.allocation_unit_size = 16 * 1024;
+    // Open at once, at most: a map tile (read or write, never both), the field test CSV, one web download or tile,
+    // = 3; 6 leaves room. Each slot is a FIL with a 4 KB sector buffer (FATFS_SECTOR_4096), in PSRAM
+    // (FATFS_ALLOC_PREFER_EXTRAM): about 8 KB more than 4 slots.
+    mc.format_if_mount_failed = false; mc.max_files = 6; mc.allocation_unit_size = 16 * 1024;
     sdmmc_slot_config_t sc = SDMMC_SLOT_CONFIG_DEFAULT();
     sc.clk = (gpio_num_t)HX_PIN_SD_CLK; sc.cmd = (gpio_num_t)HX_PIN_SD_CMD; sc.d0 = (gpio_num_t)HX_PIN_SD_D0; sc.width = 1;
     sc.flags |= SDMMC_SLOT_FLAG_INTERNAL_PULLUP;
@@ -287,5 +303,6 @@ bool hw_sd_mount(void) {
     esp_err_t e = esp_vfs_fat_sdmmc_mount("/sd", &h, &sc, &mc, &card);
     if (e == ESP_OK) { s_sd_ok = true; ESP_LOGI(TAG, "SD card mounted at /sd"); }
     else ESP_LOGW(TAG, "SD card not ready (%s)", esp_err_to_name(e));
+    xSemaphoreGive(m);
     return s_sd_ok;
 }

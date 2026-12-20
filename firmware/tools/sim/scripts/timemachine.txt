@@ -1,0 +1,25 @@
+# Mesh Time Machine in the 3D view: open, replay, speed, 7 days, scrub, LIVE.
+#@ themes 0
+page map
+tap 684 347
+wait 1500
+tap 944 442
+wait 1500
+expect_text TIME MACHINE
+expect_text Replay
+shot tm_replay
+tap 196 559
+wait 300
+expect_text 1800x
+tap 908 559
+wait 600
+expect_text 7 days ago
+shot tm_week
+tap 560 559
+wait 1500
+shot tm_scrub
+tap 969 559
+wait 300
+expect_text LIVE
+expect_text Live: new packets
+shot tm_live

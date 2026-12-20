@@ -1,3 +1,4 @@
+// Text font chain: Montserrat -> check/cross marks -> extra glyphs -> emoji.
 // Emoji: Noto Emoji (Apache-2.0, see fonts/LICENSE.noto-emoji), 20 px RGB565A8, embedded in the app (tools/gen_emoji.py).
 #include <string.h>
 #include "esp_log.h"
@@ -13,7 +14,7 @@ lv_font_t hx_f14, hx_f16, hx_f18, hx_f20, hx_f24, hx_f36;
 LV_FONT_DECLARE(hx_ox_14) LV_FONT_DECLARE(hx_ox_18) LV_FONT_DECLARE(hx_ox_24) LV_FONT_DECLARE(hx_ox_32)
 LV_FONT_DECLARE(hx_mono_12) LV_FONT_DECLARE(hx_mono_14) LV_FONT_DECLARE(hx_mono_16)
 lv_font_t hx_ox14, hx_ox18, hx_ox24, hx_ox32, hx_mono12, hx_mono14, hx_mono16;
-static lv_font_t s_extra[6];
+static lv_font_t s_extra[6], s_marks[6];
 static const uint8_t *s_cp;          // codepoints, u32 LE, sorted
 static uint32_t s_n;
 static uint16_t s_sz;
@@ -25,6 +26,26 @@ static const void *emoji_cb(const lv_font_t *, uint32_t u, uint32_t, int32_t *of
     uint32_t lo = 0, hi = s_n;
     while (lo < hi) { uint32_t m = (lo + hi) / 2, c = cp_at(m); if (c == u) { *ofs_y = -3; return &s_dsc[m]; } if (c < u) lo = m + 1; else hi = m; }
     return NULL;
+}
+
+// Check and ballot marks (in names and messages from the air) are drawn with Montserrat's tick / cross symbols, so
+// they take the text colour in every theme instead of a grey emoji bitmap (unreadable on Night red).
+// Invisible code points that ride along with emoji in names (variation selectors such as U+FE0F, zero-width joiners,
+// tag characters, keycap and skin-tone modifiers): no font here has them, so LVGL drew a box after the emoji. They
+// get an empty, zero-width glyph instead.
+static bool invisible(uint32_t u) {
+    return (u >= 0x200B && u <= 0x200F) || (u >= 0x2060 && u <= 0x2064) || (u >= 0xFE00 && u <= 0xFE0F) || u == 0xFEFF ||
+           u == 0x20E3 || (u >= 0x1F3FB && u <= 0x1F3FF) || (u >= 0xE0000 && u <= 0xE007F) || (u >= 0xE0100 && u <= 0xE01EF);
+}
+static bool marks_dsc(const lv_font_t *f, lv_font_glyph_dsc_t *d, uint32_t u, uint32_t) {
+    if (invisible(u)) {
+        lv_memzero(d, sizeof *d); d->format = LV_FONT_GLYPH_FORMAT_NONE; d->resolved_font = f;
+        return true;
+    }
+    if (u == 0x2713 || u == 0x2714) u = 0xF00C;                       // LV_SYMBOL_OK
+    else if (u == 0x2716 || u == 0x2717 || u == 0x2718) u = 0xF00D;   // LV_SYMBOL_CLOSE
+    else return false;
+    return lv_font_get_glyph_dsc_fmt_txt(f, d, u, 0);
 }
 
 static lv_font_t *emoji_font(void) {
@@ -55,7 +76,8 @@ extern "C" void hx_fonts_init(void) {
     lv_font_t *out[6] = {&hx_f14, &hx_f16, &hx_f18, &hx_f20, &hx_f24, &hx_f36};
     for (int i = 0; i < 6; i++) {
         s_extra[i] = *extra[i]; s_extra[i].fallback = em;
-        *out[i] = *base[i]; out[i]->fallback = &s_extra[i];
+        s_marks[i] = *base[i]; s_marks[i].get_glyph_dsc = marks_dsc; s_marks[i].fallback = &s_extra[i];
+        *out[i] = *base[i]; out[i]->fallback = &s_marks[i];
     }
     // HUD fonts fall back to the nearest Montserrat chain (which carries symbols, accents and emoji)
     const lv_font_t *hb[7] = {&hx_ox_14, &hx_ox_18, &hx_ox_24, &hx_ox_32, &hx_mono_12, &hx_mono_14, &hx_mono_16};

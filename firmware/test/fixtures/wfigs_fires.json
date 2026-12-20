@@ -1,0 +1,5 @@
+{"objectIdFieldName":"OBJECTID","geometryType":"esriGeometryPoint","spatialReference":{"wkid":4326},"fields":[],"features":[
+{"attributes":{"IncidentName":"Small","IncidentSize":12.5,"PercentContained":80,"FireDiscoveryDateTime":1797300000000,"IncidentTypeCategory":"WF"},"geometry":{"x":-121.2,"y":38.7}},
+{"attributes":{"IncidentName":"Prescribed Burn","IncidentSize":500,"PercentContained":null,"FireDiscoveryDateTime":1797300000000,"IncidentTypeCategory":"RX"},"geometry":{"x":-121.0,"y":38.9}},
+{"attributes":{"IncidentName":"Big Fire","IncidentSize":4200,"PercentContained":null,"FireDiscoveryDateTime":1797200000000,"IncidentTypeCategory":"WF"},"geometry":{"x":-120.5,"y":39.0}},
+{"attributes":{"IncidentName":"No Place","IncidentSize":3,"IncidentTypeCategory":"WF"},"geometry":null}]}

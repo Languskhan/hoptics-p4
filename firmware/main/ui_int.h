@@ -49,7 +49,7 @@
 #define KB_H 250
 #define MAP_DRAWER 300
 
-enum { P_HOME, P_MAP, P_CONTACTS, P_CHAT, P_REGION, P_RADIO, P_ALERTS, P_SETTINGS, P_COUNT };   // P_CONTACTS = Fleet
+enum { P_HOME, P_MAP, P_CHQ, P_CONTACTS, P_CHAT, P_REGION, P_RADIO, P_ALERTS, P_SETTINGS, P_COUNT };   // P_CONTACTS = Fleet
 
 // ---- everything a screen needs each refresh tick (built once per tick by ui.cpp) ----
 typedef struct {
@@ -78,6 +78,9 @@ void bg_color_if(lv_obj_t *o, lv_color_t c);
 lv_color_t snr_color(float snr);                 // received SNR: >= 0 dB good, -7..0 amber, below -7 red
 lv_obj_t *box(lv_obj_t *p, int x, int y, int w, int h, lv_color_t bg);
 lv_obj_t *text(lv_obj_t *p, const lv_font_t *f, lv_color_t c, int x, int y, const char *t);
+// One-line label cut with "...": width w, height one line of its font. (DOTS alone only cuts when the height is
+// fixed; with the default content height a long text wraps onto a second line instead.) Set the font first.
+void one_line(lv_obj_t *l, int32_t w);
 lv_obj_t *button(lv_obj_t *p, int x, int y, int w, int h, const char *t, lv_event_cb_t cb, void *ud, bool primary);
 lv_obj_t *field(lv_obj_t *p, int x, int y, int w, const char *placeholder, int maxlen);
 lv_obj_t *panel(lv_obj_t *p, int x, int y, int w, int h);
@@ -87,8 +90,10 @@ lv_obj_t *hud_card(lv_obj_t *p, int x, int y, int w, int h, const char *title, b
 lv_obj_t *card_title(lv_obj_t *o, int x, int y, const char *title);   // Oxanium caps, accent diamond in HUD themes
 void no_click(lv_obj_t *o);
 void toast(const char *msg);
+extern "C" void holo_open(void);                          // 3D terrain view (ui_holo.cpp), from the Map page
 typedef void (*confirm_fn)(void);
 void confirm(const char *title, const char *msg, const char *yes, confirm_fn fn);
+void confirm_danger(const char *title, const char *msg, const char *yes, confirm_fn fn);   // same, action in the bad colour (Forget, Stop)
 void ago(char *out, size_t n, uint32_t now, uint32_t t);
 double miles(double la1, double lo1, double la2, double lo2);
 const char *type_name(uint8_t t);
@@ -139,6 +144,7 @@ void build_map_extras(lv_obj_t *pg); void map_extras_tick(const ui_ctx_t *c);   
 void build_radio(lv_obj_t *pg);    void radio_tick(const ui_ctx_t *c);                              // ui_radio.cpp
 void build_chat(lv_obj_t *pg);     void chat_tick(const ui_ctx_t *c);  int chat_unread_total(void); // ui_chat.cpp
 void build_contacts(lv_obj_t *pg); void contacts_tick(const ui_ctx_t *c);                           // ui_fleet.cpp
+void build_chasqui(lv_obj_t *pg); void chasqui_tick(void);                       // ui_chasqui.cpp
 void build_alerts(lv_obj_t *pg);   void alerts_tick(const ui_ctx_t *c);                             // ui_alerts.cpp
 void build_settings(lv_obj_t *pg); void settings_tick(const ui_ctx_t *c);                           // ui_settings.cpp
 void build_overlays(lv_obj_t *scr);                                                                 // ui_settings.cpp: Wi-Fi picker, OTA prompt, setup
@@ -158,5 +164,23 @@ const char *reach_hash_name(const uint8_t *h, int hs);
 // How many known contacts' keys start with these bytes (2-byte codes cached per contacts change). >= 2: ambiguous.
 int ui_prefix_users(const uint8_t *h, int hs);
 void ui_trace_contact(const uint8_t pub6[6]);  // opens the trace view and sends a there-and-back trace on its stored route
+void radioset_build(lv_obj_t *scr); void radioset_open(void);
+void tones_build(lv_obj_t *scr); void tones_open(void);
+void area_build(lv_obj_t *scr); void area_open(void); void area_tick(void);   // ui_area.cpp
+void devices_build(lv_obj_t *scr); void devices_open(void); void devices_tick(void);
+void backup_build(lv_obj_t *scr); void backup_open(void); void backup_tick(void);   // ui_backup.cpp
+void updates_build(lv_obj_t *scr); void updates_open(void); void updates_tick(void);   // ui_updates.cpp: firmware updates from GitHub   // ui_devices.cpp           // ui_tones.cpp: notification tones pop-up + editor   // ui_radioset.cpp: radio presets pop-up
 void ui_discover_open(void);                   // opens "who hears me": asks nearby repeaters (max once a minute)
 // ==== [/B] ====
+// ==== [R] region feed (ui_region.cpp; data from region.cpp) ====
+void build_region(lv_obj_t *pg);   void region_tick(const ui_ctx_t *c);
+// Opens this contact in the Fleet page's node drawer (ui_fleet.cpp).
+void ui_fleet_open_node(const uint8_t pub6[6]);
+// ==== [RS] repeater stats pop-up (ui_repstat.cpp) ====
+void ui_repstat_open(const uint8_t pub6[6], const char *name);   // guest login + status request for one repeater
+// ==== [/R] ====
+// ==== [D] screen sleep and night dim (ui_power.cpp) ====
+void power_init(void);                              // after the UI is built: wraps the touch input, starts the idle timer
+void power_open_settings(lv_event_t *e);            // Settings > Screen and sound > Display button
+void power_user_brightness(uint8_t v, bool done);   // the Brightness slider moved (done = finger lifted)
+// ==== [/D] ====
