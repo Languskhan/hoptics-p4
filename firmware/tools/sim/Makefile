@@ -18,7 +18,7 @@ CXXFLAGS := $(OPT) $(DEFS) $(INC) -std=gnu++17 -Wall -Wno-unused-function -Wno-u
 
 LV_SRC  := $(shell find $(LVGL_DIR)/src -name '*.c')
 LV_OBJ  := $(patsubst $(LVGL_DIR)/%.c,$(BUILD)/lvgl/%.o,$(LV_SRC))
-UI_CPP  := $(wildcard $(FW)/main/ui*.cpp) $(FW)/main/tones.cpp $(FW)/main/theme.cpp $(FW)/main/fonts.cpp $(FW)/main/map.cpp $(FW)/main/chasqui.cpp
+UI_CPP  := $(wildcard $(FW)/main/ui*.cpp) $(FW)/main/tones.cpp $(FW)/main/theme.cpp $(FW)/main/fonts.cpp $(FW)/main/map.cpp $(FW)/main/chasqui.cpp $(FW)/main/tz.cpp
 UI_C    := $(FW)/main/hx_logo.c $(wildcard $(FW)/main/fonts/*.c)
 SIM_CPP := $(wildcard $(SIM)/src/*.cpp)
 FW_OBJ  := $(patsubst $(FW)/main/%,$(BUILD)/fw/%.o,$(UI_CPP) $(UI_C))

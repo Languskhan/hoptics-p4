@@ -1,6 +1,4 @@
 // Hoptics P4 Console: MeshCore companion with a 10.1" touch console on the Elecrow CrowPanel Advanced (ESP32-P4).
-#include <stdlib.h>
-#include <time.h>
 #include "nvs_flash.h"
 #include "esp_log.h"
 #include "node.h"
@@ -8,6 +6,7 @@
 #include "devices.h"
 #include "area.h"
 #include "tm.h"
+#include "tz.h"
 #include "backup.h"
 #include "ui.h"
 #include "net.h"
@@ -30,7 +29,7 @@ extern "C" void app_main(void) {
     if (e != ESP_OK) ESP_LOGE("MAIN", "NVS: %s, settings can't be saved this session", esp_err_to_name(e));
     bk_boot_apply();                                               // a restore staged before the restart: written first
     diag_boot();                                                   // remember why we restarted (shown on the web page)
-    setenv("TZ", "PST8PDT,M3.2.0,M11.1.0", 1); tzset();          // local time for the clock (Pacific)
+    tz_boot();                                                     // the clock's time zone (after a restore, so it can bring its own)
 
     tm_start();                                                    // Mesh Time Machine (packet history for replay)
     bool radio = hx_node_start();                                  // mesh task on core 1

@@ -141,6 +141,8 @@ void build_settings(lv_obj_t *pg) {
     hud_label(c3, 0, 0, "SCREEN AND SOUND");
     lv_obj_t *db = button(c3, 286, -8, 128, 40, "Display " LV_SYMBOL_RIGHT, power_open_settings, NULL, false);   // [D] sleep, night dim
     lv_obj_set_style_text_font(lv_obj_get_child(db, 0), &hx_f16, 0); lv_obj_set_ext_click_area(db, 4);
+    lv_obj_t *kb = button(c3, 184, -8, 94, 40, "Clock " LV_SYMBOL_RIGHT, clock_open, NULL, false);   // time zone
+    lv_obj_set_style_text_font(lv_obj_get_child(kb, 0), &hx_f16, 0); lv_obj_set_ext_click_area(kb, 4);
     text(c3, &hx_f16, C_TEXT, 0, 34, "Brightness");
     lv_obj_t *sl = lv_slider_create(c3); lv_obj_set_pos(sl, 120, 38); lv_obj_set_width(sl, 280);
     lv_slider_set_range(sl, 5, 100); lv_slider_set_value(sl, ui_saved_brightness(), LV_ANIM_OFF);
@@ -372,6 +374,7 @@ static void build_setup(lv_obj_t *scr) {
     text(s_setup, &hx_f14, C_DIM, 300, 236, "Radio preset (must match your local mesh):");
     s_setup_radio = text(s_setup, &hx_f16, C_TEXT, 300, 256, "");
     button(s_setup, 300, 284, 210, 48, LV_SYMBOL_SETTINGS " Choose preset", [](lv_event_t *) { kb_hide(); radioset_open(); }, NULL, false);
+    button(s_setup, 522, 284, 202, 48, "Time zone", [](lv_event_t *e) { kb_hide(); clock_open(e); }, NULL, false);
 }
 void build_overlays(lv_obj_t *scr) { build_wifi_picker(scr); build_ota_prompt(scr); build_setup(scr); }
 void settings_tick(const ui_ctx_t *c) {
