@@ -41,7 +41,8 @@ jobs:
           cp build/hoptics_p4.bin build/hoptics_p4.factory.bin ../out/
           cd ../out
           for f in *.bin; do sha256sum "$f" | cut -d' ' -f1 > "$f.sha256"; done
-          ls -l; tail -n +1 *.sha256
+          cd ..
+          python3 firmware/tools/check_images.py out "$(sed -n 's/^set(PROJECT_VER "\(.*\)")$/\1/p' firmware/CMakeLists.txt)"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02   # v4.6.2
         with:
           name: hoptics-p4
