@@ -35,7 +35,7 @@ extern "C" void app_main(void) {
     tm_start();                                                    // Mesh Time Machine (packet history for replay)
     bool radio = hx_node_start();                                  // mesh task on core 1
     bool display_ok = hw_display_init() == ESP_OK;
-    if (display_ok) { ui_start(); hw_backlight(ui_saved_brightness()); devices_start(); }   // add-ons share the touch bus
+    if (display_ok) { ui_start(); hw_backlight(ui_saved_brightness()); devices_start(); diag_watch_start(); }   // screen watchdog last   // add-ons share the touch bus
     hw_sound_init();
     hw_gps_start();
     net_start();

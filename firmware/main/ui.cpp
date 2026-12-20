@@ -11,6 +11,7 @@
 #include "ui.h"
 #include "esp_attr.h"
 #include "ui_int.h"
+#include "diag.h"
 #include "tones.h"
 #include "area.h"
 #include <time.h>
@@ -542,6 +543,7 @@ bool ui_covered(void) {
     return false;
 }
 static void refresh(lv_timer_t *) {
+    diag_ui_alive();
     static ui_ctx_t c;
     EXT_RAM_BSS_ATTR static hx_pkt_t pk[HX_PKT_HIST];
     static int last_page = -1; static uint64_t last_sec = 0;

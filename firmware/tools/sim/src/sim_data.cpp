@@ -468,3 +468,4 @@ extern "C" int bk_list(char names[][52], int max) {
     static const char *N[] = {"hoptics-backup-20261218-0930.hxb", "hoptics-backup-20261201-2114.hxb", "hoptics-backup-20261115-0802.hxb"};
     int n = 0; for (int i = 0; i < 3 && n < max; i++) snprintf(names[n++], 52, "%s", N[i]); return n;
 }
+extern "C" void diag_ui_alive(void) {}
