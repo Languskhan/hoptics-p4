@@ -2,7 +2,13 @@
 
 A native ESP-IDF MeshCore companion for the CrowPanel Advanced 10.1" (ESP32-P4 rev v1.3) with the SX1262 module. No Arduino framework is used.
 
-**Status: 0.4.8-alpha.** Console with ops-overview Home, live map, My fleet, MQTT observer (LetsMesh + a custom server such as SacMesh), Wi-Fi, an HTTPS dashboard and Wi-Fi updates with rollback. 0.4.3 made the uplinks heal themselves, stopped false fleet alarms and added restart/memory diagnostics; 0.4.4 frees internal RAM (LVGL heap, MQTT outbox and UI buffers moved to PSRAM) and splits radio errors by signal strength. 0.4.5 is a review-and-polish pass: security hardening of the web dashboard, OTA and MQTT, a real Alerts page, direct-message list with unread badges, saved screen settings, and smoother lists. 0.4.6 brings the HUD look with five colour themes, message resend and heard-by, a packet "reach" view, trace and nearby-repeater tools, a 24-hour history per contact, and Alerts you can mute. 0.4.7 updates the Wi-Fi link (ESP-Hosted 2.12) and adds the Hoptics logo. 0.4.8 adds the Region page, repeater stats, a field tester, screen sleep, LVGL 9.3 and a wide security pass.
+**Status: beta.** Runs on boards V1.2 and V1.3 (ESP32-P4 chip revision v1.x).
+
+### New in 0.5.1
+- **Time zone** (Settings > Screen and sound > **Clock**, and on the first start): pick from 46 zones around the world. It applies at once, summer time changes by itself, and night dim follows it. It is saved and included in backups. Until you pick one, the clock stays on Pacific time. The rules come from the IANA time zone data (`tools/gen_tz.py`).
+
+### New in 0.5.0
+- First public beta. A screen watchdog restarts the console if the display stops drawing.
 
 ### New in 0.4.29
 - **Hoptics Chasqui** (the new **CHASQUI** page): your team on the mesh, with no internet needed. This console is the command post.
@@ -96,7 +102,7 @@ A native ESP-IDF MeshCore companion for the CrowPanel Advanced 10.1" (ESP32-P4 r
 5. On **Fleet**, tap **+ ADD** next to your own repeaters: Home, the map and Alerts then watch them for you.
 
 ## Build
-`main/fonts/emoji20.bin` is generated, not committed: `python3 tools/gen_emoji.py <noto-emoji>/2D/png/72 main/fonts/emoji20.bin 20` (Noto Emoji, Apache-2.0).
+`main/fonts/emoji20.bin` and `main/tz_list.h` are generated and committed. To make them again: `python3 tools/gen_tz.py main/tz_list.h` (needs `pip install tzdata`) and `python3 tools/gen_emoji.py <noto-emoji>/2D/png/72 main/fonts/emoji20.bin 20` (Noto Emoji, Apache-2.0).
 ```
 . $IDF_PATH/export.sh        # ESP-IDF v5.5.6
 idf.py build
@@ -104,7 +110,7 @@ idf.py build
 Dependencies are pinned in `main/idf_component.yml`. For an offline build, put the same component versions in `deps/`; it is used automatically when present.
 
 ## Flash
-- **First install or full reflash:** flash the merged image at `0x0`. This wipes NVS, so you get a new identity.
+- **First install or full reflash:** flash the merged image `hoptics_p4.factory.bin` at `0x0`. This wipes NVS, so you get a new identity. GitHub builds it for every release; to make it yourself: `idf.py merge-bin -o hoptics_p4.factory.bin`.
 - **Update that keeps your identity:** flash only `build/hoptics_p4.bin` at `0x50000`.
 
 Partition layout (`partitions.csv`): NVS 256 KB, two 5 MB app slots, 5.7 MB storage.
@@ -126,7 +132,12 @@ Internal RAM is kept for Wi-Fi, TLS, DMA and task stacks. LVGL allocates from PS
 - **Command path:** the UI only talks to the mesh task through a queue.
 - **Private key storage:** the private key sits unencrypted in NVS, the same as stock MeshCore. Flash/NVS encryption needs eFuses burned and is not enabled.
 
+## Releases
+`.github/workflows/build.yml` runs the tests and builds every push. A tag that equals `PROJECT_VER` in `CMakeLists.txt` (for example `0.5.1-beta`) also makes a draft release with the update file, the first-install image and their SHA-256 files. Consoles and the website see it once the draft is published.
+
 ## Licenses
+- Hoptics P4 Console: MIT (see `LICENSE`)
+- Noto Emoji: Apache-2.0
 - MeshCore: MIT
 - rweather Crypto: MIT
 - RadioLib: MIT

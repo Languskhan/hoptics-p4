@@ -19,6 +19,7 @@
 #include "theme.h"
 #include "nvs.h"
 #include "sim.h"
+#include "tz.h"
 #include "ui_fieldtest.h"
 
 #define W 1024
@@ -257,8 +258,8 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--script") && i + 1 < argc) script = argv[++i];
         else { fprintf(stderr, "usage: %s --theme N --out DIR --script FILE\n", argv[0]); return 2; }
     }
-    setenv("TZ", "PST8PDT,M3.2.0,M11.1.0", 1); tzset();          // same clock zone as the firmware
     sim_nvs_set_u8("hxui", "theme", (uint8_t)s_theme);
+    tz_boot();                                                   // the firmware's own clock zone code
     sim_data_init();
 
     lv_init();

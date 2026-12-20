@@ -9,3 +9,6 @@ build.log
 firmware/test/host_test
 /bench/components/
 /components/
+# built into the app, so they are kept in git
+!/firmware/main/fonts/emoji20.bin
+!/firmware/main/terrain/smf_dem.bin

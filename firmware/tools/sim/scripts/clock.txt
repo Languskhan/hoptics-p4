@@ -1,0 +1,17 @@
+# Clock pop-up: the time zone changes the clock at once, and it stays picked.
+#@ themes 0
+page settings
+shot 40_clock_button
+tap 375 203
+expect_text Pick your time zone
+expect_text Pacific (Los Angeles): 10:
+shot 41_clock_open
+# the simulated clock says 10:xx Pacific: Eastern is three hours on
+tap 501 227
+expect_text Eastern (New York): 13:
+wait 1100
+shot 42_clock_eastern
+# close, open again: still Eastern
+tap 905 72
+tap 375 203
+expect_text Eastern (New York): 13:

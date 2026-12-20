@@ -5,6 +5,7 @@ idf_component_register(EMBED_FILES "fonts/emoji20.bin" "terrain/smf_dem.bin"
                             "repstat.cpp" "ui_repstat.cpp"   # [RS]
                             "fieldtest.cpp" "ui_fieldtest.cpp"   # [FT]
                             "ui_radioset.cpp" "tones.cpp" "ui_tones.cpp" "devices.cpp" "ui_devices.cpp" "area.cpp" "ui_area.cpp" "ui_holo.cpp" "ui_updates.cpp" "upd.cpp" "tm.cpp" "backup.cpp" "ui_backup.cpp" "chasqui.cpp" "ui_chasqui.cpp"
+                            "tz.cpp" "ui_clock.cpp"
                             "ui_power.cpp"   # [D] screen sleep / night dim
                        INCLUDE_DIRS "."
                        WHOLE_ARCHIVE                     # lv_mem_psram.cpp is only referenced from inside LVGL
