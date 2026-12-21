@@ -81,7 +81,8 @@ static void code_cb(lv_event_t *) {
     t = text(d, &hx_f14, C_WARN, 0, 230, "Anyone with this code can read the team's messages and send as any name. Share it in person, "
                                          "or over a channel you trust. Leaving and creating a new team changes the code.");
     lv_obj_set_width(t, 700); lv_label_set_long_mode(t, LV_LABEL_LONG_MODE_WRAP);
-    button(d, 220, 300, 240, 48, LV_SYMBOL_EDIT " Status buttons", labels_cb, NULL, false);
+    // the editor replaces this dialog: opened after this tap's event is over, never from inside it
+    button(d, 220, 300, 240, 48, LV_SYMBOL_EDIT " Status buttons", [](lv_event_t *) { lv_async_call([](void *) { labels_cb(NULL); }, NULL); }, NULL, false);
     lv_obj_t *lv = button(d, 0, 300, 200, 48, "Leave team", [](lv_event_t *) {
         confirm_danger("Leave this team?", "Its markers and runners are cleared here, and its channel is removed after the next restart (its chat stays "
                        "until then). Runners keep theirs. To come back you need the team code again.", "Leave", leave_yes);
