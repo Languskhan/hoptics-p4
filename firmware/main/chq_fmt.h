@@ -328,7 +328,7 @@ static inline void chq_describe(const chq_msg_t *m, char *o, size_t n) {
     case CQ_QUICK: snprintf(o, n, "[Chasqui] %s%s%s", m->note[0] ? m->note : m->key, ll[0] ? " at " : "", ll); break;
     case CQ_KNOW: snprintf(o, n, m->kind == KW_ACK ? "[Chasqui] Command post has %s's call for help" : m->kind == KW_ENRT ? "[Chasqui] On the way to %s" : "[Chasqui] Command post hears %s", m->names); break;
     case CQ_QLIST: {
-        int k = snprintf(o, n, "[Chasqui] Quick reports %u-%u of %u:", m->qfirst, m->qfirst + m->qn - 1, m->qtotal);
+        int k = snprintf(o, n, "[Chasqui] Quick reports %u-%d of %u:", m->qfirst, m->qfirst + m->qn - 1, m->qtotal);
         for (int i = 0; i < m->qn && k > 0 && (size_t)k < n; i++) k += snprintf(o + k, n - k, " %s", m->quick[i].text);
         break;
     }
