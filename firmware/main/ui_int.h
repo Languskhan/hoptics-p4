@@ -181,6 +181,7 @@ void ui_repstat_open(const uint8_t pub6[6], const char *name);   // guest login 
 // ==== [/R] ====
 // ==== [D] screen sleep and night dim (ui_power.cpp) ====
 void power_init(void);                              // after the UI is built: wraps the touch input, starts the idle timer
+void block_open(lv_event_t *e);                     // Settings > Screen and sound > Blocked: blocked senders, Unblock
 void clock_open(lv_event_t *e);                     // Settings > Screen and sound > Clock button, and first start: the time zone
 void power_open_settings(lv_event_t *e);            // Settings > Screen and sound > Display button
 void power_user_brightness(uint8_t v, bool done);   // the Brightness slider moved (done = finger lifted)

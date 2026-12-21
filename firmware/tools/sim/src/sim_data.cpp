@@ -109,9 +109,11 @@ static hx_msg_t *msg_add(uint8_t kind, int chan, int peer, bool out, const char 
     s_msgs_v++;
     return m;
 }
+bool sim_blocked(int kind, int chan, const uint8_t *peer, const char *from);
 void sim_inject_msg(bool dm, const char *from, const char *text) {
     int peer = dm ? sim_contact_find(from) : -1;
     if (dm && peer < 0) peer = 16;
+    if (sim_blocked(dm ? HX_MSG_DM : HX_MSG_CHAN, dm ? 0 : 1, dm ? s_c[peer].pub : NULL, from)) { sim_note("dropped %s from %s (blocked)", dm ? "DM" : "channel message", from); return; }
     msg_add(dm ? HX_MSG_DM : HX_MSG_CHAN, dm ? 0 : 1, peer, false, dm ? s_c[peer].name : from, text, 0);
     sim_note("incoming %s from %s: %s", dm ? "DM" : "channel message", from, text);
 }
@@ -218,14 +220,23 @@ extern "C" void hx_get_watch_seen(const uint8_t pub6[][6], int n, uint32_t *seen
 static bool s_share;
 extern "C" void hx_set_share_pos(bool on) { s_share = on; sim_note("hx_set_share_pos(%d)", on); }
 extern "C" bool hx_get_share_pos(void) { return s_share; }
-static uint32_t s_adv_ms[2];                                    // flood, zero hop: same limits as the mesh task
-extern "C" uint32_t hx_advert_wait_ms(bool flood) {
-    uint32_t last = s_adv_ms[flood ? 0 : 1], gap = flood ? HX_ADV_FLOOD_GAP_MS : HX_ADV_ZH_GAP_MS, el = now32() - last;
-    return last && el < gap ? gap - el : 0;
+static uint32_t s_adv_ms, s_adv_gap;                            // same rule as the mesh task: one wait for both kinds
+extern "C" uint32_t hx_advert_wait_ms(bool) {
+    uint32_t el = now32() - s_adv_ms;
+    return s_adv_ms && el < s_adv_gap ? s_adv_gap - el : 0;
 }
 extern "C" void hx_cmd_advert(bool flood) {
     sim_note("hx_cmd_advert(flood=%d)", flood);
-    if (!hx_advert_wait_ms(flood)) s_adv_ms[flood ? 0 : 1] = now32() ? now32() : 1;
+    if (!hx_advert_wait_ms(flood)) { s_adv_ms = now32() ? now32() : 1; s_adv_gap = flood ? HX_ADV_FLOOD_GAP_MS : HX_ADV_ZH_GAP_MS; }
+}
+// blocked senders: the real list and rules (block_fmt.h); incoming fake messages are filtered like the mesh task does
+static hx_block_list_t s_block; static int s_block_exempt = -1;
+extern "C" void hx_block_get(hx_block_list_t *out) { *out = s_block; }
+extern "C" bool hx_block_sender(const char *name, const uint8_t *key6) { sim_note("hx_block_sender(\"%s\", key=%d)", name ? name : "", key6 != NULL); return hx_block_add(&s_block, name, key6); }
+extern "C" bool hx_unblock(int i) { sim_note("hx_unblock(%d)", i); return hx_block_remove(&s_block, i); }
+extern "C" void hx_block_exempt_chan(int chan) { s_block_exempt = chan; }
+bool sim_blocked(int kind, int chan, const uint8_t *peer, const char *from) {
+    return kind == HX_MSG_DM ? hx_block_dm(&s_block, peer) : chan != s_block_exempt && hx_block_chan(&s_block, from);
 }
 extern "C" void hx_cmd_set_name(const char *name) { sim_note("hx_cmd_set_name(\"%s\")", name); g_knobs.named = name && name[0]; }
 // chat send limit: the real one from node_util.h (1 s apart, 10 a minute); a refused send is kept as failed, no packet

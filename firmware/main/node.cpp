@@ -6,8 +6,10 @@
 // All user sends reach the radio only through the command queue (post() -> handle() on the mesh task), so each
 // limit below is checked on the mesh task whatever the UI did; the UI only mirrors them to say "wait N s".
 //   Path                          Started by                       Limit (mesh task)                        Where
-//   Flood advert                  Radio page "Advert"              1 per 30 s                               handle() C_ADVERT
-//   Zero-hop advert               Radio page "Zero-hop"            1 per 10 s                               handle() C_ADVERT
+//   Flood advert                  Radio page "Advert", or the      none for 60 s after it                   handle() C_ADVERT
+//                                 companion app (CMP_SELF_ADVERT)
+//   Zero-hop advert               Radio page "Zero-hop", or app    none for 10 s after it                   handle() C_ADVERT
+//                                 (the wait after either advert covers both kinds, as in Hoptics Scope)
 //   Channel message               Chat send                        chat limiter: 1 s apart, 10 per minute   chat_take()
 //   Direct message                Chat send                        chat limiter (shared with the above)     chat_take()
 //   Resend (channel or DM)        Chat long-press menu             per message 1 per 10 s, not while a DM   do_resend()
@@ -71,6 +73,7 @@
 #include <sys/time.h>
 #include "node_util.h"   // clean_text, chat send limiter (pure: host-tested)
 #include "radio_presets.h"   // presets + checks (pure: host-tested)
+#include "block_fmt.h"   // blocked senders (pure: host-tested)
 
 static const char *TAG = "NODE";
 
@@ -175,6 +178,11 @@ private:
 
 // ---------------- shared state for the UI ----------------
 static SemaphoreHandle_t s_lock;
+// Blocked senders (block_fmt.h), under s_lock. Their messages are dropped before they reach the history, so no line,
+// chime, web page entry or notice. The Chasqui team channel is exempt (a teammate's NEED HELP must always arrive):
+// the UI tells us its slot. The companion app still gets everything: it has its own block list.
+static hx_block_list_t s_block;
+static volatile int s_block_exempt = -1;
 static hx_status_t s_st;
 EXT_RAM_BSS_ATTR static hx_msg_t s_msgs[HX_MSG_HIST]; static uint32_t s_msg_next_id = 1; static int s_msg_head = 0, s_msg_count = 0;
 EXT_RAM_BSS_ATTR static hx_pkt_t s_pkts[HX_PKT_HIST]; static int s_pkt_head = 0, s_pkt_count = 0;   // [B] PSRAM: entries carry paths now
@@ -491,17 +499,19 @@ protected:
     void onChannelMessageRecv(const mesh::GroupChannel &ch, mesh::Packet *pkt, uint32_t ts, const char *text) override {
         int idx = findChannelIdx(ch);
         cmp_on_chan(idx, pkt, ts, text);
+        // channel text is "sender: message"
+        char from[HX_NAME_MAX] = {0};
+        const char *sep = strstr(text, ": ");
+        if (sep && sep - text < HX_NAME_MAX) { char who[HX_NAME_MAX] = {0}; memcpy(who, text, sep - text); clean_text(from, sizeof from, who); }
+        else sep = NULL;
         xSemaphoreTake(s_lock, portMAX_DELAY);
+        if (idx != s_block_exempt && hx_block_chan(&s_block, from)) { xSemaphoreGive(s_lock); return; }   // blocked: dropped
         hx_msg_t *m = msg_push_locked();
         m->kind = HX_MSG_CHAN; m->chan = (int8_t)idx; m->t = getRTCClock()->getCurrentTime();
         m->hops = pkt->isRouteFlood() ? pkt->getPathHashCount() : 0; m->snr = pkt->getSNR();
         fillRx(m->pk, pkt);                                                       // [B]
-        // channel text is "sender: message"
-        const char *sep = strstr(text, ": ");
-        if (sep && sep - text < HX_NAME_MAX) {
-            char who[HX_NAME_MAX] = {0}; memcpy(who, text, sep - text);
-            clean_text(m->from, sizeof m->from, who); clean_text(m->text, sizeof m->text, sep + 2);
-        } else clean_text(m->text, sizeof m->text, text);
+        memcpy(m->from, from, sizeof m->from);
+        clean_text(m->text, sizeof m->text, sep ? sep + 2 : text);
         bump_msgs();
         xSemaphoreGive(s_lock);
     }
@@ -532,6 +542,7 @@ public:
 private:
     void storeDm(const ContactInfo &from, mesh::Packet *pkt, const char *text) {
         xSemaphoreTake(s_lock, portMAX_DELAY);
+        if (hx_block_dm(&s_block, from.id.pub_key)) { xSemaphoreGive(s_lock); return; }   // blocked: dropped
         hx_msg_t *m = msg_push_locked();
         m->kind = HX_MSG_DM; memcpy(m->peer, from.id.pub_key, 6); m->t = getRTCClock()->getCurrentTime();
         m->hops = pkt->isRouteFlood() ? pkt->getPathHashCount() : 0; m->snr = pkt->getSNR();
@@ -848,6 +859,32 @@ void hx_set_share_pos(bool on) {
     nvs_handle_t h;
     if (nvs_open("hxnode", NVS_READWRITE, &h) == ESP_OK) { nvs_set_u8(h, "sharepos", on ? 1 : 0); nvs_commit(h); nvs_close(h); }
 }
+// ---- blocked senders: the UI's side (any task). Saved in NVS "hxnode"/"blocked" (block_fmt.h blob). ----
+static void block_save(void) {
+    static uint8_t blob[HX_BLOCK_BLOB];                  // UI task only (callers below), so one buffer is enough
+    xSemaphoreTake(s_lock, portMAX_DELAY); size_t n = hx_block_save(&s_block, blob); xSemaphoreGive(s_lock);
+    nvs_handle_t h;
+    if (nvs_open("hxnode", NVS_READWRITE, &h) == ESP_OK) { nvs_set_blob(h, "blocked", blob, n); nvs_commit(h); nvs_close(h); }
+}
+static void block_load(void) {                           // at start, before the mesh task runs
+    static uint8_t blob[HX_BLOCK_BLOB]; size_t n = sizeof blob; nvs_handle_t h;
+    if (nvs_open("hxnode", NVS_READONLY, &h) != ESP_OK) return;
+    if (nvs_get_blob(h, "blocked", blob, &n) == ESP_OK) hx_block_load(&s_block, blob, n);
+    nvs_close(h);
+}
+extern "C" void hx_block_get(hx_block_list_t *out) { xSemaphoreTake(s_lock, portMAX_DELAY); *out = s_block; xSemaphoreGive(s_lock); }
+extern "C" bool hx_block_sender(const char *name, const uint8_t *key6) {
+    xSemaphoreTake(s_lock, portMAX_DELAY); bool ok = hx_block_add(&s_block, name, key6); xSemaphoreGive(s_lock);
+    if (ok) block_save();
+    return ok;
+}
+extern "C" bool hx_unblock(int i) {
+    xSemaphoreTake(s_lock, portMAX_DELAY); bool ok = hx_block_remove(&s_block, i); xSemaphoreGive(s_lock);
+    if (ok) block_save();
+    return ok;
+}
+extern "C" void hx_block_exempt_chan(int chan) { s_block_exempt = chan; }
+
 extern "C" void hx_node_set_position(bool fix, double lat, double lon, uint8_t sats, float hdop) {
     xSemaphoreTake(s_lock, portMAX_DELAY);
     s_st.gps_fix = fix; s_st.sats = sats; s_st.hdop = hdop;
@@ -1127,11 +1164,15 @@ extern "C" int hx_get_heard(hx_heard_t *out, int max) {
 // ==== [/B] ====
 
 // Advert limits (see the table at the top): written by the mesh task, read by the UI through hx_advert_wait_ms.
-static uint32_t s_adv_flood_ms, s_adv_zh_ms;            // ms clock of the last advert sent, 0 = none since boot
-static uint32_t advert_wait(bool flood) {
-    uint32_t last = __atomic_load_n(flood ? &s_adv_flood_ms : &s_adv_zh_ms, __ATOMIC_RELAXED), gap = flood ? HX_ADV_FLOOD_GAP_MS : HX_ADV_ZH_GAP_MS;
-    uint32_t el = ms_now() - last;
-    return last && el < gap ? gap - el : 0;
+// One wait for both kinds: 60 s after a flood advert, 10 s after a zero-hop one, whichever was sent last. The kind
+// rides in the low 2 bits of the time (1 = zero hop, 2 = flood; 0 = none since boot), so one 32-bit word holds both
+// and a reader never sees a new time with an old kind. Losing 3 ms of the time doesn't matter here.
+static uint32_t s_adv;
+static uint32_t advert_wait(bool) {
+    uint32_t v = __atomic_load_n(&s_adv, __ATOMIC_RELAXED);
+    if (!v) return 0;
+    uint32_t last = v & ~3u, gap = (v & 3u) == 2 ? HX_ADV_FLOOD_GAP_MS : HX_ADV_ZH_GAP_MS, el = ms_now() - last;
+    return el < gap ? gap - el : 0;
 }
 extern "C" uint32_t hx_advert_wait_ms(bool flood) { return advert_wait(flood); }
 
@@ -1152,8 +1193,7 @@ static void handle(const cmd_t &c) {
         if (advert_wait(c.flag)) break;                // a double tap must not send twice
         xSemaphoreTake(s_lock, portMAX_DELAY); bool hp = s_have_pos; double la = s_lat, lo = s_lon; xSemaphoreGive(s_lock);
         if (s_mesh->advert(c.flag, hp && hx_get_share_pos(), la, lo)) {   // only a real send starts the wait
-            uint32_t now = ms_now();
-            __atomic_store_n(c.flag ? &s_adv_flood_ms : &s_adv_zh_ms, now ? now : 1, __ATOMIC_RELAXED);
+            __atomic_store_n(&s_adv, (ms_now() & ~3u) | (c.flag ? 2u : 1u), __ATOMIC_RELAXED);
         }
         break; }
     case C_NAME: s_mesh->setName(text); break;
@@ -1258,6 +1298,7 @@ extern "C" bool hx_node_start(void) {
              rc.preset < HX_PRESET_N ? HX_PRESETS[rc.preset].tag : "custom", (double)rc.freq, (double)rc.bw, rc.sf, rc.cr, rc.tx, rc.path_hash,
              saved ? "" : " (default)");
     hx_get_share_pos();                                   // load the privacy setting now: the lazy load never races a UI write
+    block_load();                                         // blocked senders, before the first message can arrive
     cmp_start();                                          // [CMP] companion port (opens only if the owner turned it on)
     xTaskCreatePinnedToCore(mesh_task, "mesh", 12288, NULL, 6, NULL, 1);
     return true;

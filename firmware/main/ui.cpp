@@ -469,7 +469,7 @@ void frows_fill(frow_t *r, int n, lv_obj_t *empty) {
 }
 void goto_cb(lv_event_t *e) { show_page((int)(intptr_t)lv_event_get_user_data(e)); }
 void attn_cb(lv_event_t *e) { int i = (int)(intptr_t)lv_event_get_user_data(e); if (i >= 0 && i < s_attn_n) show_page(s_attn[i].page); }
-// The mesh task allows a flood advert once per 30 s and a zero-hop one once per 10 s. A button that sent one is
+// The mesh task waits 60 s after a flood advert and 10 s after a zero-hop one, for both kinds. A button that was used is
 // remembered and shows the wait ("Wait 24 s", greyed) until it can be used again (advert_btns_tick, every tick).
 static struct { lv_obj_t *b; bool flood; char lab[24]; } s_adv[2];
 static void advert_btns_tick(void) {

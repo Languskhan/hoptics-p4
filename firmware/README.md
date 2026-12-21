@@ -4,6 +4,12 @@ A native ESP-IDF MeshCore companion for the CrowPanel Advanced 10.1" (ESP32-P4 r
 
 **Status: beta.** Runs on boards V1.2 and V1.3 (ESP32-P4 chip revision v1.x).
 
+### New in 0.5.2
+- **Chasqui status button names, matching Hoptics-MC 0.3.4:** the command post can rename OK, MOVE, RALLY and OUT and add up to three more statuses (S1–S3), from the Chasqui page. The handhelds pick the names up from the team channel. Before this, the console didn't understand the names message, or a runner's S1–S3 status.
+- **Block a sender**, as on Hoptics-MC and Hoptics Zero: long-press a message, then **Block sender**. A direct-message contact is blocked by its key, and a channel sender by name. Their new messages are dropped with no line, chime or notice. **Settings > Screen and sound > Blocked** lists them, each with **Unblock**. At most 32, kept across restarts. The Chasqui team channel is never filtered (a teammate's NEED HELP always gets through), and the companion app still gets everything.
+- **Adverts use the same wait as Hoptics Scope:** 60 s after a flood advert and 10 s after a zero-hop one, for both kinds, whether sent from the screen or the MeshCore app. Before, a flood advert could go every 30 s, and a zero-hop one right after it.
+- **MeshCore 1.19.0** (commit `a292187`), the same as Hoptics-MC: its security fixes for the receive path (invalid text is refused, empty contact slots can't be used as a key-exchange sink, a negative group-message length is refused, a larger reply buffer), the ACK route check, and dropping packets whose LoRa header says they have no CRC.
+
 ### New in 0.5.1
 - **Time zone** (Settings > Screen and sound > **Clock**, and on the first start): pick from 46 zones around the world. It applies at once, summer time changes by itself, and night dim follows it. It is saved and included in backups. Until you pick one, the clock stays on Pacific time. The rules come from the IANA time zone data (`tools/gen_tz.py`).
 
@@ -66,7 +72,7 @@ A native ESP-IDF MeshCore companion for the CrowPanel Advanced 10.1" (ESP32-P4 r
 - **Home:** KPI row (packets per minute, repeaters heard in the last hour, noise floor, your airtime, MQTT uplinks) with 30-minute sparklines, an "Around you" radar in miles (tap it for the map), Needs attention, My fleet and live traffic.
 - **Resend:** long-press any message for **Resend**, **Copy to input box** and **Packet details**. A direct message that wasn't confirmed shows a **Resend** button, and **New route + resend** once it has failed on its stored route. Channel posts ask first ("everyone will see it twice"). At most one resend per message every 10 s, checked again on the mesh task; nothing is ever resent automatically.
 - **Heard by:** your channel posts and flood messages show "✓ heard by N" with the repeaters this console heard passing them on in the first 30 s.
-- **Position privacy:** your GPS position is no longer put in adverts unless you turn on **Settings → Node name → share GPS**. Adverts are public: anyone in range sees them, and observers like LetsMesh put them on a map. A flood advert can be sent at most once every 30 s, so a double tap can't flood the mesh twice.
+- **Position privacy:** your GPS position is no longer put in adverts unless you turn on **Settings → Node name → share GPS**. Adverts are public: anyone in range sees them, and observers like LetsMesh put them on a map. After a flood advert the next one (either kind) waits 60 s, and 10 s after a zero-hop one, so a double tap can't flood the mesh twice.
 - **Unverified tag:** names on channel posts are marked "unverified": anyone with the channel key can type any name. Direct messages are tied to the sender's key.
 - **Packet reach view:** tap a row in Radio's packet log, or choose Packet details on a message: type, route, hops, size, signal and SNR in plain words (good / okay / weak / at the edge for SF9), airtime, and the path as a chain of repeaters with distances in miles where positions are known. A path code that more than one known node uses is marked, because that hop could be either.
 - **Trace:** TRACE on a Fleet row, or **Trace this path** in the reach view, sends a there-and-back trace and shows the SNR of every hop and the weakest link. One trace per 15 s.
@@ -85,7 +91,7 @@ A native ESP-IDF MeshCore companion for the CrowPanel Advanced 10.1" (ESP32-P4 r
 - **Confirmations:** New code and Forget Wi-Fi ask first.
 
 ## Features
-- **MeshCore core:** pinned at commit `75b04ef` (vendored in `components/meshcore`), with direct messages, channels and contacts
+- **MeshCore core:** pinned at MeshCore 1.19.0, commit `a292187` (vendored in `components/meshcore`, the same as Hoptics-MC), with direct messages, channels and contacts
 - **SMF preset:** 909.875 MHz, 62.5 kHz, SF9, CR5, 22 dBm, 2-byte path hashes
 - **Companion only:** it never repeats packets
 - **Touch UI:** 1024×600 screens for Home, Map, Fleet, Chats, Region, Radio, Alerts and Settings, plus first-boot naming

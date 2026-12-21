@@ -364,6 +364,7 @@ extern "C" void chq_start(void) {
 extern "C" void chq_tick(void) {
     if (!s_r || !s_lg) return;
     if (s.on) find_chan();
+    hx_block_exempt_chan(s.on ? s.chan : -1);             // the team channel is never filtered by Block sender
     poll_msgs();
     if (s_marks_dirty) save_marks();
     // the names after a roll call: once the 3 s gap allows (a tap started it: the roll call)
