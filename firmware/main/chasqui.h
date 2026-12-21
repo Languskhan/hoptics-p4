@@ -24,7 +24,11 @@ typedef struct {
     uint16_t ans_seq;            // last roll call answered
     uint8_t hops; float snr;
     char note[CHQ_NOTE];
+    uint8_t role;                // CHR_* (kept on this console only)
+    bool acked;                  // this console answered their call for help (^K ACK)
+    char by[24];                 // a teammate on the way to them (^K ENRT), "" none
 } chq_runner_t;
+enum { CHR_NONE = 0, CHR_LEAD, CHR_MEDIC, CHR_SWEEP, CHR_DRIVER, CHR_N };   // roles: a label on the console, not sent
 typedef struct { char owner[32], id[4], label[25]; uint8_t kind; double lat, lon; uint32_t t; bool mine; } chq_mark_t;
 enum { LG_POS = 0, LG_STAT, LG_HELP, LG_ROLL, LG_ANS, LG_MARK, LG_REPORT, LG_TEAM };
 typedef struct { uint32_t t; uint8_t kind; char who[24]; char text[80]; } chq_log_t;
@@ -60,6 +64,17 @@ bool chq_mark(int kind, double lat, double lon, const char *label, char *err, si
 bool chq_unmark(const char *id, char *err, size_t en);       // your own markers only
 bool chq_report(int kind, const char *text, char *err, size_t en);
 void chq_set_beacon(uint8_t minutes);                        // 0, 5, 10 or 15 (saved)
+// ---- v2
+bool chq_ack(const char *name, char *err, size_t en);        // answer a runner's call for help (^K ACK)
+bool chq_reroll(char *err, size_t en);                       // the last roll call again, for those who haven't answered
+int  chq_missing(void);                                      // runners who haven't answered the last roll call
+const char *chq_st_label(int st);                            // the team's name for a status (^L), or its word
+void chq_labels(char out[CHQ_LABELS][CHQ_LABEL + 1]);
+bool chq_set_labels(const char in[CHQ_LABELS][CHQ_LABEL + 1], char *err, size_t en);   // saved, and sent to the team
+int  chq_quicks(chq_quick_t out[CHQ_QUICKS]);                // the team's quick reports (count)
+bool chq_set_quicks(const chq_quick_t *in, int n, char *err, size_t en);              // saved, and sent to the team
+void chq_set_role(const char *name, uint8_t role);           // CHR_* (saved)
+const char *chq_role_name(uint8_t role);
 #ifdef __cplusplus
 }
 #endif
