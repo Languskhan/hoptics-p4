@@ -282,7 +282,7 @@ static void apply(const char *who, const hx_msg_t *msg, const chq_msg_t *m) {
     }
     }
     if (!r->help) { r->acked = false; r->by[0] = 0; }
-    if (!r->me && (m->type <= CQ_REPORT || m->type == CQ_QUICK)) greet(who);
+    if (!r->me && !r->post && (m->type <= CQ_REPORT || m->type == CQ_QUICK)) greet(who);
     bump();
 }
 static void find_chan(void) {

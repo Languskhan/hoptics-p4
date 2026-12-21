@@ -57,6 +57,7 @@ Each message is one line of plain text on the team channel. MeshCore adds the se
 - **Roles:** hold a runner's row to give them a role (Lead, Medic, Sweep, Driver). Roles stay on this console.
 - **A call for help:** the banner shows who is on the way, the nearest teammate and the nearest medic, and **Answer** tells the runner that you have their call (`^K ACK`).
 - **Roll call:** the count of answers shows by the button, and **Ask again** asks only those who haven't answered.
+- **More than one command post** (another console, or Hoptics Scope): the latest roll call, whoever sent it, is the one the answers count against, and the next one goes on from its number. A post that has sent a roll call isn't counted as a runner, asked again or told that it's heard.
 - **Quick reports:** in the ops log and as pins on the Map (Need medic plays the alert tone).
 - **Map:** runners show as dots in their status colour; markers show as tags.
 - **NEED HELP:** a call from a runner raises a red banner, plays the alert tone and opens the Chasqui page.

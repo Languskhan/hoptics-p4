@@ -28,3 +28,24 @@ expect_no_text Team setup
 msg team Base ^L SAFE||||||
 wait 1200
 expect_no_text STAGING
+# another command post's roll call: answers count against it, the post isn't counted, and ours goes on from its number
+# (a '#' would start a comment, so the checks leave it out of "#41")
+msg team Base ^R 41
+wait 1200
+expect_text 41: 0/5
+msg team Ana ^A 41 OK
+wait 1200
+expect_text 41: 1/5
+tap 370 148
+wait 1200
+expect_text again for 4 not
+wait 1500
+expect_text 41: 3/5
+msg team Base ^R 41 Cruz
+wait 1200
+expect_text 41 again (Cruz)
+expect_text 41: 3/5
+wait 3000
+tap 473 218
+wait 1100
+expect_text 42: 0/5

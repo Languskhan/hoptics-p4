@@ -17,9 +17,9 @@ shot chq_team
 wait 4000
 tap 473 148
 wait 300
-expect_text #1: 0/5
+expect_text 1: 0/5
 wait 2500
-expect_text #1: 3/5
+expect_text 1: 3/5
 expect_text NEED HELP: Dee (twisted ankle at the creek)
 expect_text not answered yet
 shot chq_help
