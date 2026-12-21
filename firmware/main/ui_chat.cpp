@@ -1,11 +1,12 @@
 #include "ui_int.h"
 #include "chq_fmt.h"
+#include "chasqui.h"
 #include "hw.h"
 #include "esp_timer.h"
 
 // ================= CHAT =================
 // Left: channels and recent direct messages (icon, last line, unread count). Right: the conversation as bubbles,
-// a live byte counter and SEND. Long-press a bubble for Resend / Copy / Packet details. Everything is rebuilt only
+// a live byte counter and SEND. Long-press a bubble for Resend / Copy / Packet details / Block sender. Everything is rebuilt only
 // when the message list version changes (or the page opens); the reader's scroll position is kept.
 // conversation key: chan >= 0, or chan == -1 with peer prefix
 static void chat_open_chan(int idx);
@@ -126,9 +127,32 @@ static void open_input(void) {                                         // put th
     lv_obj_send_event(c_input, LV_EVENT_CLICKED, NULL);
     counter_update();
 }
-enum { A_RESEND, A_COPY, A_INFO, A_REPLY, A_DM, A_REACT };
+enum { A_RESEND, A_COPY, A_INFO, A_REPLY, A_DM, A_BLOCK, A_REACT };
 static const char *const REACT[] = {"\xF0\x9F\x91\x8D", "\xE2\x9D\xA4", "\xF0\x9F\x98\x82", "\xF0\x9F\x99\x8F", "\xE2\x9C\x85"};   // thumbs up, heart, laugh, thanks, done
 #define N_REACT 5
+// Block sender: offered on someone else's message, but not in the Chasqui team channel (a teammate's call for help
+// must always get through) and not for an unsigned channel post (no name to block by).
+static bool team_chan(int chan) { chq_state_t q; chq_get(&q); return q.on && q.chan >= 0 && q.chan == chan; }
+static bool can_block(const hx_msg_t *m) {
+    if (!m || m->outgoing) return false;
+    if (m->kind == HX_MSG_DM) return true;
+    return m->kind == HX_MSG_CHAN && m->from[0] && !team_chan(m->chan);
+}
+static void block_yes(void) {
+    const hx_msg_t *m = msg_by_id(s_menu_id);
+    if (!can_block(m)) { toast("That message is no longer in the history"); return; }
+    if (!hx_block_sender(m->from, m->kind == HX_MSG_DM ? m->peer : NULL)) { toast("Couldn't block: no name or key to block by"); return; }
+    char t[HX_NAME_MAX + 64]; snprintf(t, sizeof t, "Blocked %s. Unblock in Settings > Blocked", m->from[0] ? m->from : "that contact");
+    toast(t);
+}
+static void block_ask(const hx_msg_t *m) {
+    static char title[HX_NAME_MAX + 16];
+    snprintf(title, sizeof title, "Block %s?", m->from[0] ? m->from : "this contact");
+    confirm(title, m->kind == HX_MSG_DM
+                ? "Their new messages won't show on this console: no line, chime or notice. Their channel posts under this name go too. Unblock in Settings > Blocked."
+                : "New posts signed with this name won't show on this console: no line, chime or notice. Channel names aren't checked, so anyone can use it. Unblock in Settings > Blocked.",
+            "Block", block_yes);
+}
 static void menu_cb(lv_event_t *e) {
     int act = (int)(intptr_t)lv_event_get_user_data(e);
     menu_hide();
@@ -137,6 +161,7 @@ static void menu_cb(lv_event_t *e) {
     if (act == A_RESEND) do_resend_ui(m, false);
     else if (act == A_COPY) { lv_textarea_set_text(c_input, m->text); counter_update(); }
     else if (act == A_INFO) ui_reach_open_msg(m);
+    else if (act == A_BLOCK) { if (can_block(m)) block_ask(m); }
     else if (act == A_REPLY) {
         char at[HX_NAME_MAX + 6]; mention_of(at, sizeof at, m);
         const char *cur = lv_textarea_get_text(c_input);
@@ -163,7 +188,7 @@ static void menu_cb(lv_event_t *e) {
         if (send_text(t)) toast("Reaction sent");
     }
 }
-static lv_obj_t *mn_react, *mn_reply, *mn_dm;
+static lv_obj_t *mn_react, *mn_reply, *mn_dm, *mn_block;
 static void menu_bg_cb(lv_event_t *e) { if (lv_event_get_target(e) == mn_ov) menu_hide(); }
 static void menu_build(void) {
     mn_ov = lv_obj_create(lv_layer_top());
@@ -190,13 +215,15 @@ static void menu_build(void) {
     }
     static const struct { int act; const char *lab; } row[] = {
         {A_REPLY, LV_SYMBOL_NEW_LINE "  Reply"}, {A_DM, LV_SYMBOL_ENVELOPE "  Message privately"},
-        {A_RESEND, LV_SYMBOL_REFRESH "  Resend"}, {A_COPY, LV_SYMBOL_EDIT "  Copy to input box"}, {A_INFO, LV_SYMBOL_LIST "  Packet details"}};
+        {A_RESEND, LV_SYMBOL_REFRESH "  Resend"}, {A_COPY, LV_SYMBOL_EDIT "  Copy to input box"}, {A_INFO, LV_SYMBOL_LIST "  Packet details"},
+        {A_BLOCK, LV_SYMBOL_CLOSE "  Block sender"}};
     for (unsigned i = 0; i < sizeof row / sizeof row[0]; i++) {
         lv_obj_t *b = button(mn_card, 0, 0, 264, 48, row[i].lab, menu_cb, (void *)(intptr_t)row[i].act, false);
         lv_obj_t *l = lv_obj_get_child(b, 0); lv_obj_align(l, LV_ALIGN_LEFT_MID, 6, 0);
         if (row[i].act == A_RESEND) mn_resend = b;
         if (row[i].act == A_REPLY) mn_reply = b;
         if (row[i].act == A_DM) mn_dm = b;
+        if (row[i].act == A_BLOCK) { mn_block = b; lv_obj_set_style_text_color(l, C_WARN, 0); }
     }
     lv_obj_add_flag(mn_ov, LV_OBJ_FLAG_HIDDEN);
 }
@@ -213,6 +240,7 @@ static void bubble_cb(lv_event_t *e) {
     show_if(mn_react, !m->outgoing);
     show_if(mn_reply, !m->outgoing);
     show_if(mn_dm, !m->outgoing && m->kind == HX_MSG_CHAN && chan_sender_contact(m));
+    show_if(mn_block, can_block(m));
     bool unv = !m->outgoing && m->kind == HX_MSG_CHAN;                      // explain the sender name
     if (unv) { const char *why = ""; chan_name_tag(m, &why); lv_label_set_text(mn_info, why); }
     show_if(mn_info, unv);

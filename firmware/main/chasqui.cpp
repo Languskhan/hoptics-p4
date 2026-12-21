@@ -11,6 +11,7 @@
 #include <time.h>
 #include <stdarg.h>
 #include <sys/stat.h>
+#include "esp_attr.h"
 #include "esp_timer.h"
 #include "esp_random.h"
 #include "esp_heap_caps.h"
@@ -42,11 +43,14 @@ static hx_msg_t *s_mb;
 // already told HEARD, and lines waiting for the 3 s gap (HEARD, and the team's settings after it)
 static char s_lbl[CHQ_LABELS][CHQ_LABEL + 1];
 static chq_quick_t s_q[CHQ_QUICKS]; static int s_nq;
+static chq_quick_t s_qp[CHQ_QUICKS]; static uint8_t s_qp_total, s_qp_mask;   // a ^U list coming in (joined consoles)
 typedef struct { char name[32]; uint8_t role; } chq_role_t;
 static chq_role_t s_roles[CHQ_RUNNERS]; static int s_nroles;
 static char s_greet[CHQ_RUNNERS][32]; static int s_ngreet;
-#define OUTQ 10
-static char s_oq[OUTQ][150]; static int s_oqh, s_oqn;
+#define OUTQ 32                                             // a whole team joining at once, and the team's settings
+EXT_RAM_BSS_ATTR static char s_oq[OUTQ][150]; static int s_oqh, s_oqn;
+static uint32_t s_last_auto_ms; static bool s_last_was_auto;   // queued lines go 10 s apart (6 of the 10 a minute), and a
+#define AUTO_GAP_MS 10000                                   // tap needn't wait out their 3 s gap: NEED HELP goes first
 static uint32_t s_last_cfg_ms, s_last_reroll_ms;
 #define CFG_GAP_MS 600000                                   // the team's settings again for a newcomer: 10 minutes apart
 #define REROLL_GAP_MS 30000
@@ -76,8 +80,13 @@ static void log_add(uint8_t kind, const char *who, const char *fmt, ...) {
 static void defaults(void) {
     memset(s_lbl, 0, sizeof s_lbl); memcpy(s_q, CHQ_QDEF, sizeof s_q); s_nq = CHQ_QUICKS;
     s_nroles = 0; s_ngreet = 0; s_oqn = 0; s_oqh = 0; s_last_cfg_ms = 0; s_last_reroll_ms = 0;
+    s_qp_total = s_qp_mask = 0;
 }
 static bool quick_custom(void) { return s_nq != CHQ_QUICKS || memcmp(s_q, CHQ_QDEF, sizeof s_q); }
+extern "C" bool chq_st_offered(int st) {
+    return st >= 0 && st < ST_N && st != ST_HELP && (st < ST_S1 || chq_st_name(s_lbl, st) != CHQ_ST[st]);
+}
+static void my_st_check(void) { if (s.my_st != ST_HELP && !chq_st_offered(s.my_st)) s.my_st = ST_OK; }   // its button was taken away
 static bool labels_named(void) { for (int i = 0; i < CHQ_LABELS; i++) if (s_lbl[i][0]) return true; return false; }
 static void quick_str(char *o, size_t n) {                                // "KEY=text|KEY=text": as ^U carries them
     size_t k = 0; o[0] = 0;
@@ -114,7 +123,7 @@ static void save_team(void) {
     nvs_handle_t h; if (nvs_open("hxchq", NVS_READWRITE, &h) != ESP_OK) return;
     if (s.on) { nvs_set_str(h, "team", s.team); nvs_set_blob(h, "key", s_key, 16); }
     else { nvs_erase_key(h, "team"); nvs_erase_key(h, "key"); nvs_erase_key(h, "marks"); }
-    nvs_set_u8(h, "bcn", s.beacon_min); nvs_set_u8(h, "st", s.my_st);
+    nvs_set_u8(h, "bcn", s.beacon_min); nvs_set_u8(h, "st", s.my_st); nvs_set_u8(h, "own", s.own ? 1 : 0);
     nvs_commit(h); nvs_close(h);
 }
 static void save_marks(void) {
@@ -129,6 +138,7 @@ static void load(void) {
     uint8_t v;
     if (nvs_get_u8(h, "bcn", &v) == ESP_OK && (v == 0 || v == 5 || v == 10 || v == 15)) s.beacon_min = v;
     if (nvs_get_u8(h, "st", &v) == ESP_OK && v < ST_N) s.my_st = v;
+    s.own = nvs_get_u8(h, "own", &v) != ESP_OK || v != 0;               // teams from before 0.5.2: this console made them
     size_t mb = sizeof s_m;
     if (s.on && nvs_get_blob(h, "marks", s_m, &mb) == ESP_OK && mb % sizeof(chq_mark_t) == 0) {
         int c = (int)(mb / sizeof(chq_mark_t)), o = 0;
@@ -139,6 +149,7 @@ static void load(void) {
         s_nm = o;
     }
     if (s.on) load_v2(h);
+    my_st_check();
     nvs_close(h);
 }
 
@@ -198,7 +209,7 @@ static void greet(const char *who) {
     if (s_ngreet < CHQ_RUNNERS) strlcpy(s_greet[s_ngreet++], who, 32);
     else { memmove(s_greet[0], s_greet[1], 32 * (CHQ_RUNNERS - 1)); strlcpy(s_greet[CHQ_RUNNERS - 1], who, 32); }
     char b[64]; chq_make_know(b, sizeof b, KW_HEARD, who); oq_push(b);
-    if ((labels_named() || quick_custom()) && (!s_last_cfg_ms || ms() - s_last_cfg_ms >= CFG_GAP_MS)) send_cfg();
+    if (s.own && (labels_named() || quick_custom()) && (!s_last_cfg_ms || ms() - s_last_cfg_ms >= CFG_GAP_MS)) send_cfg();
     save_v2();
 }
 
@@ -221,7 +232,10 @@ static void apply(const char *who, const hx_msg_t *msg, const chq_msg_t *m) {
         r->st = ST_HELP; r->help = true; strlcpy(r->note, m->note, sizeof r->note); s.help_n++;
         log_add(LG_HELP, who, "NEEDS HELP%s%s%s%s", ll[0] ? " at " : " (no position)", ll, m->note[0] ? ": " : "", m->note);
         tone_event(TE_ALERT); break;
-    case CQ_ROLL: log_add(LG_ROLL, who, m->names[0] ? "Roll call #%u again (%s)" : "Roll call #%u%s", m->seq, m->names); break;   // another command post: noted only
+    case CQ_ROLL:                                                        // another command post (a console, Hoptics Scope): its roll call
+        r->post = true;                                                  // is the one runners answer now, and ours go on from it
+        if (m->seq != s.roll_seq) { s.roll_seq = m->seq; s.roll_t = t; } // "again (names)" keeps the number, so nothing resets
+        log_add(LG_ROLL, who, m->names[0] ? "Roll call #%u again (%s)" : "Roll call #%u%s", m->seq, m->names); break;
     case CQ_ANS:
         r->st = m->st; r->help = m->st == ST_HELP; r->ans_seq = m->seq;
         log_add(LG_ANS, who, "Answered roll call #%u: %s", m->seq, chq_st_label(m->st)); break;
@@ -250,10 +264,25 @@ static void apply(const char *who, const hx_msg_t *msg, const chq_msg_t *m) {
             log_add(LG_HELP, who, "On the way to %s", m->names);
         } else if (m->kind == KW_ACK) log_add(LG_HELP, who, "Has %s's call for help", m->names);
         break;                                                            // HEARD from another console: nothing to do
-    case CQ_LABELS: case CQ_QLIST: log_add(LG_TEAM, who, "Sent the team's %s (this console keeps its own)", m->type == CQ_LABELS ? "status names" : "quick reports"); break;
+    case CQ_LABELS:                                                       // only the team's creator sets these two (Scope does the same)
+        if (s.own) { log_add(LG_TEAM, who, "Sent status button names: ignored (this console sets them)"); break; }
+        if (!memcmp(s_lbl, m->labels, sizeof s_lbl)) break;               // the same names again (after each roll call): nothing to save
+        memcpy(s_lbl, m->labels, sizeof s_lbl); my_st_check();
+        save_team(); save_v2(); log_add(LG_TEAM, who, "Status button names from the command post"); break;
+    case CQ_QLIST: {
+        if (s.own) { if (m->qfirst == 1) log_add(LG_TEAM, who, "Sent quick reports: ignored (this console sets them)"); break; }
+        if (m->qfirst == 1) { s_qp_total = m->qtotal; s_qp_mask = 0; }    // in parts: taken once every part is in
+        if (!s_qp_total || m->qtotal != s_qp_total) break;
+        for (int i = 0; i < m->qn; i++) { int k = m->qfirst - 1 + i; if (k < CHQ_QUICKS) { s_qp[k] = m->quick[i]; s_qp_mask |= (uint8_t)(1u << k); } }
+        if (s_qp_mask != (uint8_t)((1u << s_qp_total) - 1)) break;
+        s_qp_mask = 0;
+        if (s_nq == s_qp_total && !memcmp(s_q, s_qp, sizeof(chq_quick_t) * s_nq)) break;   // the same list again
+        memset(s_q, 0, sizeof s_q); memcpy(s_q, s_qp, sizeof(chq_quick_t) * s_qp_total); s_nq = s_qp_total;
+        save_v2(); log_add(LG_TEAM, who, "Quick reports from the command post"); break;
+    }
     }
     if (!r->help) { r->acked = false; r->by[0] = 0; }
-    if (!r->me && (m->type <= CQ_REPORT || m->type == CQ_QUICK)) greet(who);
+    if (!r->me && !r->post && (m->type <= CQ_REPORT || m->type == CQ_QUICK)) greet(who);
     bump();
 }
 static void find_chan(void) {
@@ -284,13 +313,13 @@ static bool can_send(char *err, size_t en) {
     if (!s.on) { say(err, en, "Join or create a team first"); return false; }
     if (s.chan < 0) { say(err, en, "The team channel is still being set up: try again in a moment"); return false; }
     uint32_t w = hx_chat_wait_ms(), g = ms() - s_last_send_ms;
-    if (s_last_send_ms && g < GAP_MS && GAP_MS - g > w) w = GAP_MS - g;
+    if (s_last_send_ms && !s_last_was_auto && g < GAP_MS && GAP_MS - g > w) w = GAP_MS - g;
     if (w) { char b[48]; snprintf(b, sizeof b, "Slow down: %lu s", (unsigned long)((w + 999) / 1000)); say(err, en, b); return false; }
     return true;
 }
 static bool send(const char *text, char *err, size_t en) {
     if (!hx_cmd_send_chan(s.chan, text)) { say(err, en, "Radio busy: try again"); return false; }
-    s_last_send_ms = ms(); return true;
+    s_last_send_ms = ms(); s_last_was_auto = false; return true;
 }
 static bool my_pos(double *la, double *lo) { return area_my_pos(la, lo, NULL); }
 
@@ -306,7 +335,7 @@ extern "C" bool chq_send_pos(char *err, size_t en) {
     log_add(LG_POS, "You", "Shared position"); return true;
 }
 extern "C" bool chq_set_status(int st, const char *note, char *err, size_t en) {
-    if (st < 0 || st >= ST_N) return false;
+    if (st != ST_HELP && !chq_st_offered(st)) { say(err, en, "Not a status"); return false; }
     if (!can_send(err, en)) return false;
     char b[96]; chq_make_stat(b, sizeof b, st, note);
     if (!send(b, err, en)) return false;
@@ -330,6 +359,7 @@ extern "C" bool chq_roll(char *err, size_t en) {
     char b[24]; chq_make_roll(b, sizeof b, seq);
     if (!send(b, err, en)) return false;
     s.roll_seq = seq; s.roll_t = now_unix(); s_last_roll_ms = ms();
+    if (s.own && labels_named()) { char l[120]; chq_make_labels(l, sizeof l, s_lbl); oq_push(l); }   // the names follow, 3 s later
     log_add(LG_ROLL, "You", "Roll call #%u", seq); return true;
 }
 extern "C" bool chq_mark(int kind, double la, double lo, const char *label, char *err, size_t en) {
@@ -377,14 +407,14 @@ extern "C" bool chq_ack(const char *name, char *err, size_t en) {
 }
 extern "C" int chq_missing(void) {
     int n = 0; if (!s.roll_seq) return 0;
-    for (int i = 0; i < s_nr; i++) if (!s_r[i].me && s_r[i].ans_seq != s.roll_seq) n++;
+    for (int i = 0; i < s_nr; i++) if (!s_r[i].me && !s_r[i].post && s_r[i].ans_seq != s.roll_seq) n++;
     return n;
 }
 extern "C" bool chq_reroll(char *err, size_t en) {
     if (!s.roll_seq) { say(err, en, "Call a roll call first"); return false; }
     if (s_last_reroll_ms && ms() - s_last_reroll_ms < REROLL_GAP_MS) { say(err, en, "Asked again a moment ago"); return false; }
     const char *names[CHQ_RUNNERS]; int n = 0;
-    for (int i = 0; i < s_nr; i++) if (!s_r[i].me && s_r[i].ans_seq != s.roll_seq) names[n++] = s_r[i].name;
+    for (int i = 0; i < s_nr; i++) if (!s_r[i].me && !s_r[i].post && s_r[i].ans_seq != s.roll_seq) names[n++] = s_r[i].name;
     if (!n) { say(err, en, "Everyone has answered"); return false; }
     if (!can_send(err, en)) return false;
     char b[150]; int done = 0; chq_make_reroll(b, sizeof b, s.roll_seq, names, n, &done);
@@ -395,6 +425,7 @@ extern "C" bool chq_reroll(char *err, size_t en) {
 extern "C" void chq_labels(char out[CHQ_LABELS][CHQ_LABEL + 1]) { memcpy(out, s_lbl, sizeof s_lbl); }
 extern "C" bool chq_set_labels(const char in[CHQ_LABELS][CHQ_LABEL + 1], char *err, size_t en) {
     if (!s.on) { say(err, en, "Join or create a team first"); return false; }
+    if (!s.own) { say(err, en, "The command post that created the team sets these"); return false; }
     char nl[CHQ_LABELS][CHQ_LABEL + 1], b[120]; chq_msg_t m;
     for (int i = 0; i < CHQ_LABELS; i++) {                                // spaces either side go; the rest must be ^L's
         const char *p = in[i]; while (*p == ' ') p++;
@@ -402,12 +433,13 @@ extern "C" bool chq_set_labels(const char in[CHQ_LABELS][CHQ_LABEL + 1], char *e
     }
     chq_make_labels(b, sizeof b, nl);
     if (!chq_parse(b, &m) || m.type != CQ_LABELS) { say(err, en, "Names: up to 10 letters, numbers or spaces, no |"); return false; }
-    memcpy(s_lbl, m.labels, sizeof s_lbl); save_v2(); oq_push(b);
+    memcpy(s_lbl, m.labels, sizeof s_lbl); my_st_check(); save_team(); save_v2(); oq_push(b);
     log_add(LG_TEAM, "You", "Status names sent to the team"); bump(); return true;
 }
 extern "C" int chq_quicks(chq_quick_t out[CHQ_QUICKS]) { memcpy(out, s_q, sizeof s_q); return s_nq; }
 extern "C" bool chq_set_quicks(const chq_quick_t *in, int n, char *err, size_t en) {
     if (!s.on) { say(err, en, "Join or create a team first"); return false; }
+    if (!s.own) { say(err, en, "The command post that created the team sets these"); return false; }
     if (n < 1 || n > CHQ_QUICKS) { say(err, en, "One to eight quick reports"); return false; }
     for (int i = 0; i < n; i++) {
         if (!chq_key_ok(in[i].key)) { say(err, en, "Each report's word: 1 to 8 capital letters or numbers"); return false; }
@@ -442,23 +474,23 @@ static bool name_ok(const char *t, char *err, size_t en) {
     if (c >= HX_UI_CHANNELS && strcmp(t, s_left)) { say(err, en, "All channel slots are used: remove one first"); return false; }
     return true;
 }
-static bool begin(const char *team, const uint8_t key[16], char *err, size_t en) {
+static bool begin(const char *team, const uint8_t key[16], bool own, char *err, size_t en) {
     if (s.on) { say(err, en, "Leave the current team first"); return false; }
     if (!name_ok(team, err, en)) return false;
     if (!hx_cmd_add_private(team, key)) { say(err, en, "Radio busy: try again"); return false; }
-    strlcpy(s.team, team, sizeof s.team); memcpy(s_key, key, 16); s.on = true; s.chan = -1; s.my_st = ST_OK;
+    strlcpy(s.team, team, sizeof s.team); memcpy(s_key, key, 16); s.on = true; s.own = own; s.chan = -1; s.my_st = ST_OK;
     s_nr = 0; s_nm = 0; s.roll_seq = 0; s.roll_t = 0; defaults(); save_team(); save_marks(); save_v2();
     log_add(LG_TEAM, "You", "Team \"%s\" set up on this console", team); bump();
     return true;
 }
 extern "C" bool chq_create(const char *team, char *err, size_t en) {
     uint8_t k[16]; esp_fill_random(k, sizeof k);
-    bool ok = begin(team, k, err, en); mbedtls_platform_zeroize(k, sizeof k); return ok;
+    bool ok = begin(team, k, true, err, en); mbedtls_platform_zeroize(k, sizeof k); return ok;
 }
 extern "C" bool chq_join(const char *team, const char *code, char *err, size_t en) {
     uint8_t k[16];
     if (!chq_code_parse(code, k)) { say(err, en, "That isn't a team code (26 characters, like 7QK2-...)"); return false; }
-    bool ok = begin(team, k, err, en); mbedtls_platform_zeroize(k, sizeof k); return ok;
+    bool ok = begin(team, k, false, err, en); mbedtls_platform_zeroize(k, sizeof k); return ok;
 }
 extern "C" void chq_leave(void) {
     if (!s.on) return;
@@ -500,9 +532,13 @@ extern "C" void chq_start(void) {
 extern "C" void chq_tick(void) {
     if (!s_r || !s_lg) return;
     if (s.on) find_chan();
+    hx_block_exempt_chan(s.on ? s.chan : -1);             // the team channel is never filtered by Block sender
     poll_msgs();
     if (s_marks_dirty) save_marks();
-    if (s.on && s_oqn && s.chan >= 0 && can_send(NULL, 0) && send(s_oq[s_oqh], NULL, 0)) { s_oqh = (s_oqh + 1) % OUTQ; s_oqn--; }
+    if (s.on && s_oqn && s.chan >= 0 && (!s_last_send_ms || ms() - s_last_send_ms >= GAP_MS) && (!s_last_auto_ms || ms() - s_last_auto_ms >= AUTO_GAP_MS)
+        && can_send(NULL, 0) && send(s_oq[s_oqh], NULL, 0)) {
+        s_oqh = (s_oqh + 1) % OUTQ; s_oqn--; s_last_auto_ms = ms() | 1; s_last_was_auto = true;
+    }
     // the beacon: only if switched on; 5+ minutes apart, twice that while the channel is busy (> 25 %)
     if (s.on && s.beacon_min && s.chan >= 0) {
         hx_status_t st; hx_get_status(&st);

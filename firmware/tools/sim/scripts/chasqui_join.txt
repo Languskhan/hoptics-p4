@@ -1,0 +1,51 @@
+# A console that joined: the creator's status names and quick reports are taken, and it can't set its own.
+#@ themes 0
+page chasqui
+tap 770 326
+type Ridge
+tap 77 568
+tap 770 386
+type 7QK2-7QK2-7QK2-7QK2-7QK2-7QK2-70
+tap 990 568
+wait 6000
+expect_text Ridge
+msg team Base ^L SAFE||||STAGING||
+wait 1200
+expect_text SAFE
+expect_text STAGING
+expect_text Status button names from
+msg team Base ^U 1/3 A=one|B=two
+expect_no_text Quick reports from
+msg team Base ^U 3/3 C=three
+wait 1200
+expect_text Quick reports from
+shot chqj_team
+tap 836 242
+wait 300
+expect_toast The command post that created the team sets these
+expect_no_text Team setup
+# S1 taken away again: its button goes
+msg team Base ^L SAFE||||||
+wait 1200
+expect_no_text STAGING
+# another command post's roll call: answers count against it, the post isn't counted, and ours goes on from its number
+# (a '#' would start a comment, so the checks leave it out of "#41")
+msg team Base ^R 41
+wait 1200
+expect_text 41: 0/5
+msg team Ana ^A 41 OK
+wait 1200
+expect_text 41: 1/5
+tap 370 148
+wait 1200
+expect_text again for 4 not
+wait 1500
+expect_text 41: 3/5
+msg team Base ^R 41 Cruz
+wait 1200
+expect_text 41 again (Cruz)
+expect_text 41: 3/5
+wait 3000
+tap 473 218
+wait 1100
+expect_text 42: 0/5

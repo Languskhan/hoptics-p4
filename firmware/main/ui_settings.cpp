@@ -153,6 +153,8 @@ void build_settings(lv_obj_t *pg) {
     lv_obj_set_style_text_font(lv_obj_get_child(tb, 0), &hx_f16, 0); lv_obj_set_ext_click_area(tb, 4);
     s_sound = pref_get_u8("snd", 1) != 0;
     mk_switch(c3, 336, 70, s_sound, sound_cb);
+    lv_obj_t *bb = button(c3, 186, 114, 130, 40, LV_SYMBOL_CLOSE " Blocked", block_open, NULL, false);   // blocked senders
+    lv_obj_set_style_text_font(lv_obj_get_child(bb, 0), &hx_f16, 0); lv_obj_set_ext_click_area(bb, 4);
     text(c3, &hx_f16, C_TEXT, 0, 122, "Show frame rate");
     text(c3, &hx_mono12, C_MUTE, 0, 142, "for checking smoothness");
     mk_switch(c3, 336, 114, false, fps_cb);
@@ -392,7 +394,7 @@ void settings_tick(const ui_ctx_t *c) {
         lv_textarea_set_text(s_name_ta, st.name);
     snprintf(buf, sizeof buf, "Hoptics P4 Console %s\nBoard: CrowPanel Advanced 10.1 (ESP32-P4)\n"
              "Node ID: %s\nRadio: SX1262  %.3f MHz\nBW %.1f kHz  SF%u  CR%u  TX %d dBm\n"
-             "MeshCore 75b04ef running natively on ESP-IDF\nMode: companion (does not repeat)",
+             "MeshCore 1.19 (a292187) natively on ESP-IDF\nMode: companion (does not repeat)",
              esp_app_get_description()->version, st.pub_hex, st.freq, st.bw, st.sf, st.cr, st.tx_power);
     set_text_if(s_about, buf);
 }

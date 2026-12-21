@@ -142,6 +142,7 @@ void build_radio(lv_obj_t *pg) {
                        button(rc, 88, 86, 82, 44, "Zero-hop", advert_cb, NULL, false),
                        button(rc, 176, 86, 82, 44, "Nearby", [](lv_event_t *) { ui_discover_open(); }, NULL, false) };
     for (int i = 0; i < 3; i++) lv_obj_set_style_text_font(lv_obj_get_child(b[i], 0), &hx_f14, 0);
+    advert_btn_register(b[0], true); advert_btn_register(b[1], false);   // one wait covers both: both show it
     // [FT] field test: top right of the card, beside the title (40 px tall + 4 px touch margin all round)
     lv_obj_t *ft = button(rc, 258 - 108, -6, 108, 40, LV_SYMBOL_GPS " Field test", [](lv_event_t *) { ft_ui_open(); }, NULL, false);
     lv_obj_set_style_text_font(lv_obj_get_child(ft, 0), &hx_f14, 0); lv_obj_set_ext_click_area(ft, 4);

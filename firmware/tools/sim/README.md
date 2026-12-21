@@ -63,7 +63,7 @@ One command per line, `#` starts a comment. Simulated time only moves when a com
 | `repstat NAME` | open the repeater stats pop-up for the first contact whose name contains NAME |
 | `fieldtest` | open the field test view (set-up, live or results, from the fake state: `set ft`) |
 | `close` | close pop-ups (deletes message boxes, taps outside other pop-ups) |
-| `msg dm\|chan FROM TEXT` | an incoming message, as if heard on the air |
+| `msg dm\|chan\|team FROM TEXT` | an incoming message, as if heard on the air (`team`: on the Chasqui team channel) |
 | `set gps\|clock\|wifi\|named 0\|1` | turn the fake GPS fix, clock, Wi-Fi link, node name on or off |
 | `set ota 0..4` | fake OTA state (2 = waiting for Install on the screen, 3 = installing) |
 | `set ft 0..3` | fake field test: 0 idle (set-up), 1 running (default, 25 samples), 2 paused, 3 finished (results) |

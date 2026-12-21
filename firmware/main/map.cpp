@@ -361,7 +361,7 @@ static struct { lv_obj_t *dot, *lbl; } s_cq[CQN];
 EXT_RAM_BSS_ATTR static chq_runner_t s_cqr[CHQ_RUNNERS];
 EXT_RAM_BSS_ATTR static chq_mark_t s_cqm[CHQ_MARKS];
 static int s_cqrn, s_cqmn;
-extern "C" uint32_t chq_st_color(int st) { static const uint32_t C[ST_N] = {0x3BE38A, 0x4FC3FF, 0xFFC46B, 0xFF4D4D, 0x8A94A6, 0x9AD1FF, 0x9AD1FF, 0x9AD1FF}; return C[st < ST_N ? st : 0]; }
+extern "C" uint32_t chq_st_color(int st) { static const uint32_t C[ST_N] = {0x3BE38A, 0x4FC3FF, 0xFFC46B, 0xFF4D4D, 0x8A94A6, 0x6FA8FF, 0x6FA8FF, 0x6FA8FF}; return C[st < ST_N ? st : 0]; }
 extern "C" uint32_t chq_mk_color(int k) { static const uint32_t C[MK_N] = {0xFFC46B, 0xFF6A3D, 0x4FC3FF, 0xFF4D7A, 0xC79BFF, 0xE6EDF7}; return C[k < MK_N ? k : MK_N - 1]; }
 extern "C" const char *chq_mk_letter(int k) { static const char *L[MK_N] = {"R", "!", "W", "+", "CP", "i"}; return L[k < MK_N ? k : MK_N - 1]; }
 static void cq_build(void) {

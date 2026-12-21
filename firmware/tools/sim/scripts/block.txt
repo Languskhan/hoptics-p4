@@ -1,0 +1,64 @@
+# Block sender: block a channel name and a direct-message contact from the long-press menu, their new messages are
+# dropped (others still arrive), Settings > Blocked lists them, and Unblock lets them through again.
+#@ themes 0
+msg chan Spammer buy now cheap
+page chats
+tap 230 192
+wait 300
+longpress 470 475
+expect_text Block sender
+shot blk_menu
+tap 470 559
+wait 300
+expect_text Block Spammer?
+tap 660 371
+wait 300
+expect_toast Blocked Spammer. Unblock in Settings > Blocked
+msg chan Spammer second-spam
+msg chan Riley still-here
+wait 300
+expect_no_text second-spam
+expect_text still-here
+page settings
+tap 371 325
+wait 300
+expect_text BLOCKED SENDERS
+expect_text Spammer
+expect_text 1 of 32
+shot blk_list
+wait 3000
+tap 820 198
+wait 300
+expect_toast Unblocked Spammer
+expect_text Nobody is blocked
+expect_text 0 of 32
+close
+msg chan Spammer back-again
+page chats
+tap 230 192
+wait 300
+expect_text back-again
+# a direct message: blocked by key, and the same name on channels
+opendm Mike T-Deck
+wait 300
+msg dm Mike hello-dm
+wait 300
+longpress 465 340
+expect_text Block sender
+shot blk_dmmenu
+tap 465 448
+wait 300
+expect_text Block Mike T-Deck?
+expect_text Their channel posts under this name go too
+tap 660 371
+wait 300
+expect_toast Blocked Mike T-Deck. Unblock in Settings > Blocked
+msg dm Mike second-dm
+wait 300
+expect_no_text second-dm
+page settings
+tap 371 325
+wait 300
+expect_text Mike T-Deck
+expect_text direct messages from
+shot blk_dmlist

@@ -1,6 +1,7 @@
 // Hoptics P4 node engine: MeshCore BaseChatMesh on its own task (core 1).
 // The UI never touches MeshCore directly: it sends commands through a queue and reads a locked snapshot.
 #pragma once
+#include "block_fmt.h"
 #include <stdint.h>
 #include <stdbool.h>
 #include <stddef.h>
@@ -106,11 +107,20 @@ void hx_companion_status(hx_cmp_status_t *out);      // false until someone pick
 
 // Commands (safe from any task). Text is copied; length is clamped.
 void hx_cmd_advert(bool flood);
-// Adverts are limited on the mesh task: a flood advert at most once per 30 s, a zero-hop one once per 10 s (a request
-// inside the wait is dropped). ms still to wait for that kind (0 = may send now), so the UI can say "wait N s".
-#define HX_ADV_FLOOD_GAP_MS 30000u
+// Adverts are limited on the mesh task: nothing for 60 s after a flood advert, or 10 s after a zero-hop one, whichever
+// was sent last; the wait covers both kinds (a request inside it is dropped). The same rule as Hoptics Scope.
+// ms still to wait (0 = may send now), so the UI can say "wait N s". The argument is kept for the callers; it no
+// longer changes the answer.
+#define HX_ADV_FLOOD_GAP_MS 60000u
 #define HX_ADV_ZH_GAP_MS 10000u
 uint32_t hx_advert_wait_ms(bool flood);
+// Blocked senders (block_fmt.h): their messages are dropped before the history (screen, chime, web page). A direct
+// chat blocks by key and name, a channel sender by name. The Chasqui team channel (hx_block_exempt_chan) is never
+// filtered. The companion app still gets everything. Saved in NVS; any task.
+void hx_block_get(hx_block_list_t *out);
+bool hx_block_sender(const char *name, const uint8_t *key6);   // key6 may be NULL (a channel sender); false: nothing to block by
+bool hx_unblock(int i);
+void hx_block_exempt_chan(int chan);                           // -1: none
 // Put our GPS position in adverts? Off by default: an advert's position is public (and LetsMesh maps it).
 // Saved in NVS ("hxnode"/"sharepos"); read by the mesh task each time it builds an advert.
 void hx_set_share_pos(bool on);

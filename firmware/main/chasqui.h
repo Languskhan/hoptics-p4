@@ -1,7 +1,8 @@
 // Hoptics Chasqui: a team picture over the mesh only (no internet). The console is the command post; runners
 // (Hoptics-MC handhelds, or anyone on the team channel with a MeshCore app) share positions, status and markers.
 // Messages: chq_fmt.h. They ride on a private MeshCore channel whose 128-bit key is the team code.
-// Nothing is sent unless you tap something, or you switched the position beacon on (5 minutes or longer apart,
+// By itself it sends only a short "hears you" to each new runner, with the team's settings (10 s apart, never ahead of
+// a tap). Everything else is sent because you tapped something, or you switched the position beacon on (5 minutes or longer apart,
 // longer when the mesh is busy). UI task only.
 #pragma once
 #include <stdint.h>
@@ -19,6 +20,7 @@ typedef struct {
     char name[32];
     uint8_t st;                  // ST_*
     bool has_pos, help, me;      // me: this console
+    bool post;                   // sent a roll call: another command post, not counted as a runner who didn't answer
     double lat, lon;
     uint32_t t_pos, t_seen;      // unix time of the last position, of the last message
     uint16_t ans_seq;            // last roll call answered
@@ -41,6 +43,7 @@ typedef struct {
     uint8_t beacon_min;          // 0 = off
     uint16_t roll_seq; uint32_t roll_t;   // last roll call we sent (0 = none)
     uint32_t help_n;             // HELP calls received (changes = new alarm)
+    bool own;                    // this console created the team: it sets the button names and quick reports. Joined: it takes them from the team
     uint32_t ver;                // changes when anything here or in the lists changes
 } chq_state_t;
 
@@ -69,6 +72,10 @@ bool chq_ack(const char *name, char *err, size_t en);        // answer a runner'
 bool chq_reroll(char *err, size_t en);                       // the last roll call again, for those who haven't answered
 int  chq_missing(void);                                      // runners who haven't answered the last roll call
 const char *chq_st_label(int st);                            // the team's name for a status (^L), or its word
+bool chq_st_offered(int st);                                 // a status button to show: S1-S3 only once named
+// The status names and quick reports are set only by the command post that created the team (chq_state_t.own). They go
+// out when set and again for new runners; the names also follow each roll call. A console that joined takes them from
+// the team, and these two setters refuse there.
 void chq_labels(char out[CHQ_LABELS][CHQ_LABEL + 1]);
 bool chq_set_labels(const char in[CHQ_LABELS][CHQ_LABEL + 1], char *err, size_t en);   // saved, and sent to the team
 int  chq_quicks(chq_quick_t out[CHQ_QUICKS]);                // the team's quick reports (count)

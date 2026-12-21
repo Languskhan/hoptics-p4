@@ -469,9 +469,15 @@ void frows_fill(frow_t *r, int n, lv_obj_t *empty) {
 }
 void goto_cb(lv_event_t *e) { show_page((int)(intptr_t)lv_event_get_user_data(e)); }
 void attn_cb(lv_event_t *e) { int i = (int)(intptr_t)lv_event_get_user_data(e); if (i >= 0 && i < s_attn_n) show_page(s_attn[i].page); }
-// The mesh task allows a flood advert once per 30 s and a zero-hop one once per 10 s. A button that sent one is
-// remembered and shows the wait ("Wait 24 s", greyed) until it can be used again (advert_btns_tick, every tick).
+// The mesh task waits 60 s after a flood advert and 10 s after a zero-hop one, for both kinds. Both buttons are
+// registered when the Radio page is built and show the wait ("Wait 24 s", greyed) until either can be used again
+// (advert_btns_tick, every tick).
 static struct { lv_obj_t *b; bool flood; char lab[24]; } s_adv[2];
+void advert_btn_register(lv_obj_t *b, bool flood) {
+    int k = flood ? 0 : 1;
+    if (!b || !lv_obj_get_child(b, 0)) return;
+    s_adv[k].b = b; s_adv[k].flood = flood; snprintf(s_adv[k].lab, sizeof s_adv[k].lab, "%s", lv_label_get_text(lv_obj_get_child(b, 0)));
+}
 static void advert_btns_tick(void) {
     for (int i = 0; i < 2; i++) {
         if (!s_adv[i].b) continue;

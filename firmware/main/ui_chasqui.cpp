@@ -18,7 +18,7 @@
 #define LOG_ROWS 40
 
 static lv_obj_t *q_setup, *q_team, *q_cname, *q_jname, *q_jcode;
-static lv_obj_t *q_title, *q_st[4], *q_help, *q_banner, *q_btext, *q_roll, *q_rollinfo, *q_beacon;
+static lv_obj_t *q_title, *q_st[CHQ_LABELS], *q_help, *q_banner, *q_btext, *q_roll, *q_rollinfo, *q_beacon;
 static lv_obj_t *q_ackb, *q_reroll;                                 // v2: answer a call for help; roll call again
 static lv_obj_t *q_lbl_f[CHQ_LABELS], *q_qk_f[CHQ_QUICKS], *q_qt_f[CHQ_QUICKS], *q_setup_pg[2], *q_setup_tab[2];
 static char q_help_name[32], q_role_name[32];
@@ -30,7 +30,8 @@ static chq_mark_t q_m[CHQ_MARKS]; static int q_nm;
 static uint32_t q_ver, q_help_seen;
 static int q_mk_kind, q_rp_kind; static bool q_mk_mine_pos;
 static lv_obj_t *q_mk_btn[MK_N], *q_rp_btn[RP_N], *q_mk_label, *q_rp_text, *q_mk_where, *q_mk_src[2];
-static const int ST_BTN[4] = {ST_OK, ST_MOVE, ST_RALLY, ST_OUT};
+// the status buttons, in the order the team's names go (CHQ_LABEL_ST): OK MOVE RALLY OUT, then S1-S3 once named
+static const int ST_BTN[CHQ_LABELS] = {ST_OK, ST_MOVE, ST_RALLY, ST_OUT, ST_S1, ST_S2, ST_S3};
 
 static void err_toast(bool ok, const char *err) { if (!ok && err[0]) toast(err); }
 static const char *compass(double b) { static const char *D[8] = {"N", "NE", "E", "SE", "S", "SW", "W", "NW"}; return D[(int)floor(fmod(b + 382.5, 360.0) / 45.0) % 8]; }
@@ -209,7 +210,10 @@ static void setup_send_cb(lv_event_t *e) {
 static void setup_defaults_cb(lv_event_t *) {
     for (int i = 0; i < CHQ_QUICKS; i++) { lv_textarea_set_text(q_qk_f[i], CHQ_QDEF[i].key); lv_textarea_set_text(q_qt_f[i], CHQ_QDEF[i].text); }
 }
+static void kb_done_cb(lv_event_t *) { kb_hide(); }                   // the keyboard's tick: Send is under the keyboard
 static void setup_cb(lv_event_t *) {
+    chq_state_t s; chq_get(&s);
+    if (!s.own) { toast("The command post that created the team sets these"); return; }
     lv_obj_t *d = dlg_open(900, 520, "Team setup");
     q_setup_tab[0] = button(d, 0, 46, 220, 44, "Status buttons", [](lv_event_t *) { setup_tab(0); }, NULL, false);
     q_setup_tab[1] = button(d, 230, 46, 220, 44, "Quick reports", [](lv_event_t *) { setup_tab(1); }, NULL, false);
@@ -244,6 +248,8 @@ static void setup_cb(lv_event_t *) {
     }
     button(p, 340, 300, 240, 52, "Back to the usual", setup_defaults_cb, NULL, false);
     button(p, 600, 300, 240, 52, LV_SYMBOL_UPLOAD " Send to the team", setup_send_cb, (void *)1, true);
+    for (int i = 0; i < CHQ_LABELS; i++) lv_obj_add_event_cb(q_lbl_f[i], kb_done_cb, LV_EVENT_READY, NULL);
+    for (int i = 0; i < CHQ_QUICKS; i++) { lv_obj_add_event_cb(q_qk_f[i], kb_done_cb, LV_EVENT_READY, NULL); lv_obj_add_event_cb(q_qt_f[i], kb_done_cb, LV_EVENT_READY, NULL); }
     setup_tab(0);
 }
 static void role_set(int r) { chq_set_role(q_role_name, (uint8_t)r); dlg_close(); q_ver = 0; }
@@ -306,11 +312,18 @@ static void fill(void) {
     if (s.ver == q_ver && !tick) return;
     q_ver = s.ver;
     set_text_if(q_title, s.team);
-    for (int i = 0; i < 4; i++) {
-        set_text_if(lv_obj_get_child(q_st[i], 0), chq_st_label(ST_BTN[i]));
-        bool on = s.my_st == ST_BTN[i]; lv_color_t c = lv_color_hex(chq_st_color(ST_BTN[i]));
+    // one row of four tall buttons; two rows of four when the team has named S1-S3
+    bool two = chq_st_offered(ST_S1) || chq_st_offered(ST_S2) || chq_st_offered(ST_S3);
+    for (int i = 0; i < CHQ_LABELS; i++) {
+        bool on = s.my_st == ST_BTN[i], shown = chq_st_offered(ST_BTN[i]); lv_color_t c = lv_color_hex(chq_st_color(ST_BTN[i]));
+        show_if(q_st[i], shown);
+        if (!shown) continue;
+        lv_obj_set_pos(q_st[i], 404 + (i % 4) * 90, two ? (i < 4 ? 6 : 38) : 12); lv_obj_set_size(q_st[i], 84, two ? 28 : 48);
+        lv_obj_t *l = lv_obj_get_child(q_st[i], 0);
+        set_text_if(l, chq_st_label(ST_BTN[i]));
+        lv_obj_set_style_text_font(l, two ? &hx_f14 : &hx_f16, 0);
         lv_obj_set_style_border_color(q_st[i], on ? c : C_LINE, 0); lv_obj_set_style_border_width(q_st[i], on ? 3 : 1, 0);
-        lv_obj_set_style_text_color(lv_obj_get_child(q_st[i], 0), on ? c : C_DIM, 0);
+        lv_obj_set_style_text_color(l, on ? c : C_DIM, 0);
     }
     q_nr = chq_runners(q_r, CHQ_RUNNERS); q_nm = chq_marks(q_m, CHQ_MARKS);
     // HELP banner: anyone (but you) whose status is HELP
@@ -353,10 +366,10 @@ static void fill(void) {
                  u->note[0] ? "  ·  " : "", u->note, u->by[0] ? "  ·  on the way: " : "", u->by);
         set_text_if(lv_obj_get_child(r, 3), b);
         bool ans = s.roll_seq && u->ans_seq == s.roll_seq;
-        set_text_if(lv_obj_get_child(r, 4), s.roll_seq && !u->me ? (ans ? LV_SYMBOL_OK : "...") : "");
+        set_text_if(lv_obj_get_child(r, 4), s.roll_seq && !u->me && !u->post ? (ans ? LV_SYMBOL_OK : "...") : "");
         text_color_if(lv_obj_get_child(r, 4), ans ? C_GOOD : C_MUTE);
         lv_obj_set_style_bg_opa(r, u->help ? LV_OPA_30 : LV_OPA_TRANSP, 0); lv_obj_set_style_bg_color(r, u->help ? C_HELP : C_ACC, 0);
-        if (!u->me) { team_n++; if (ans) answered++; }
+        if (!u->me && !u->post) { team_n++; if (ans) answered++; }   // command posts aren't runners
     }
     show_if(q_empty_r, q_nr == 0);
     char b[96];
@@ -421,8 +434,8 @@ void build_chasqui(lv_obj_t *pg) {
     q_jcode = field(c, 0, 150, 394, "Team code  XXXX-XXXX-...", 40);
     lv_obj_add_event_cb(q_jcode, join_cb, LV_EVENT_READY, NULL);
     button(c, 0, 214, 220, 52, LV_SYMBOL_OK " Join", join_cb, NULL, false);
-    t = text(q_setup, &hx_f14, C_MUTE, 24, 470, "Nothing is sent until you tap something. Messages are short lines on the team channel, so runners on a "
-                                                 "stock MeshCore app can read them too.");
+    t = text(q_setup, &hx_f14, C_MUTE, 24, 470, "New runners get a short \"command post hears you\" by themselves; the rest is sent when you tap. Messages are short "
+                                                 "lines on the team channel, so runners on a stock MeshCore app can read them too.");
     lv_obj_set_width(t, 880); lv_label_set_long_mode(t, LV_LABEL_LONG_MODE_WRAP);
 
     // ---- team view ----
@@ -432,7 +445,11 @@ void build_chasqui(lv_obj_t *pg) {
     lv_obj_t *k = text(q_team, &hx_f14, C_MUTE, 12, 6, "CHASQUI TEAM"); lv_obj_set_style_text_letter_space(k, 2, 0);
     q_title = text(q_team, &hx_ox24, C_ACC, 12, 24, ""); one_line(q_title, 250);
     button(q_team, 270, 12, 120, 48, LV_SYMBOL_EYE_OPEN " Code", code_cb, NULL, false);
-    for (int i = 0; i < 4; i++) q_st[i] = button(q_team, 404 + i * 90, 12, 84, 48, CHQ_ST[ST_BTN[i]], st_cb, (void *)(intptr_t)i, false);
+    for (int i = 0; i < CHQ_LABELS; i++) {
+        q_st[i] = button(q_team, 404 + (i % 4) * 90, 12, 84, 48, CHQ_ST[ST_BTN[i]], st_cb, (void *)(intptr_t)i, false);
+        lv_obj_t *l = lv_obj_get_child(q_st[i], 0); lv_obj_set_width(l, 78); lv_label_set_long_mode(l, LV_LABEL_LONG_MODE_DOTS);
+        lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
+    }
     q_help = button(q_team, 770, 12, 150, 48, LV_SYMBOL_WARNING " NEED HELP", help_cb, NULL, false);
     lv_obj_set_style_bg_color(q_help, C_HELP, 0); lv_obj_set_style_bg_opa(q_help, LV_OPA_COVER, 0); lv_obj_set_style_border_color(q_help, C_HELP, 0);
     lv_obj_set_style_text_color(lv_obj_get_child(q_help, 0), lv_color_white(), 0);

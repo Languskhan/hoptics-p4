@@ -103,6 +103,7 @@ void show_page(int p);
 void goto_cb(lv_event_t *e);
 void attn_cb(lv_event_t *e);         // opens the page an attention item points at (user data = index in s_attn)
 void advert_cb(lv_event_t *e);
+void advert_btn_register(lv_obj_t *b, bool flood);   // both Radio page advert buttons show the shared wait
 void build_note(lv_obj_t *pg, const char *title, const char *body);
 void pkt_when(char *out, size_t n, const hx_status_t *st, uint32_t age_s);   // packet time: clock time, or "12s ago"
 void pkt_line(char *out, size_t n, const hx_pkt_t *p, const hx_status_t *st, uint64_t now_ms, bool brief);
@@ -181,6 +182,7 @@ void ui_repstat_open(const uint8_t pub6[6], const char *name);   // guest login 
 // ==== [/R] ====
 // ==== [D] screen sleep and night dim (ui_power.cpp) ====
 void power_init(void);                              // after the UI is built: wraps the touch input, starts the idle timer
+void block_open(lv_event_t *e);                     // Settings > Screen and sound > Blocked: blocked senders, Unblock
 void clock_open(lv_event_t *e);                     // Settings > Screen and sound > Clock button, and first start: the time zone
 void power_open_settings(lv_event_t *e);            // Settings > Screen and sound > Display button
 void power_user_brightness(uint8_t v, bool done);   // the Brightness slider moved (done = finger lifted)
