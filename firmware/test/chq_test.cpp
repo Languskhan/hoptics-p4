@@ -21,7 +21,10 @@ int main() {
         "^R 0", "^R 1000", "^R 12 x", "^R -1", "^A 5", "^A 5 OK 38", "^M A1Z WATER 38.5,-121.5", "^M ab WATER 38.5,-121.5", "^M abc BOMB 38.5,-121.5",
         "^M abc DEL x", "^T SPOT", "^T PARTY hello", "^X 1", "^Pq", "^S", "^S GOOD", "^H", "^H 38.5"};
     for (const char *s : bad) { bool r = chq_parse(s, &m); if (r) printf("  accepted: %s\n", s); CHECK(!r); }
-    CHECK(chq_parse("^S OK a\x01" "b\xC3", &m) && !strcmp(m.note, "a b"));            // control char, cut UTF-8
+    CHECK(chq_parse("^S OK a\x01" "b\xC3", &m) && !strcmp(m.note, "a b"));
+    {   // a cut 4-byte character at the very end: nothing past the NUL is read (ASan)
+        char *t = (char *)malloc(3); t[0] = 'a'; t[1] = (char)0xF0; t[2] = 0; char o[8]; chq_clean(t, o, sizeof o); CHECK(!strcmp(o, "a")); free(t);
+    }            // control char, cut UTF-8
     std::string longnote = "^S OK " + std::string(120, 'x'); CHECK(chq_parse(longnote.c_str(), &m) && strlen(m.note) == CHQ_NOTE - 1);
     // team codes
     uint8_t k[16], k2[16]; char code[34];
@@ -36,10 +39,25 @@ int main() {
     memset(k, 0, 16); chq_code_make(k, code); CHECK(!strcmp(code, "0000-0000-0000-0000-0000-0000-00"));
     CHECK(!chq_code_parse("0000-0000-0000-0000-0000-0000-01", k2));                    // spare bits set
     CHECK(!chq_code_parse("0000-0000-0000-0000-0000-0000-0U", k2));
+    // ^L: the team's names for its status buttons; S1-S3 are statuses like any other
+    CHECK(chq_parse("^S S2", &m) && m.st == ST_S2);
+    CHECK(chq_parse("^A 4 S3 1.5,2.5", &m) && m.st == ST_S3);
+    CHECK(chq_parse("^L SAFE|EN ROUTE|AT CP|OUT|STAGING||RTB", &m) && m.type == CQ_LABELS && !strcmp(m.labels[1], "EN ROUTE") && !m.labels[5][0] && !strcmp(m.labels[6], "RTB"));
+    CHECK(!strcmp(chq_st_name(m.labels, ST_MOVE), "EN ROUTE") && !strcmp(chq_st_name(m.labels, ST_HELP), "HELP") && !strcmp(chq_st_name(m.labels, ST_S2), "S2"));
+    CHECK(!strcmp(chq_st_name(NULL, ST_S1), "S1") && !strcmp(chq_st_name(m.labels, 99), "?"));
+    { char o[120]; chq_make_labels(o, sizeof o, m.labels); CHECK(!strcmp(o, "^L SAFE|EN ROUTE|AT CP|OUT|STAGING||RTB"));
+      char d[160]; chq_describe(&m, d, sizeof d); CHECK(!strcmp(d, "[Chasqui] Status buttons: OK=SAFE MOVE=EN ROUTE RALLY=AT CP OUT=OUT S1=STAGING S3=RTB")); }
+    CHECK(chq_parse("^L ||||||", &m) && m.type == CQ_LABELS && !m.labels[0][0]);
+    CHECK(!chq_parse("^L a|b|c|d|e|f", &m));                // 6 names
+    CHECK(!chq_parse("^L a|b|c|d|e|f|g|h", &m));            // 8
+    CHECK(!chq_parse("^L ABCDEFGHIJK|b|c|d|e|f|g", &m));     // 11 characters
+    CHECK(!chq_parse("^L  A|b|c|d|e|f|g", &m) && !chq_parse("^L A |b|c|d|e|f|g", &m)); // spaces at the ends
+    CHECK(!chq_parse("^L A\x01|b|c|d|e|f|g", &m) && !chq_parse("^L \xC3\xA9|b|c|d|e|f|g", &m)); // control, non-ASCII
+    CHECK(!chq_parse("^L ", &m) && !chq_parse("^L", &m));
     srand(4);
     for (int r = 0; r < 200000; r++) {                                                  // junk never crashes (ASan)
         char j[160]; int n = rand() % 159; for (int i = 0; i < n; i++) j[i] = (char)(rand() % 256 ?: 1); j[n] = 0;
-        if (n > 2 && rand() % 2) { j[0] = '^'; j[1] = "PSHRAMTX"[rand() % 8]; j[2] = ' '; }
+        if (n > 2 && rand() % 2) { j[0] = '^'; j[1] = "PSHRAMTXL"[rand() % 9]; j[2] = ' '; }
         if (chq_parse(j, &m)) { CHECK(m.type != CQ_NONE); CHECK(strlen(m.note) < sizeof m.note); char d[160]; chq_describe(&m, d, sizeof d); CHECK(strlen(d) < sizeof d); }
     }
     printf(fails ? "chasqui: %d FAILED\n" : "chasqui: all passed\n", fails);

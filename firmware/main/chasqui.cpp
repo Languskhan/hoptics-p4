@@ -35,7 +35,7 @@ static chq_runner_t *s_r; static int s_nr;
 static chq_mark_t s_m[CHQ_MARKS]; static int s_nm;
 static chq_log_t *s_lg; static int s_lh, s_ln;
 static uint32_t s_last_id, s_last_send_ms, s_last_roll_ms, s_last_pos_ms, s_last_beacon_ms;
-static bool s_marks_dirty;
+static bool s_marks_dirty, s_labels_due;
 static char s_left[24];                                    // a team left since the restart (its channel is still there)
 static hx_msg_t *s_mb;
 
@@ -66,6 +66,7 @@ static void save_team(void) {
     if (s.on) { nvs_set_str(h, "team", s.team); nvs_set_blob(h, "key", s_key, 16); }
     else { nvs_erase_key(h, "team"); nvs_erase_key(h, "key"); nvs_erase_key(h, "marks"); }
     nvs_set_u8(h, "bcn", s.beacon_min); nvs_set_u8(h, "st", s.my_st);
+    char l[96]; chq_make_labels(l, sizeof l, s.labels); nvs_set_str(h, "labels", l + 3);   // "name|name|..."
     nvs_commit(h); nvs_close(h);
 }
 static void save_marks(void) {
@@ -80,6 +81,12 @@ static void load(void) {
     uint8_t v;
     if (nvs_get_u8(h, "bcn", &v) == ESP_OK && (v == 0 || v == 5 || v == 10 || v == 15)) s.beacon_min = v;
     if (nvs_get_u8(h, "st", &v) == ESP_OK && v < ST_N) s.my_st = v;
+    char lb[96]; size_t ln = sizeof lb;
+    if (s.on && nvs_get_str(h, "labels", lb, &ln) == ESP_OK) {             // checked as if it came off the air
+        char line[104]; snprintf(line, sizeof line, "^L %s", lb); chq_msg_t m;
+        if (chq_parse(line, &m) && m.type == CQ_LABELS) memcpy(s.labels, m.labels, sizeof s.labels);
+    }
+    if (!chq_st_offered(s.my_st) && s.my_st != ST_HELP) s.my_st = ST_OK;
     size_t mb = sizeof s_m;
     if (s.on && nvs_get_blob(h, "marks", s_m, &mb) == ESP_OK && mb % sizeof(chq_mark_t) == 0) {
         int c = (int)(mb / sizeof(chq_mark_t)), o = 0;
@@ -138,10 +145,10 @@ static void apply(const char *who, const hx_msg_t *msg, const chq_msg_t *m) {
     if (m->has_pos && m->type != CQ_MARK) { r->has_pos = true; r->lat = m->lat; r->lon = m->lon; r->t_pos = t; }
     char ll[32] = ""; if (m->has_pos) chq_ll(ll, sizeof ll, m->lat, m->lon);
     switch (m->type) {
-    case CQ_POS: r->st = m->st; r->help = m->st == ST_HELP; log_add(LG_POS, who, "Position %s, %s", ll, CHQ_ST[m->st]); break;
+    case CQ_POS: r->st = m->st; r->help = m->st == ST_HELP; log_add(LG_POS, who, "Position %s, %s", ll, chq_st_name(s.labels, m->st)); break;
     case CQ_STAT:
         r->st = m->st; r->help = m->st == ST_HELP; strlcpy(r->note, m->note, sizeof r->note);
-        log_add(LG_STAT, who, "Status %s%s%s", CHQ_ST[m->st], m->note[0] ? ": " : "", m->note); break;
+        log_add(LG_STAT, who, "Status %s%s%s", chq_st_name(s.labels, m->st), m->note[0] ? ": " : "", m->note); break;
     case CQ_HELP:
         r->st = ST_HELP; r->help = true; strlcpy(r->note, m->note, sizeof r->note); s.help_n++;
         log_add(LG_HELP, who, "NEEDS HELP%s%s%s%s", ll[0] ? " at " : " (no position)", ll, m->note[0] ? ": " : "", m->note);
@@ -149,10 +156,11 @@ static void apply(const char *who, const hx_msg_t *msg, const chq_msg_t *m) {
     case CQ_ROLL: log_add(LG_ROLL, who, "Roll call #%u", m->seq); break;   // another command post: noted only
     case CQ_ANS:
         r->st = m->st; r->help = m->st == ST_HELP; r->ans_seq = m->seq;
-        log_add(LG_ANS, who, "Answered roll call #%u: %s", m->seq, CHQ_ST[m->st]); break;
+        log_add(LG_ANS, who, "Answered roll call #%u: %s", m->seq, chq_st_name(s.labels, m->st)); break;
     case CQ_MARK: mark_put(who, m->id, m->kind, m->lat, m->lon, m->note, false); log_add(LG_MARK, who, "Marker %s %s%s%s", CHQ_MK[m->kind], ll, m->note[0] ? " " : "", m->note); break;
     case CQ_UNMARK: mark_del(who, m->id); log_add(LG_MARK, who, "Removed a marker"); break;
     case CQ_REPORT: log_add(LG_REPORT, who, "%s report: %s", CHQ_RP[m->kind], m->note); break;
+    case CQ_LABELS: log_add(LG_TEAM, who, "Sent status button names: ignored (this console sets them)"); break;
     }
     bump();
 }
@@ -205,14 +213,17 @@ extern "C" bool chq_send_pos(char *err, size_t en) {
     chq_runner_t *r = me(); if (r) { r->has_pos = true; r->lat = la; r->lon = lo; r->t_pos = r->t_seen = now_unix(); r->st = s.my_st; }
     log_add(LG_POS, "You", "Shared position"); return true;
 }
+extern "C" bool chq_st_offered(int st) {
+    return st >= 0 && st < ST_N && st != ST_HELP && (st < ST_S1 || chq_st_name(s.labels, st) != CHQ_ST[st]);
+}
 extern "C" bool chq_set_status(int st, const char *note, char *err, size_t en) {
-    if (st < 0 || st >= ST_N) return false;
+    if (st != ST_HELP && !chq_st_offered(st)) { say(err, en, "Not a status"); return false; }
     if (!can_send(err, en)) return false;
     char b[96]; chq_make_stat(b, sizeof b, st, note);
     if (!send(b, err, en)) return false;
     s.my_st = (uint8_t)st; save_team();
     chq_runner_t *r = me(); if (r) { r->st = (uint8_t)st; r->help = st == ST_HELP; r->t_seen = now_unix(); }
-    log_add(LG_STAT, "You", "Status %s", CHQ_ST[st]); return true;
+    log_add(LG_STAT, "You", "Status %s", chq_st_name(s.labels, st)); return true;
 }
 extern "C" bool chq_help(const char *note, char *err, size_t en) {
     if (!can_send(err, en)) return false;
@@ -230,6 +241,7 @@ extern "C" bool chq_roll(char *err, size_t en) {
     char b[24]; chq_make_roll(b, sizeof b, seq);
     if (!send(b, err, en)) return false;
     s.roll_seq = seq; s.roll_t = now_unix(); s_last_roll_ms = ms();
+    for (int i = 0; i < CHQ_LABELS; i++) if (s.labels[i][0]) s_labels_due = true;   // the names follow, 3 s later
     log_add(LG_ROLL, "You", "Roll call #%u", seq); return true;
 }
 extern "C" bool chq_mark(int kind, double la, double lo, const char *label, char *err, size_t en) {
@@ -263,6 +275,22 @@ extern "C" bool chq_report(int kind, const char *text, char *err, size_t en) {
     if (!send(b, err, en)) return false;
     log_add(LG_REPORT, "You", "%s report sent", CHQ_RP[kind]); return true;
 }
+extern "C" bool chq_set_labels(const char labels[CHQ_LABELS][CHQ_LABEL + 1], char *err, size_t en) {
+    char b[104]; chq_msg_t m;
+    chq_make_labels(b, sizeof b, labels);
+    if (!chq_parse(b, &m) || m.type != CQ_LABELS) { say(err, en, "Names: up to 10 letters, numbers or spaces each, no |"); return false; }
+    if (!can_send(err, en)) return false;
+    if (!send(b, err, en)) return false;
+    memcpy(s.labels, m.labels, sizeof s.labels); s_labels_due = false;
+    if (!chq_st_offered(s.my_st) && s.my_st != ST_HELP) s.my_st = ST_OK;
+    save_team(); log_add(LG_TEAM, "You", "Sent the status button names"); bump();
+    return true;
+}
+extern "C" bool chq_send_labels(char *err, size_t en) {
+    char b[104]; chq_make_labels(b, sizeof b, s.labels);
+    if (!can_send(err, en) || !send(b, err, en)) return false;
+    s_labels_due = false; log_add(LG_TEAM, "You", "Sent the status button names again"); return true;
+}
 extern "C" void chq_set_beacon(uint8_t m) { if (m == 0 || m == 5 || m == 10 || m == 15) { s.beacon_min = m; save_team(); s_last_beacon_ms = ms(); bump(); } }
 
 // ---------------- team ----------------
@@ -281,7 +309,8 @@ static bool begin(const char *team, const uint8_t key[16], char *err, size_t en)
     if (!name_ok(team, err, en)) return false;
     if (!hx_cmd_add_private(team, key)) { say(err, en, "Radio busy: try again"); return false; }
     strlcpy(s.team, team, sizeof s.team); memcpy(s_key, key, 16); s.on = true; s.chan = -1; s.my_st = ST_OK;
-    s_nr = 0; s_nm = 0; s.roll_seq = 0; s.roll_t = 0; save_team(); save_marks();
+    s_nr = 0; s_nm = 0; s.roll_seq = 0; s.roll_t = 0; memset(s.labels, 0, sizeof s.labels); s_labels_due = false;
+    save_team(); save_marks();
     log_add(LG_TEAM, "You", "Team \"%s\" set up on this console", team); bump();
     return true;
 }
@@ -300,6 +329,7 @@ extern "C" void chq_leave(void) {
     log_add(LG_TEAM, "You", "Left team \"%s\"", s.team);
     mbedtls_platform_zeroize(s_key, sizeof s_key);
     s.on = false; s.team[0] = 0; s.chan = -1; s_nr = 0; s_nm = 0; s.beacon_min = 0;
+    memset(s.labels, 0, sizeof s.labels); s_labels_due = false;
     save_team(); bump();
 }
 extern "C" bool chq_code(char out[34], char hex[33]) {
@@ -336,6 +366,8 @@ extern "C" void chq_tick(void) {
     if (s.on) find_chan();
     poll_msgs();
     if (s_marks_dirty) save_marks();
+    // the names after a roll call: once the 3 s gap allows (a tap started it: the roll call)
+    if (s_labels_due && s.on && s.chan >= 0) { char e[8]; if (can_send(e, sizeof e)) chq_send_labels(e, sizeof e); }
     // the beacon: only if switched on; 5+ minutes apart, twice that while the channel is busy (> 25 %)
     if (s.on && s.beacon_min && s.chan >= 0) {
         hx_status_t st; hx_get_status(&st);

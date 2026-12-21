@@ -36,3 +36,22 @@ wait 300
 expect_text Drop a marker
 shot chq_marker
 close
+# the team's names for the status buttons: set here, sent to the team; S1 shows once named, in a second row
+page chasqui
+tap 426 88
+wait 300
+tap 490 384
+wait 300
+expect_text Status button names
+shot chq_labels
+tap 300 180
+type SAFE
+tap 552 234
+type STAGING
+tap 552 76
+wait 500
+expect_toast Names sent to the team
+expect_text SAFE
+expect_text STAGING
+wait 4000
+shot chq_labels_team
