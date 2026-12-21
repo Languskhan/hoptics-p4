@@ -37,7 +37,8 @@ typedef struct {
     uint8_t beacon_min;          // 0 = off
     uint16_t roll_seq; uint32_t roll_t;   // last roll call we sent (0 = none)
     uint32_t help_n;             // HELP calls received (changes = new alarm)
-    char labels[CHQ_LABELS][CHQ_LABEL + 1]; // the team's names for the status buttons (chq_st_name), set here only
+    char labels[CHQ_LABELS][CHQ_LABEL + 1]; // the team's names for the status buttons (chq_st_name)
+    bool own;                    // this console created the team: it sets the button names. Joined: it takes them from the team
     uint32_t ver;                // changes when anything here or in the lists changes
 } chq_state_t;
 

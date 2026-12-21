@@ -65,7 +65,7 @@ static void save_team(void) {
     nvs_handle_t h; if (nvs_open("hxchq", NVS_READWRITE, &h) != ESP_OK) return;
     if (s.on) { nvs_set_str(h, "team", s.team); nvs_set_blob(h, "key", s_key, 16); }
     else { nvs_erase_key(h, "team"); nvs_erase_key(h, "key"); nvs_erase_key(h, "marks"); }
-    nvs_set_u8(h, "bcn", s.beacon_min); nvs_set_u8(h, "st", s.my_st);
+    nvs_set_u8(h, "bcn", s.beacon_min); nvs_set_u8(h, "st", s.my_st); nvs_set_u8(h, "own", s.own ? 1 : 0);
     char l[96]; chq_make_labels(l, sizeof l, s.labels); nvs_set_str(h, "labels", l + 3);   // "name|name|..."
     nvs_commit(h); nvs_close(h);
 }
@@ -81,6 +81,7 @@ static void load(void) {
     uint8_t v;
     if (nvs_get_u8(h, "bcn", &v) == ESP_OK && (v == 0 || v == 5 || v == 10 || v == 15)) s.beacon_min = v;
     if (nvs_get_u8(h, "st", &v) == ESP_OK && v < ST_N) s.my_st = v;
+    s.own = nvs_get_u8(h, "own", &v) != ESP_OK || v != 0;               // teams from before 0.5.2: this console made them
     char lb[96]; size_t ln = sizeof lb;
     if (s.on && nvs_get_str(h, "labels", lb, &ln) == ESP_OK) {             // checked as if it came off the air
         char line[104]; snprintf(line, sizeof line, "^L %s", lb); chq_msg_t m;
@@ -160,7 +161,11 @@ static void apply(const char *who, const hx_msg_t *msg, const chq_msg_t *m) {
     case CQ_MARK: mark_put(who, m->id, m->kind, m->lat, m->lon, m->note, false); log_add(LG_MARK, who, "Marker %s %s%s%s", CHQ_MK[m->kind], ll, m->note[0] ? " " : "", m->note); break;
     case CQ_UNMARK: mark_del(who, m->id); log_add(LG_MARK, who, "Removed a marker"); break;
     case CQ_REPORT: log_add(LG_REPORT, who, "%s report: %s", CHQ_RP[m->kind], m->note); break;
-    case CQ_LABELS: log_add(LG_TEAM, who, "Sent status button names: ignored (this console sets them)"); break;
+    case CQ_LABELS:                                                      // only the team's creator sets them (Scope does the same)
+        if (s.own) { log_add(LG_TEAM, who, "Sent status button names: ignored (this console sets them)"); break; }
+        memcpy(s.labels, m->labels, sizeof s.labels);
+        if (!chq_st_offered(s.my_st) && s.my_st != ST_HELP) s.my_st = ST_OK;
+        save_team(); log_add(LG_TEAM, who, "Status button names from the command post"); break;
     }
     bump();
 }
@@ -241,7 +246,7 @@ extern "C" bool chq_roll(char *err, size_t en) {
     char b[24]; chq_make_roll(b, sizeof b, seq);
     if (!send(b, err, en)) return false;
     s.roll_seq = seq; s.roll_t = now_unix(); s_last_roll_ms = ms();
-    for (int i = 0; i < CHQ_LABELS; i++) if (s.labels[i][0]) s_labels_due = true;   // the names follow, 3 s later
+    if (s.own) for (int i = 0; i < CHQ_LABELS; i++) if (s.labels[i][0]) s_labels_due = true;   // the names follow, 3 s later
     log_add(LG_ROLL, "You", "Roll call #%u", seq); return true;
 }
 extern "C" bool chq_mark(int kind, double la, double lo, const char *label, char *err, size_t en) {
@@ -276,6 +281,7 @@ extern "C" bool chq_report(int kind, const char *text, char *err, size_t en) {
     log_add(LG_REPORT, "You", "%s report sent", CHQ_RP[kind]); return true;
 }
 extern "C" bool chq_set_labels(const char labels[CHQ_LABELS][CHQ_LABEL + 1], char *err, size_t en) {
+    if (!s.own) { say(err, en, "The command post that created the team sets the names"); return false; }
     char b[104]; chq_msg_t m;
     chq_make_labels(b, sizeof b, labels);
     if (!chq_parse(b, &m) || m.type != CQ_LABELS) { say(err, en, "Names: up to 10 letters, numbers or spaces each, no |"); return false; }
@@ -287,6 +293,7 @@ extern "C" bool chq_set_labels(const char labels[CHQ_LABELS][CHQ_LABEL + 1], cha
     return true;
 }
 extern "C" bool chq_send_labels(char *err, size_t en) {
+    if (!s.own) { say(err, en, "The command post that created the team sets the names"); return false; }
     char b[104]; chq_make_labels(b, sizeof b, s.labels);
     if (!can_send(err, en) || !send(b, err, en)) return false;
     s_labels_due = false; log_add(LG_TEAM, "You", "Sent the status button names again"); return true;
@@ -304,11 +311,11 @@ static bool name_ok(const char *t, char *err, size_t en) {
     if (c >= HX_UI_CHANNELS && strcmp(t, s_left)) { say(err, en, "All channel slots are used: remove one first"); return false; }
     return true;
 }
-static bool begin(const char *team, const uint8_t key[16], char *err, size_t en) {
+static bool begin(const char *team, const uint8_t key[16], bool own, char *err, size_t en) {
     if (s.on) { say(err, en, "Leave the current team first"); return false; }
     if (!name_ok(team, err, en)) return false;
     if (!hx_cmd_add_private(team, key)) { say(err, en, "Radio busy: try again"); return false; }
-    strlcpy(s.team, team, sizeof s.team); memcpy(s_key, key, 16); s.on = true; s.chan = -1; s.my_st = ST_OK;
+    strlcpy(s.team, team, sizeof s.team); memcpy(s_key, key, 16); s.on = true; s.own = own; s.chan = -1; s.my_st = ST_OK;
     s_nr = 0; s_nm = 0; s.roll_seq = 0; s.roll_t = 0; memset(s.labels, 0, sizeof s.labels); s_labels_due = false;
     save_team(); save_marks();
     log_add(LG_TEAM, "You", "Team \"%s\" set up on this console", team); bump();
@@ -316,12 +323,12 @@ static bool begin(const char *team, const uint8_t key[16], char *err, size_t en)
 }
 extern "C" bool chq_create(const char *team, char *err, size_t en) {
     uint8_t k[16]; esp_fill_random(k, sizeof k);
-    bool ok = begin(team, k, err, en); mbedtls_platform_zeroize(k, sizeof k); return ok;
+    bool ok = begin(team, k, true, err, en); mbedtls_platform_zeroize(k, sizeof k); return ok;
 }
 extern "C" bool chq_join(const char *team, const char *code, char *err, size_t en) {
     uint8_t k[16];
     if (!chq_code_parse(code, k)) { say(err, en, "That isn't a team code (26 characters, like 7QK2-...)"); return false; }
-    bool ok = begin(team, k, err, en); mbedtls_platform_zeroize(k, sizeof k); return ok;
+    bool ok = begin(team, k, false, err, en); mbedtls_platform_zeroize(k, sizeof k); return ok;
 }
 extern "C" void chq_leave(void) {
     if (!s.on) return;
