@@ -10,12 +10,15 @@
 #include <stdlib.h>
 #include <time.h>
 #include <stdarg.h>
+#include <math.h>
 #include <sys/stat.h>
 #include "esp_attr.h"
 #include "esp_timer.h"
 #include "esp_random.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
 #include "nvs.h"
 #include "mbedtls/platform_util.h"
 #include "node.h"
@@ -54,6 +57,13 @@ static uint32_t s_last_auto_ms; static bool s_last_was_auto;   // queued lines g
 static uint32_t s_last_cfg_ms, s_last_reroll_ms;
 #define CFG_GAP_MS 600000                                   // the team's settings again for a newcomer: 10 minutes apart
 #define REROLL_GAP_MS 30000
+// the web dashboard's copy and queue (shared with the web server's task: s_wlock)
+#define WJSON_CAP 40960
+#define WQ 6
+static SemaphoreHandle_t s_wlock;
+static char *s_wjson, *s_wbuild; static size_t s_wlen; static uint32_t s_wver, s_wat;
+static chq_wcmd_t s_wq[WQ]; static int s_wqh, s_wqn;
+static char s_wmsg[96]; static uint32_t s_wmsg_n;
 
 static uint32_t ms(void) { return (uint32_t)(esp_timer_get_time() / 1000); }
 static uint32_t now_unix(void) { hx_status_t st; hx_get_status(&st); return st.clock_set ? st.clock : 0; }
@@ -463,6 +473,119 @@ extern "C" void chq_set_role(const char *name, uint8_t role) {
     save_v2(); bump();
 }
 
+// ---------------- the web dashboard ----------------
+typedef struct { char *b; size_t n, o; } wj_t;
+static void wp(wj_t *j, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
+static void wp(wj_t *j, const char *fmt, ...) {
+    if (j->o + 1 >= j->n) return;
+    va_list a; va_start(a, fmt); int k = vsnprintf(j->b + j->o, j->n - j->o, fmt, a); va_end(a);
+    if (k > 0) j->o += (size_t)k < j->n - j->o ? (size_t)k : j->n - j->o - 1;
+}
+static void ws(wj_t *j, const char *t) {                                  // a JSON string: whole UTF-8 only, escaped
+    char c[160]; chq_clean(t ? t : "", c, sizeof c);
+    wp(j, "\"");
+    for (const unsigned char *p = (const unsigned char *)c; *p; p++) {
+        if (*p == '"' || *p == '\\') wp(j, "\\%c", *p);
+        else if (*p < 0x20 || *p == '<' || *p == '>' || *p == '&') wp(j, "\\u%04x", *p);   // never markup, even by mistake
+        else wp(j, "%c", *p);
+    }
+    wp(j, "\"");
+}
+static inline double fin(double x) { return isfinite(x) ? x : 0; }
+static void web_build(void) {
+    if (!s_wbuild || !s_wlock) return;
+    wj_t j = {s_wbuild, WJSON_CAP, 0}; s_wbuild[0] = 0;
+    wp(&j, "{\"on\":%s,\"team\":", s.on ? "true" : "false"); ws(&j, s.on ? s.team : "");
+    wp(&j, ",\"chan\":%s,\"now\":%lu,\"my\":%u,\"beacon\":%u,\"help_n\":%lu,\"msg_n\":%lu,\"msg\":", s.chan >= 0 ? "true" : "false",
+       (unsigned long)now_unix(), s.my_st, s.beacon_min, (unsigned long)s.help_n, (unsigned long)s_wmsg_n);
+    ws(&j, s_wmsg);
+    double la, lo; bool mp = my_pos(&la, &lo);
+    if (mp) wp(&j, ",\"pos\":[%.5f,%.5f]", fin(la), fin(lo)); else wp(&j, ",\"pos\":null");
+    wp(&j, ",\"labels\":["); for (int i = 0; i < CHQ_LABELS; i++) { wp(&j, i ? "," : ""); ws(&j, s_lbl[i]); }
+    wp(&j, "],\"st\":["); for (int i = 0; i < ST_N; i++) { wp(&j, i ? "," : ""); ws(&j, chq_st_label(i)); }
+    wp(&j, "],\"quick\":["); for (int i = 0; i < s_nq; i++) { wp(&j, i ? ",[" : "["); ws(&j, s_q[i].key); wp(&j, ","); ws(&j, s_q[i].text); wp(&j, "]"); }
+    int answered = 0, team = 0;
+    for (int i = 0; i < s_nr; i++) if (!s_r[i].me) { team++; if (s.roll_seq && s_r[i].ans_seq == s.roll_seq) answered++; }
+    wp(&j, "],\"roll\":{\"seq\":%u,\"t\":%lu,\"answered\":%d,\"total\":%d},\"runners\":[", s.roll_seq, (unsigned long)s.roll_t, answered, team);
+    static chq_runner_t rr[CHQ_RUNNERS]; int n = chq_runners(rr, CHQ_RUNNERS);
+    for (int i = 0; i < n; i++) {
+        const chq_runner_t *u = &rr[i];
+        wp(&j, i ? ",{\"n\":" : "{\"n\":"); ws(&j, u->name);
+        wp(&j, ",\"st\":%u,\"help\":%s,\"me\":%s,\"ts\":%lu,\"tp\":%lu,\"hops\":%u,\"role\":%u,\"acked\":%s,\"ans\":%s,\"note\":",
+           u->st < ST_N ? u->st : 0, u->help ? "true" : "false", u->me ? "true" : "false", (unsigned long)u->t_seen, (unsigned long)u->t_pos, u->hops,
+           u->role < CHR_N ? u->role : 0, u->acked ? "true" : "false", s.roll_seq && u->ans_seq == s.roll_seq ? "true" : "false");
+        ws(&j, u->note); wp(&j, ",\"by\":"); ws(&j, u->by);
+        if (u->has_pos) wp(&j, ",\"pos\":[%.5f,%.5f]}", fin(u->lat), fin(u->lon)); else wp(&j, ",\"pos\":null}");
+    }
+    wp(&j, "],\"marks\":[");
+    for (int i = 0; i < s_nm; i++) {
+        const chq_mark_t *m = &s_m[i];
+        wp(&j, i ? ",{\"o\":" : "{\"o\":"); ws(&j, m->owner); wp(&j, ",\"id\":"); ws(&j, m->id); wp(&j, ",\"l\":"); ws(&j, m->label);
+        wp(&j, ",\"k\":%u,\"mine\":%s,\"pos\":[%.5f,%.5f]}", m->kind < MK_N ? m->kind : MK_NOTE, m->mine ? "true" : "false", fin(m->lat), fin(m->lon));
+    }
+    wp(&j, "],\"log\":[");
+    for (int i = 0; i < s_ln && i < 60; i++) {
+        const chq_log_t *e = &s_lg[(s_lh - 1 - i + CHQ_LOG) % CHQ_LOG];
+        wp(&j, i ? ",{\"t\":%lu,\"k\":%u,\"w\":" : "{\"t\":%lu,\"k\":%u,\"w\":", (unsigned long)e->t, e->kind); ws(&j, e->who); wp(&j, ",\"x\":"); ws(&j, e->text); wp(&j, "}");
+    }
+    wp(&j, "]}");
+    if (j.o + 2 >= WJSON_CAP) return;                                    // cut short: keep the last whole copy
+    xSemaphoreTake(s_wlock, portMAX_DELAY);
+    char *t = s_wjson; s_wjson = s_wbuild; s_wbuild = t; s_wlen = j.o;
+    xSemaphoreGive(s_wlock);
+}
+extern "C" size_t chq_web_json(char *out, size_t cap) {
+    if (!s_wlock) return 0;
+    xSemaphoreTake(s_wlock, portMAX_DELAY);
+    size_t n = s_wjson && s_wlen && s_wlen < cap ? s_wlen : 0;
+    if (n) { memcpy(out, s_wjson, n); out[n] = 0; }
+    xSemaphoreGive(s_wlock);
+    return n;
+}
+extern "C" bool chq_web_post(const chq_wcmd_t *c) {
+    if (!s_wlock || !c) return false;
+    xSemaphoreTake(s_wlock, portMAX_DELAY);
+    bool ok = s_wqn < WQ;
+    if (ok) { chq_wcmd_t *d = &s_wq[(s_wqh + s_wqn) % WQ]; *d = *c; d->a[sizeof d->a - 1] = 0; d->s[sizeof d->s - 1] = 0; s_wqn++; }
+    xSemaphoreGive(s_wlock);
+    return ok;
+}
+static void web_result(bool ok, const char *okt, const char *err) {
+    snprintf(s_wmsg, sizeof s_wmsg, "%s", ok ? okt : (err && err[0] ? err : "Couldn't do that")); s_wmsg_n++; bump();
+}
+static void web_run(void) {                                               // one queued action per tick
+    chq_wcmd_t c; bool have = false;
+    xSemaphoreTake(s_wlock, portMAX_DELAY);
+    if (s_wqn) { c = s_wq[s_wqh]; s_wqh = (s_wqh + 1) % WQ; s_wqn--; have = true; }
+    xSemaphoreGive(s_wlock);
+    if (!have) return;
+    char err[96] = "", line[360]; chq_msg_t m; bool ok = false;
+    switch (c.op) {
+    case CW_STATUS: ok = c.n >= 0 && c.n < ST_N && c.n != ST_HELP && chq_set_status(c.n, NULL, err, sizeof err); web_result(ok, "Status sent", err); break;
+    case CW_HELP: ok = chq_help(c.s, err, sizeof err); web_result(ok, "NEED HELP sent to the team", err); break;
+    case CW_POS: ok = chq_send_pos(err, sizeof err); web_result(ok, "Position shared", err); break;
+    case CW_ROLL: ok = chq_roll(err, sizeof err); web_result(ok, "Roll call sent", err); break;
+    case CW_REROLL: ok = chq_reroll(err, sizeof err); web_result(ok, "Asked again: only those who haven't answered", err); break;
+    case CW_ACK: ok = chq_ack(c.a, err, sizeof err); web_result(ok, "They see that you have their call", err); break;
+    case CW_MARK: ok = chq_mark(c.n, c.lat, c.lon, c.s, err, sizeof err); web_result(ok, "Marker sent to the team", err); break;
+    case CW_UNMARK: ok = chq_unmark(c.a, err, sizeof err); web_result(ok, "Marker removed", err); break;
+    case CW_ROLE: if (c.n >= 0 && c.n < CHR_N && runner(c.a, false)) { chq_set_role(c.a, (uint8_t)c.n); ok = true; } web_result(ok, "Role saved", "Not a runner on this team"); break;
+    case CW_LABELS:
+        snprintf(line, sizeof line, "^L %s", c.s);
+        if (chq_parse(line, &m) && m.type == CQ_LABELS) ok = chq_set_labels(m.labels, err, sizeof err);
+        else snprintf(err, sizeof err, "Names: up to 10 letters, numbers or spaces each, no |");
+        web_result(ok, "Status names sent to the team", err); break;
+    case CW_QUICKS: {
+        int t = 1; for (const char *p = c.s; *p; p++) t += *p == '|';
+        snprintf(line, sizeof line, "^U 1/%d %s", t, c.s);
+        if (t <= CHQ_QUICKS && chq_parse(line, &m) && m.type == CQ_QLIST && m.qn == t) ok = chq_set_quicks(m.quick, m.qn, err, sizeof err);
+        else snprintf(err, sizeof err, "Each report: a WORD (A-Z, 0-9, up to 8) and its text (up to 18, no | or =)");
+        web_result(ok, "Quick reports sent to the team", err); break;
+    }
+    default: web_result(false, "", "Unknown action");
+    }
+}
+
 // ---------------- team ----------------
 static bool name_ok(const char *t, char *err, size_t en) {
     size_t n = strlen(t);
@@ -525,6 +648,8 @@ extern "C" void chq_start(void) {
     s_r = (chq_runner_t *)heap_caps_calloc(CHQ_RUNNERS, sizeof(chq_runner_t), MALLOC_CAP_SPIRAM);
     s_lg = (chq_log_t *)heap_caps_calloc(CHQ_LOG, sizeof(chq_log_t), MALLOC_CAP_SPIRAM);
     s_mb = (hx_msg_t *)heap_caps_calloc(MSG_BATCH, sizeof(hx_msg_t), MALLOC_CAP_SPIRAM);
+    s_wjson = (char *)heap_caps_calloc(1, WJSON_CAP, MALLOC_CAP_SPIRAM); s_wbuild = (char *)heap_caps_calloc(1, WJSON_CAP, MALLOC_CAP_SPIRAM);
+    if (s_wjson && s_wbuild) s_wlock = xSemaphoreCreateMutex();
     s.chan = -1; defaults();
     nvs_handle_t h; if (nvs_open("hxlink", NVS_READWRITE, &h) == ESP_OK) { nvs_erase_all(h); nvs_commit(h); nvs_close(h); }   // 0.4.28's Link, now gone
     load(); bump();
@@ -538,6 +663,10 @@ extern "C" void chq_tick(void) {
     if (s.on && s_oqn && s.chan >= 0 && (!s_last_send_ms || ms() - s_last_send_ms >= GAP_MS) && (!s_last_auto_ms || ms() - s_last_auto_ms >= AUTO_GAP_MS)
         && can_send(NULL, 0) && send(s_oq[s_oqh], NULL, 0)) {
         s_oqh = (s_oqh + 1) % OUTQ; s_oqn--; s_last_auto_ms = ms() | 1; s_last_was_auto = true;
+    }
+    if (s_wlock) {                                                        // the web dashboard: its actions, then its copy
+        web_run();
+        if (s.ver != s_wver || ms() - s_wat >= 10000) { s_wver = s.ver; s_wat = ms(); web_build(); }
     }
     // the beacon: only if switched on; 5+ minutes apart, twice that while the channel is busy (> 25 %)
     if (s.on && s.beacon_min && s.chan >= 0) {

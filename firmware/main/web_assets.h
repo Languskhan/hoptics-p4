@@ -21,6 +21,29 @@ static const char WEB_INDEX[] = R"HX(<!doctype html>
   <div class="card"><h3>GPS</h3><pre id="gps"></pre></div>
   <div class="card"><h3>System</h3><pre id="sys"></pre></div>
  </div>
+ <div class="card" id="cq"><h3>Chasqui team</h3>
+  <p id="cq_off">No team on this console. Create or join one on the touch screen (Chasqui page). The team code never leaves the console: it isn't shown or sent here.</p>
+  <div id="cq_on" hidden>
+   <div class="row"><b id="cq_team"></b> <span id="cq_sub" class="dim"></span></div>
+   <div id="cq_help"></div>
+   <div class="row" id="cq_st"></div>
+   <div class="row"><button id="cq_pos" class="b2">Share position</button> <button id="cq_hlp" class="red">NEED HELP</button>
+    <button id="cq_roll" class="b2">Roll call</button> <button id="cq_rr" class="b2" hidden>Ask again</button> <span id="cq_rinfo" class="dim"></span></div>
+   <p id="cq_msg" class="msg"></p>
+   <div class="cqgrid"><div><svg id="cq_map" viewBox="0 0 400 300" role="img" aria-label="Team positions"></svg><p class="dim" id="cq_scale"></p></div>
+    <div><table><thead><tr><th>Runner</th><th>Status</th><th>Heard</th><th>Where</th><th>Role</th></tr></thead><tbody id="cq_r"></tbody></table></div></div>
+   <h3>Markers and reports</h3><table><thead><tr><th>What</th><th>By</th><th>Where</th><th></th></tr></thead><tbody id="cq_m"></tbody></table>
+   <div class="row"><select id="cq_mk"><option value="0">Rally point</option><option value="1">Hazard</option><option value="2">Water</option><option value="3">Medical</option><option value="4">Checkpoint</option><option value="5">Note</option></select>
+    <input id="cq_ml" maxlength="24" placeholder="Label (optional)"> <input id="cq_mla" size="10" placeholder="Lat" inputmode="decimal"> <input id="cq_mlo" size="10" placeholder="Lon" inputmode="decimal"> <button id="cq_mb" class="b2">Drop marker</button></div>
+   <h3>Ops log</h3><table><tbody id="cq_log"></tbody></table>
+   <details id="cq_setup"><summary>Team setup: status names and quick reports</summary>
+    <p class="dim">Names for the team's status buttons (up to 10 letters; empty keeps the word). S1-S3 are extra buttons the handhelds show once named.</p>
+    <div class="row" id="cq_lbl"></div><button id="cq_lsave">Send names to the team</button>
+    <p class="dim">Quick reports: a WORD that goes on the air (A-Z, 0-9, up to 8) and what the button says (up to 18). Empty rows are left out.</p>
+    <div id="cq_qk"></div><button id="cq_qsave">Send quick reports to the team</button> <button id="cq_qdef" class="b2">Back to the usual</button>
+   </details>
+  </div>
+ </div>
  <div class="card"><h3>Firmware update</h3>
   <p>Pick a Hoptics P4 app file (<code>hoptics_p4.bin</code>). After it uploads, someone must tap <b>Install</b> on the device screen. If the new version fails to start, the device goes back to the old one by itself.</p>
   <div id="ob" class="ban" hidden><b id="obt"></b><span id="obs"></span></div>
@@ -76,6 +99,10 @@ table{width:100%;border-collapse:collapse;font:13px ui-monospace,monospace}th,td
 th{color:#7a8a9a}input{background:#0b0f14;color:#d8e1ea;border:1px solid #1f2c3a;border-radius:8px;padding:8px}
 button{background:#22d3ee;color:#0b0f14;border:0;border-radius:8px;padding:8px 14px;font-weight:600;cursor:pointer}
 button:disabled{opacity:.5}progress{width:100%;margin-top:8px}.msg{color:#f59e0b;min-height:1em}p.msg:empty{margin:0;min-height:0}code{color:#22d3ee}.ban{display:flex;flex-direction:column;gap:2px;border:1px solid;border-radius:10px;padding:10px 14px;margin-bottom:10px}.ban b{font-size:17px}.ban span{color:#9fb0c0;font-size:14px}.ban.ok{background:#0f2a1f;border-color:#1f7a4d}.ban.ok b{color:#46e08a}.ban.warn{background:#2a220f;border-color:#8a6a1f}.ban.warn b{color:#f2a93b}.ban.bad{background:#2a1215;border-color:#8a2f3a}.ban.bad b{color:#f87171}.ban.info{background:#0f2230;border-color:#1f5a7a}.ban.info b{color:#22d3ee}a{color:#22d3ee}.row{margin:6px 0;display:flex;gap:10px;flex-wrap:wrap;align-items:center}select{background:#0b0f14;color:#d8e1ea;border:1px solid #1f2c3a;border-radius:8px;padding:8px}
+.dim{color:#7a8a9a;font-size:13px}.red{background:#f87171}.b2{background:#1f2c3a;color:#d8e1ea}.st{background:#1f2c3a;color:#d8e1ea}.st.on{outline:2px solid #22d3ee}
+.cqgrid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.4fr);gap:14px;margin:8px 0}@media(max-width:800px){.cqgrid{grid-template-columns:minmax(0,1fr)}}
+#cq_map{width:100%;background:#0b0f14;border:1px solid #1f2c3a;border-radius:8px}#cq_map text{font:11px system-ui;fill:#d8e1ea}tr.help td{background:#2a1215}
+details{margin-top:12px}summary{cursor:pointer;color:#22d3ee}#cq_lbl label{display:flex;gap:6px;align-items:center;font:12px ui-monospace,monospace;color:#7a8a9a}#cq_qk .row input:first-child{width:9ch}
 )HX";
 
 static const char WEB_JS[] = R"HX('use strict';
@@ -198,5 +225,92 @@ $('sd_up').addEventListener('click',()=>{const f=$('sd_f').files[0];if(!f){$('sd
  x.upload.onprogress=e=>{if(e.lengthComputable)pr.value=Math.round(100*e.loaded/e.total);};
  const done=()=>{pr.hidden=true;$('sd_up').disabled=false;let j={};try{j=JSON.parse(x.responseText);}catch(e){}$('sd_m').textContent=j.msg||(x.status===200?'Saved':'Upload failed ('+x.status+')');sdload();};
  x.onload=done;x.onerror=done;x.send(f);});
-fetch('/api/status',{cache:'no-store'}).then(r=>show(r.ok)).catch(()=>show(false));
+
+// ---------------- Chasqui: the team picture from /api/chq, the command post's actions to it ----------------
+const CQ_COL=['#3BE38A','#4FC3FF','#FFC46B','#FF4D4D','#8A94A6','#9AD1FF','#9AD1FF','#9AD1FF'],CQ_MK=['Rally point','Hazard','Water','Medical','Checkpoint','Note'];
+const CQ_ROLE=['','Lead','Medic','Sweep','Driver'],CQ_TOK=['OK','MOVE','RALLY','OUT','S1','S2','S3'],CQ_ST=['OK','MOVE','RALLY','HELP','OUT','S1','S2','S3'];
+let CQ=null,cqMsg=-1,cqSetup=false;
+async function cq(op,x){const r=await fetch('/api/chq',{method:'POST',headers:{'X-Hoptics':'1','Content-Type':'application/json'},body:JSON.stringify(Object.assign({op},x||{}))}).catch(()=>null);
+ if(!r){$('cq_msg').textContent='No answer from the console';return;}const j=await r.json().catch(()=>({}));if(!r.ok)$('cq_msg').textContent=j.msg||('Error '+r.status);else{$('cq_msg').textContent='Sending...';setTimeout(cload,700);}}
+async function cload(){if($('dash').hidden)return;const r=await fetch('/api/chq',{cache:'no-store'}).catch(()=>null);if(!r||!r.ok)return;const c=await r.json().catch(()=>null);if(!c||typeof c!=='object')return;
+ try{crender(c);}catch(e){$('cq_msg').textContent='Some team data could not be shown';}}
+function el(t,txt,cls){const e=document.createElement(t);if(txt!==undefined)e.textContent=txt;if(cls)e.className=cls;return e;}
+function stName(c,i){return(Array.isArray(c.st)&&typeof c.st[i]==='string'&&c.st[i])||CQ_ST[i]||'?';}
+function km(a,b){const R=6371,r=Math.PI/180,dl=(b[0]-a[0])*r,dn=(b[1]-a[1])*r,x=Math.sin(dl/2)**2+Math.cos(a[0]*r)*Math.cos(b[0]*r)*Math.sin(dn/2)**2;return 2*R*Math.atan2(Math.sqrt(x),Math.sqrt(1-x));}
+function dir(a,b){const r=Math.PI/180,y=Math.sin((b[1]-a[1])*r)*Math.cos(b[0]*r),x=Math.cos(a[0]*r)*Math.sin(b[0]*r)-Math.sin(a[0]*r)*Math.cos(b[0]*r)*Math.cos((b[1]-a[1])*r);
+ return['N','NE','E','SE','S','SW','W','NW'][Math.round(((Math.atan2(y,x)/r)+360)%360/45)%8];}
+function where(c,p){if(!Array.isArray(p))return'no position';const ll=p[0].toFixed(5)+', '+p[1].toFixed(5);if(!Array.isArray(c.pos))return ll;
+ const d=km(c.pos,p);return(d<1?Math.round(d*1000)+' m ':d.toFixed(1)+' km ')+dir(c.pos,p)+' \u00b7 '+ll;}
+function crender(c){CQ=c;
+ $('cq_off').hidden=!!c.on;$('cq_on').hidden=!c.on;if(!c.on)return;
+ const now=c.now||0,age=t=>t&&now?ago(now-t):'-';
+ $('cq_team').textContent=c.team;$('cq_sub').textContent=(c.chan?'':'channel being set up \u00b7 ')+'you: '+stName(c,c.my)+(c.beacon?` \u00b7 beacon every ${c.beacon} min`:'');
+ if(c.msg_n!==cqMsg){cqMsg=c.msg_n;if(c.msg)$('cq_msg').textContent=c.msg;}
+ const R=Array.isArray(c.runners)?c.runners:[];
+ // calls for help
+ const hb=$('cq_help');hb.replaceChildren();
+ for(const u of R)if(u.help&&!u.me){const d=el('div',undefined,'ban bad');d.append(el('b','NEED HELP: '+u.n+(u.note?' ('+u.note+')':'')));
+  let near='',med='';if(Array.isArray(u.pos)){let b1=1e9,b2=1e9;for(const v of R){if(v===u||v.help||v.me||!Array.isArray(v.pos))continue;const d2=km(u.pos,v.pos);
+   if(d2<b1){b1=d2;near=v.n+' '+d2.toFixed(1)+' km';}if(v.role===2&&d2<b2){b2=d2;med=v.n+' '+d2.toFixed(1)+' km';}}}
+  d.append(el('span',`${age(u.ts)} ago \u00b7 ${where(c,u.pos)}`),el('span',(u.acked?'You answered':'Not answered yet')+(u.by?' \u00b7 on the way: '+u.by:'')+(near?' \u00b7 nearest: '+near:'')+(med?' \u00b7 medic: '+med:'')));
+  if(!u.acked){const a=el('button','Answer: we have your call');a.addEventListener('click',()=>cq('ack',{a:u.n}));const w=el('div');w.className='row';w.append(a);d.append(w);}
+  hb.append(d);}
+ // your status
+ const sr=$('cq_st');sr.replaceChildren(el('span','Your status:','dim'));
+ for(const i of [0,1,2,4,5,6,7]){if(i>=5&&!(c.labels&&c.labels[i-1]))continue;const b=el('button',stName(c,i),'st'+(c.my===i?' on':''));b.addEventListener('click',()=>cq('status',{n:i}));sr.append(b);}
+ // roll call
+ const rl=c.roll||{};$('cq_rinfo').textContent=rl.seq?`#${rl.seq}: ${rl.answered}/${rl.total} answered \u00b7 ${age(rl.t)} ago`:'';$('cq_rr').hidden=!(rl.seq&&rl.answered<rl.total);
+ // runners
+ const tb=$('cq_r');tb.replaceChildren();
+ for(const u of R){const tr=el('tr');if(u.help)tr.className='help';const n=el('td');const dot=el('span','\u25cf');dot.style.color=CQ_COL[u.st]||CQ_COL[0];n.append(dot,' '+(u.n||'?')+(u.me?' (this console)':''));
+  const st=el('td',stName(c,u.st)+(u.ans?' \u2713':'')+(u.note?' \u00b7 '+u.note:'')+(u.by?' \u00b7 on the way: '+u.by:''));
+  const rc=el('td');if(!u.me){const s=el('select');CQ_ROLE.forEach((x,i)=>s.add(new Option(x||'-',String(i))));s.value=String(u.role||0);s.addEventListener('change',()=>cq('role',{a:u.n,n:Number(s.value)}));rc.append(s);}
+  tr.append(n,st,el('td',u.me?'-':age(u.ts)+(u.hops?` \u00b7 ${u.hops} hop${u.hops>1?'s':''}`:'')),el('td',u.me?'':where(c,u.pos)),rc);tb.append(tr);}
+ if(!R.length){const tr=el('tr');const td=el('td','No runners heard yet. They show here as their first message arrives.');td.colSpan=5;tr.append(td);tb.append(tr);}
+ // markers
+ const M=Array.isArray(c.marks)?c.marks:[],mb=$('cq_m');mb.replaceChildren();
+ for(const m of M){const tr=el('tr');const x=el('td');if(m.mine){const d=el('button','Remove','b2');d.addEventListener('click',()=>{if(confirm('Remove this marker for the whole team?'))cq('unmark',{a:m.id});});x.append(d);}
+  tr.append(el('td',(CQ_MK[m.k]||'Note')+(m.l?': '+m.l:'')),el('td',m.mine?'you':m.o),el('td',where(c,m.pos)),x);mb.append(tr);}
+ // log
+ const lb=$('cq_log');lb.replaceChildren();
+ for(const e of (Array.isArray(c.log)?c.log:[]).slice(0,40)){const tr=el('tr');const t=e.t?new Date(e.t*1000).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'}):'--:--';
+  const x=el('td',e.x);if(e.k===2)x.style.color='#f87171';else if(e.k===6)x.style.color='#f2a93b';tr.append(el('td',t),el('td',e.w),x);lb.append(tr);}
+ cmap(c,R,M);
+ if(!cqSetup){cqSetup=true;csetup(c);}
+}
+function cmap(c,R,M){const sv=$('cq_map'),NS='http://www.w3.org/2000/svg';sv.replaceChildren();
+ const P=[];if(Array.isArray(c.pos))P.push(c.pos);for(const u of R)if(Array.isArray(u.pos))P.push(u.pos);for(const m of M)if(Array.isArray(m.pos))P.push(m.pos);
+ if(!P.length){const t=document.createElementNS(NS,'text');t.setAttribute('x','20');t.setAttribute('y','150');t.textContent='No positions yet';sv.append(t);$('cq_scale').textContent='';return;}
+ let la0=Math.min(...P.map(p=>p[0])),la1=Math.max(...P.map(p=>p[0])),lo0=Math.min(...P.map(p=>p[1])),lo1=Math.max(...P.map(p=>p[1]));
+ const k=Math.cos((la0+la1)/2*Math.PI/180),span=Math.max((la1-la0),(lo1-lo0)*k*300/400,0.002)*1.25,cla=(la0+la1)/2,clo=(lo0+lo1)/2;
+ const X=p=>200+((p[1]-clo)*k/span)*300,Y=p=>150-((p[0]-cla)/span)*300;
+ const dot=(p,r,col,label,sq)=>{const s=document.createElementNS(NS,sq?'rect':'circle');if(sq){s.setAttribute('x',X(p)-r);s.setAttribute('y',Y(p)-r);s.setAttribute('width',2*r);s.setAttribute('height',2*r);}
+  else{s.setAttribute('cx',X(p));s.setAttribute('cy',Y(p));s.setAttribute('r',r);}s.setAttribute('fill',col);sv.append(s);
+  if(label){const t=document.createElementNS(NS,'text');t.setAttribute('x',X(p)+r+3);t.setAttribute('y',Y(p)+4);t.textContent=label;sv.append(t);}};
+ for(const m of M)if(Array.isArray(m.pos))dot(m.pos,4,'#C79BFF',(CQ_MK[m.k]||'')[0]+(m.l?' '+m.l:''),true);
+ if(Array.isArray(c.pos))dot(c.pos,6,'#FFD9A8','Console',true);
+ for(const u of R)if(!u.me&&Array.isArray(u.pos)){dot(u.pos,u.help?8:6,CQ_COL[u.st]||CQ_COL[0],u.n);}
+ const kmw=span*111*400/300;$('cq_scale').textContent=`About ${kmw<1?Math.round(kmw*1000)+' m':kmw.toFixed(1)+' km'} across, north up. No map tiles here: open the console's Map for the ground.`;}
+function csetup(c){const L=$('cq_lbl');L.replaceChildren();
+ CQ_TOK.forEach((t,i)=>{const l=el('label',t);const x=el('input');x.maxLength=10;x.size=10;x.id='cq_l'+i;x.value=(c.labels&&c.labels[i])||'';x.placeholder=t;l.append(x);L.append(l);});
+ const Q=$('cq_qk');Q.replaceChildren();const q=Array.isArray(c.quick)?c.quick:[];
+ for(let i=0;i<8;i++){const r=el('div');r.className='row';const k=el('input');k.maxLength=8;k.id='cq_k'+i;k.placeholder='WORD';k.value=q[i]?q[i][0]:'';
+  const t=el('input');t.maxLength=18;t.size=22;t.id='cq_t'+i;t.placeholder='Button text';t.value=q[i]?q[i][1]:'';r.append(k,t);Q.append(r);}}
+$('cq_pos').addEventListener('click',()=>cq('pos'));
+$('cq_hlp').addEventListener('click',()=>{if(confirm('Send NEED HELP to every runner, with this console\'s position?'))cq('help',{s:''});});
+$('cq_roll').addEventListener('click',()=>cq('roll'));
+$('cq_rr').addEventListener('click',()=>cq('reroll'));
+$('cq_mb').addEventListener('click',()=>{let la=Number($('cq_mla').value),lo=Number($('cq_mlo').value);
+ if(!$('cq_mla').value&&CQ&&Array.isArray(CQ.pos)){la=CQ.pos[0];lo=CQ.pos[1];}
+ if(!isFinite(la)||!isFinite(lo)||Math.abs(la)>90||Math.abs(lo)>180||(!la&&!lo)){$('cq_msg').textContent='Type a latitude and longitude (or leave them empty for the console\'s position)';return;}
+ cq('mark',{n:Number($('cq_mk').value),lat:la,lon:lo,s:$('cq_ml').value});});
+$('cq_lsave').addEventListener('click',()=>{const v=CQ_TOK.map((t,i)=>$('cq_l'+i).value.trim());
+ if(v.some(x=>x.includes('|')||!/^[\x20-\x7e]*$/.test(x))){$('cq_msg').textContent='Names: letters, numbers and spaces, no |';return;}cq('labels',{s:v.join('|')});});
+$('cq_qsave').addEventListener('click',()=>{const v=[];for(let i=0;i<8;i++){const k=$('cq_k'+i).value.trim().toUpperCase(),t=$('cq_t'+i).value.trim();if(!k&&!t)continue;
+  if(!/^[A-Z0-9]{1,8}$/.test(k)||!/^[\x20-\x7e]{1,18}$/.test(t)||/[|=]/.test(t)){$('cq_msg').textContent='Row '+(i+1)+': a WORD of A-Z and 0-9 (up to 8) and its text (up to 18, no | or =)';return;}v.push(k+'='+t);}
+ if(!v.length){$('cq_msg').textContent='At least one quick report';return;}cq('quicks',{s:v.join('|')});});
+$('cq_qdef').addEventListener('click',()=>{const D=[['HERE',"I'm here"],['CP','At checkpoint'],['WATER','Need water'],['MED','Need medic'],['HAZ','Hazard here'],['CLEAR','All clear'],['LATE','Running late'],['RTB','Heading back']];
+ D.forEach((d,i)=>{$('cq_k'+i).value=d[0];$('cq_t'+i).value=d[1];});});
+setInterval(cload,3000);
+fetch('/api/status',{cache:'no-store'}).then(r=>{show(r.ok);if(r.ok)cload();}).catch(()=>show(false));
 )HX";

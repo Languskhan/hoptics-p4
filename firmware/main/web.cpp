@@ -46,6 +46,7 @@
 #include "diag.h"
 #include "repstat.h"   // [R]
 #include "map.h"
+#include "chasqui.h"
 #include "cJSON.h"
 #include "fieldtest_calc.h"   // [FT]
 #include "hw.h"               // [FT] hw_sd_ok
@@ -466,6 +467,50 @@ static esp_err_t h_radio_post(httpd_req_t *r) {
     char out[160]; jb_t j = {out, sizeof out, 0}; out[0] = 0;
     jp(&j, "{\"ok\":%s,\"msg\":", ok ? "true" : "false"); js(&j, ok ? "Retuning now. Saved." : err); jp(&j, "}");
     return send_json(r, ok ? NULL : "400 Bad Request", out);
+}
+
+// Chasqui: the team picture (GET) and the command post's actions (POST). The team code and key are never in either:
+// creating, joining and leaving a team, and showing its code, stay on the touch screen.
+static esp_err_t h_chq_get(httpd_req_t *r) {
+    if (!session_ok(r)) return deny(r);
+    const size_t CAP = 40960;
+    char *b = (char *)heap_caps_malloc(CAP, MALLOC_CAP_SPIRAM);
+    if (!b) return send_json(r, "503 Service Unavailable", "{}");
+    size_t n = chq_web_json(b, CAP);
+    esp_err_t e = n ? send_json(r, NULL, b) : send_json(r, "503 Service Unavailable", "{}");
+    free(b); return e;
+}
+static bool jstr(const cJSON *o, const char *k, char *out, size_t n) {     // a string under n bytes (a missing key: "")
+    const cJSON *v = cJSON_GetObjectItemCaseSensitive(o, k);
+    out[0] = 0;
+    if (!v) return true;
+    if (!cJSON_IsString(v) || !v->valuestring || strlen(v->valuestring) >= n) return false;
+    strlcpy(out, v->valuestring, n); return true;
+}
+static esp_err_t h_chq_post(httpd_req_t *r) {
+    if (!session_ok(r) || !post_ok(r)) return deny(r);
+    if (r->content_len == 0 || r->content_len > 1024) return reply_close(r, "400 Bad Request", "{\"ok\":false,\"msg\":\"Bad request\"}");
+    char body[1025] = {};
+    int got = 0;
+    while (got < (int)r->content_len) { int k = httpd_req_recv(r, body + got, r->content_len - got); if (k <= 0) return ESP_FAIL; got += k; }
+    cJSON *o = cJSON_ParseWithLength(body, r->content_len);
+    if (!cJSON_IsObject(o)) { cJSON_Delete(o); return send_json(r, "400 Bad Request", "{\"ok\":false,\"msg\":\"Bad request\"}"); }
+    static const struct { const char *name; uint8_t op; } OPS[] = {
+        {"status", CW_STATUS}, {"help", CW_HELP}, {"pos", CW_POS}, {"roll", CW_ROLL}, {"reroll", CW_REROLL}, {"ack", CW_ACK},
+        {"mark", CW_MARK}, {"unmark", CW_UNMARK}, {"role", CW_ROLE}, {"labels", CW_LABELS}, {"quicks", CW_QUICKS}};
+    chq_wcmd_t c; memset(&c, 0, sizeof c);
+    char op[12]; bool ok = jstr(o, "op", op, sizeof op);
+    for (size_t i = 0; ok && i < sizeof OPS / sizeof OPS[0]; i++) if (!strcmp(op, OPS[i].name)) c.op = OPS[i].op;
+    ok = ok && c.op && jint(o, "n", 0, 31, &c.n) && jstr(o, "a", c.a, sizeof c.a) && jstr(o, "s", c.s, sizeof c.s);
+    if (ok && c.op == CW_MARK) {
+        const cJSON *la = cJSON_GetObjectItemCaseSensitive(o, "lat"), *lo = cJSON_GetObjectItemCaseSensitive(o, "lon");
+        ok = cJSON_IsNumber(la) && cJSON_IsNumber(lo) && la->valuedouble >= -90 && la->valuedouble <= 90 && lo->valuedouble >= -180 && lo->valuedouble <= 180;
+        if (ok) { c.lat = la->valuedouble; c.lon = lo->valuedouble; }
+    }
+    cJSON_Delete(o);
+    if (!ok) return send_json(r, "400 Bad Request", "{\"ok\":false,\"msg\":\"Bad request\"}");
+    if (!chq_web_post(&c)) return send_json(r, "503 Service Unavailable", "{\"ok\":false,\"msg\":\"The console is busy: try again\"}");
+    return send_json(r, NULL, "{\"ok\":true,\"msg\":\"Sent to the console\"}");
 }
 
 // Diagnostics: /api/tile?src=mem -> raw RGB565 of the centre tile; ?src=sd -> its saved PNG
@@ -895,7 +940,7 @@ extern "C" void web_start(void) {
     httpd_ssl_config_t cf = HTTPD_SSL_CONFIG_DEFAULT();
     cf.servercert = (const uint8_t *)crt; cf.servercert_len = strlen(crt) + 1;
     cf.prvtkey_pem = (const uint8_t *)key; cf.prvtkey_len = strlen(key) + 1;
-    cf.httpd.max_uri_handlers = 21;     // [FT] +2, radio +2, SD files +4
+    cf.httpd.max_uri_handlers = 23;     // [FT] +2, radio +2, SD files +4, Chasqui +2
     cf.httpd.max_open_sockets = 4;
     cf.httpd.lru_purge_enable = true;    // idle connections can't hold every slot; an upload is always the most recent activity
     cf.httpd.stack_size = 12288;
@@ -915,8 +960,9 @@ extern "C" void web_start(void) {
         {"/api/radio", HTTP_GET, h_radio_get, false}, {"/api/radio", HTTP_POST, h_radio_post, true},
         {"/api/sd", HTTP_GET, h_sd_list, false}, {"/api/sd/file", HTTP_GET, h_sd_get, false},
         {"/api/sd/up", HTTP_POST, h_sd_up, true}, {"/api/sd/del", HTTP_POST, h_sd_del, false},
+        {"/api/chq", HTTP_GET, h_chq_get, false}, {"/api/chq", HTTP_POST, h_chq_post, true},
     };
-    static_assert(sizeof U / sizeof U[0] <= 21, "raise max_uri_handlers");
+    static_assert(sizeof U / sizeof U[0] <= 23, "raise max_uri_handlers");
     bool all = true;
     for (size_t i = 0; i < sizeof U / sizeof U[0]; i++) {
         httpd_uri_t u = {}; u.uri = U[i].uri; u.method = U[i].m;
