@@ -20,6 +20,7 @@ typedef struct {
     char name[32];
     uint8_t st;                  // ST_*
     bool has_pos, help, me;      // me: this console
+    bool post;                   // sent a roll call: another command post, not counted as a runner who didn't answer
     double lat, lon;
     uint32_t t_pos, t_seen;      // unix time of the last position, of the last message
     uint16_t ans_seq;            // last roll call answered

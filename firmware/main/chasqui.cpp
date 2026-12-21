@@ -232,7 +232,10 @@ static void apply(const char *who, const hx_msg_t *msg, const chq_msg_t *m) {
         r->st = ST_HELP; r->help = true; strlcpy(r->note, m->note, sizeof r->note); s.help_n++;
         log_add(LG_HELP, who, "NEEDS HELP%s%s%s%s", ll[0] ? " at " : " (no position)", ll, m->note[0] ? ": " : "", m->note);
         tone_event(TE_ALERT); break;
-    case CQ_ROLL: log_add(LG_ROLL, who, m->names[0] ? "Roll call #%u again (%s)" : "Roll call #%u%s", m->seq, m->names); break;   // another command post: noted only
+    case CQ_ROLL:                                                        // another command post (a console, Hoptics Scope): its roll call
+        r->post = true;                                                  // is the one runners answer now, and ours go on from it
+        if (m->seq != s.roll_seq) { s.roll_seq = m->seq; s.roll_t = t; } // "again (names)" keeps the number, so nothing resets
+        log_add(LG_ROLL, who, m->names[0] ? "Roll call #%u again (%s)" : "Roll call #%u%s", m->seq, m->names); break;
     case CQ_ANS:
         r->st = m->st; r->help = m->st == ST_HELP; r->ans_seq = m->seq;
         log_add(LG_ANS, who, "Answered roll call #%u: %s", m->seq, chq_st_label(m->st)); break;
@@ -404,14 +407,14 @@ extern "C" bool chq_ack(const char *name, char *err, size_t en) {
 }
 extern "C" int chq_missing(void) {
     int n = 0; if (!s.roll_seq) return 0;
-    for (int i = 0; i < s_nr; i++) if (!s_r[i].me && s_r[i].ans_seq != s.roll_seq) n++;
+    for (int i = 0; i < s_nr; i++) if (!s_r[i].me && !s_r[i].post && s_r[i].ans_seq != s.roll_seq) n++;
     return n;
 }
 extern "C" bool chq_reroll(char *err, size_t en) {
     if (!s.roll_seq) { say(err, en, "Call a roll call first"); return false; }
     if (s_last_reroll_ms && ms() - s_last_reroll_ms < REROLL_GAP_MS) { say(err, en, "Asked again a moment ago"); return false; }
     const char *names[CHQ_RUNNERS]; int n = 0;
-    for (int i = 0; i < s_nr; i++) if (!s_r[i].me && s_r[i].ans_seq != s.roll_seq) names[n++] = s_r[i].name;
+    for (int i = 0; i < s_nr; i++) if (!s_r[i].me && !s_r[i].post && s_r[i].ans_seq != s.roll_seq) names[n++] = s_r[i].name;
     if (!n) { say(err, en, "Everyone has answered"); return false; }
     if (!can_send(err, en)) return false;
     char b[150]; int done = 0; chq_make_reroll(b, sizeof b, s.roll_seq, names, n, &done);
