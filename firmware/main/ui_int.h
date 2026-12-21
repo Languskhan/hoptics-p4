@@ -103,6 +103,7 @@ void show_page(int p);
 void goto_cb(lv_event_t *e);
 void attn_cb(lv_event_t *e);         // opens the page an attention item points at (user data = index in s_attn)
 void advert_cb(lv_event_t *e);
+void advert_btn_register(lv_obj_t *b, bool flood);   // both Radio page advert buttons show the shared wait
 void build_note(lv_obj_t *pg, const char *title, const char *body);
 void pkt_when(char *out, size_t n, const hx_status_t *st, uint32_t age_s);   // packet time: clock time, or "12s ago"
 void pkt_line(char *out, size_t n, const hx_pkt_t *p, const hx_status_t *st, uint64_t now_ms, bool brief);

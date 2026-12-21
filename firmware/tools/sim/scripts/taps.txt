@@ -26,8 +26,9 @@ tap 788 181
 expect_tap noclick
 shot 20_advert_wait
 wait 4000
-tap 876 181                       # zero-hop is held by the same wait
-expect_toast Advert already sent. Next one in 5
+expect_text Wait 52 s             # zero-hop shows the same wait, greyed
+tap 876 181
+expect_tap noclick
 wait 53000
 tap 876 181
 expect_toast zero hop
@@ -47,7 +48,7 @@ shot 24_log_row_edge
 close
 tap 860 533
 close
-expect_clicks 19                  # the second Advert tap hits the greyed button (no click); the held Zero-hop tap counts
+expect_clicks 18                  # the second Advert tap and the held Zero-hop tap hit greyed buttons (no click)
 # ---- top bar, home, chats, alerts, confirm (each tap must do something visible) ----
 page home
 tap 453 25                         # FT chip: opens the field test view
