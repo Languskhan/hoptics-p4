@@ -59,6 +59,7 @@ Each message is one line of plain text on the team channel. MeshCore adds the se
 - **Roll call:** the count of answers shows by the button, and **Ask again** asks only those who haven't answered.
 - **More than one command post** (another console, or Hoptics Scope): the latest roll call, whoever sent it, is the one the answers count against, and the next one goes on from its number. A post that has sent a roll call isn't counted as a runner, asked again or told that it's heard.
 - **Quick reports:** in the ops log and as pins on the Map (Need medic plays the alert tone).
+- **Web dashboard** (signed in, over HTTPS): the **Chasqui team** card shows the same picture and can do what the Chasqui page does, except create, join or leave a team or show its code. `GET /api/chq` is a copy made on the console's UI task whenever something changes (names are escaped, and never the key); `POST /api/chq` (`{"op": "ack", "a": "Diego"}` and the like, with the `X-Hoptics` header) puts the action in a queue of six that the UI task runs with the touch screen's own checks.
 - **Map:** runners show as dots in their status colour; markers show as tags.
 - **NEED HELP:** a call from a runner raises a red banner, plays the alert tone and opens the Chasqui page.
 - **Ops log:** each day's log is also written to `/sd/hoptics/chasqui/YYYYMMDD.log` (UTC, tab-separated).

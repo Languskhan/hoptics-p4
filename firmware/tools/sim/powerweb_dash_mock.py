@@ -54,6 +54,32 @@ def status():
         s["contacts"] = [{"name": "No fields"}, {}]
     return s
 
+def chq():
+    now = 1766361600
+    R = [{"n": "Diego", "st": 3, "help": True, "me": False, "ts": now - 40, "tp": now - 40, "hops": 2, "role": 0, "acked": False, "ans": False,
+          "note": "fell at the ford", "by": "Rosa", "pos": [38.7004, -121.1879]},
+         {"n": "Rosa", "st": 1, "help": False, "me": False, "ts": now - 70, "tp": now - 70, "hops": 1, "role": 2, "acked": False, "ans": True,
+          "note": "", "by": "", "pos": [38.6950, -121.1950]},
+         {"n": "Kai", "st": 0, "help": False, "me": False, "ts": now - 600, "tp": 0, "hops": 3, "role": 3, "acked": False, "ans": False,
+          "note": "Need water", "by": "", "pos": None},
+         {"n": "BLUFFS P4", "st": 0, "help": False, "me": True, "ts": now, "tp": now, "hops": 0, "role": 0, "acked": False, "ans": False,
+          "note": "", "by": "", "pos": [38.6870, -121.2070]}]
+    c = {"on": True, "team": "Ridge-7", "chan": True, "now": now, "my": 0, "beacon": 0, "help_n": 1, "msg_n": 1, "msg": "Roll call sent",
+         "pos": [38.6870, -121.2070], "labels": ["SAFE", "", "", "", "STAGING", "", ""], "st": ["SAFE", "MOVE", "RALLY", "HELP", "OUT", "STAGING", "S2", "S3"],
+         "quick": [["HERE", "I'm here"], ["WATER", "Need water"]], "roll": {"seq": 4, "t": now - 120, "answered": 1, "total": 3},
+         "runners": R, "marks": [{"o": "Kai", "id": "qab", "l": "Need water", "k": 2, "mine": False, "pos": [38.69, -121.20]},
+                                 {"o": "BLUFFS P4", "id": "a1z", "l": "Lower lot", "k": 0, "mine": True, "pos": [38.684, -121.21]}],
+         "log": [{"t": now - 40, "k": 2, "w": "Diego", "x": "NEEDS HELP at 38.70040,-121.18790: fell at the ford"},
+                 {"t": now - 60, "k": 6, "w": "Kai", "x": "Need water"}, {"t": now - 120, "k": 3, "w": "You", "x": "Roll call #4"}]}
+    if MODE == "hostile":
+        for u in R: u["n"] = XSS[:31]; u["note"] = XSS[:47]; u["by"] = XSS[:23]; u["st"] = 99; u["role"] = 99; u["hops"] = 4294967295; u["ts"] = 4294967295
+        c["team"] = XSS[:23]; c["msg"] = XSS[:95]; c["labels"] = [XSS[:10]] * 7; c["st"] = [XSS] * 8; c["quick"] = [[XSS, XSS]] * 8
+        for m in c["marks"]: m["o"] = XSS; m["l"] = XSS; m["k"] = 99; m["id"] = XSS
+        c["log"] = [{"t": 4294967295, "k": 2, "w": XSS, "x": XSS}] * 60; c["pos"] = [1e300, -1e300]
+    elif MODE == "missing":
+        c = {"on": True, "runners": [{}], "marks": [{}], "log": [{}]}
+    return c
+
 class H(http.server.BaseHTTPRequestHandler):
     def log_message(self, *a): pass
     def send(self, code, body, ctype):
@@ -78,6 +104,9 @@ class H(http.server.BaseHTTPRequestHandler):
             if MODE == "hostile": f = [{"name": XSS, "size": 4294967295}] * 3
             if MODE == "missing": return self.send(200, b"{}", "application/json")
             return self.send(200, json.dumps({"sd": True, "files": f}).encode(), "application/json")
+        if p == "/api/chq":
+            if MODE == "garbage": return self.send(200, b"{\"on\":true,<<garbage", "application/json")
+            return self.send(200, json.dumps(chq()).encode(), "application/json")
         self.send(404, b"{}", "application/json")
     def do_POST(self):
         self.send(401, b'{"ok":false}', "application/json")

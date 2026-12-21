@@ -82,6 +82,17 @@ int  chq_quicks(chq_quick_t out[CHQ_QUICKS]);                // the team's quick
 bool chq_set_quicks(const chq_quick_t *in, int n, char *err, size_t en);              // saved, and sent to the team
 void chq_set_role(const char *name, uint8_t role);           // CHR_* (saved)
 const char *chq_role_name(uint8_t role);
+// ---- the web dashboard (any task): a JSON copy of the team picture, made on the UI task whenever it changes (never
+// the team code or key), and actions put in a queue that the UI task runs with the same checks as the touch screen
+enum { CW_STATUS = 1, CW_HELP, CW_POS, CW_ROLL, CW_REROLL, CW_ACK, CW_MARK, CW_UNMARK, CW_ROLE, CW_LABELS, CW_QUICKS };
+typedef struct {
+    uint8_t op; int n;           // n: the status, marker kind or role
+    double lat, lon;             // CW_MARK
+    char a[32];                  // a runner's name (CW_ACK, CW_ROLE) or a marker id (CW_UNMARK)
+    char s[320];                 // a note or label; CW_LABELS: "name|name|..." as ^L; CW_QUICKS: "KEY=text|..." as ^U
+} chq_wcmd_t;
+size_t chq_web_json(char *out, size_t cap);                  // bytes copied (0: not ready, or cap too small)
+bool chq_web_post(const chq_wcmd_t *c);                      // false: the queue is full (try again)
 #ifdef __cplusplus
 }
 #endif
