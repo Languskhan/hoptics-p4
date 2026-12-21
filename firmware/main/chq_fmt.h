@@ -22,11 +22,17 @@
 #include <math.h>
 
 #define CHQ_NOTE 48
-enum { CQ_NONE = 0, CQ_POS, CQ_STAT, CQ_HELP, CQ_ROLL, CQ_ANS, CQ_MARK, CQ_UNMARK, CQ_REPORT };
-enum { ST_OK = 0, ST_MOVE, ST_RALLY, ST_HELP, ST_OUT, ST_N };
+enum { CQ_NONE = 0, CQ_POS, CQ_STAT, CQ_HELP, CQ_ROLL, CQ_ANS, CQ_MARK, CQ_UNMARK, CQ_REPORT, CQ_LABELS };
+enum { ST_OK = 0, ST_MOVE, ST_RALLY, ST_HELP, ST_OUT, ST_S1, ST_S2, ST_S3, ST_N };
 enum { MK_RALLY = 0, MK_HAZ, MK_WATER, MK_MED, MK_CP, MK_NOTE, MK_N };
 enum { RP_SPOT = 0, RP_WELFARE, RP_NEED, RP_N };
-static const char *const CHQ_ST[ST_N] = {"OK", "MOVE", "RALLY", "HELP", "OUT"};
+static const char *const CHQ_ST[ST_N] = {"OK", "MOVE", "RALLY", "HELP", "OUT", "S1", "S2", "S3"};
+// The command post can name the status buttons for its team (^L): the 7 slots other than HELP, in this order. Only
+// the name shown changes; the word on the air stays the token above, so every radio agrees on what was sent.
+// A name is 0-10 characters of printable ASCII, no '|', no space at either end. Empty: the token shows (S1-S3: hidden)
+#define CHQ_LABEL 10
+#define CHQ_LABELS 7
+static const uint8_t CHQ_LABEL_ST[CHQ_LABELS] = {ST_OK, ST_MOVE, ST_RALLY, ST_OUT, ST_S1, ST_S2, ST_S3};
 static const char *const CHQ_MK[MK_N] = {"RALLY", "HAZ", "WATER", "MED", "CP", "NOTE"};
 static const char *const CHQ_RP[RP_N] = {"SPOT", "WELFARE", "NEED"};
 
@@ -37,7 +43,15 @@ typedef struct {
     uint16_t seq;
     char id[4];
     char note[CHQ_NOTE + 32];      // report text may be longer than a note
+    char labels[CHQ_LABELS][CHQ_LABEL + 1]; // ^L: the status buttons' names, in CHQ_LABEL_ST order
 } chq_msg_t;
+
+// a status's name to show: the team's name for it when the command post gave one, else its token
+static inline const char *chq_st_name(const char (*labels)[CHQ_LABEL + 1], int st) {
+    if (st < 0 || st >= ST_N) return "?";
+    for (int i = 0; labels && i < CHQ_LABELS; i++) if (CHQ_LABEL_ST[i] == st && labels[i][0]) return labels[i];
+    return CHQ_ST[st];
+}
 
 static inline int chq_word(const char *s, const char *const *tab, int n) {
     for (int i = 0; i < n; i++) if (!strcmp(s, tab[i])) return i;
@@ -84,6 +98,21 @@ static inline bool chq_parse(const char *text, chq_msg_t *m) {
     memset(m, 0, sizeof *m);
     if (!text || text[0] != '^' || !text[1] || text[2] != ' ' || strlen(text) > 150) return false;
     char b[152]; strncpy(b, text + 3, sizeof b - 1); b[sizeof b - 1] = 0;
+    if (text[1] == 'L') {                                                 // ^L name|name|name|name|name|name|name
+        int f = 0, len = 0;
+        for (const char *q = b;; q++) {
+            if (*q == '|' || !*q) {
+                if (len && (m->labels[f][0] == ' ' || m->labels[f][len - 1] == ' ')) return false;
+                m->labels[f][len] = 0;
+                if (!*q) break;
+                if (++f >= CHQ_LABELS) return false;
+                len = 0;
+            } else if ((unsigned char)*q < 0x20 || (unsigned char)*q > 0x7E || len >= CHQ_LABEL) return false;
+            else m->labels[f][len++] = *q;
+        }
+        if (f != CHQ_LABELS - 1) { memset(m, 0, sizeof *m); return false; }
+        m->type = CQ_LABELS; return true;
+    }
     // split into at most 4 leading words; the rest (note/label/text) stays whole
     char *w[4] = {0}; char *rest = NULL; char *p = b; int nw = 0;
     int want = text[1] == 'P' ? 2 : text[1] == 'S' ? 1 : text[1] == 'H' ? 1 : text[1] == 'R' ? 1 : text[1] == 'A' ? 3 : text[1] == 'M' ? 3 : text[1] == 'T' ? 1 : 0;
@@ -143,6 +172,9 @@ static inline int chq_make_help(char *o, size_t n, bool has, double la, double l
     char l[32] = "-", c[CHQ_NOTE]; if (has) chq_ll(l, sizeof l, la, lo); chq_clean(note ? note : "", c, sizeof c);
     return c[0] ? snprintf(o, n, "^H %s %s", l, c) : snprintf(o, n, "^H %s", l);
 }
+static inline int chq_make_labels(char *o, size_t n, const char (*labels)[CHQ_LABEL + 1]) {
+    return snprintf(o, n, "^L %s|%s|%s|%s|%s|%s|%s", labels[0], labels[1], labels[2], labels[3], labels[4], labels[5], labels[6]);
+}
 static inline int chq_make_roll(char *o, size_t n, int seq) { return snprintf(o, n, "^R %d", seq); }
 static inline int chq_make_ans(char *o, size_t n, int seq, int st, bool has, double la, double lo) {
     char l[32]; if (has) chq_ll(l, sizeof l, la, lo);
@@ -170,6 +202,12 @@ static inline void chq_describe(const chq_msg_t *m, char *o, size_t n) {
     case CQ_MARK: snprintf(o, n, "[Chasqui] Marker %s%s%s at %s", CHQ_MK[m->kind], m->note[0] ? " " : "", m->note, ll); break;
     case CQ_UNMARK: snprintf(o, n, "[Chasqui] Marker removed"); break;
     case CQ_REPORT: snprintf(o, n, "[Chasqui] %s report: %s", CHQ_RP[m->kind], m->note); break;
+    case CQ_LABELS: {
+        int k = snprintf(o, n, "[Chasqui] Status buttons:");
+        for (int i = 0; i < CHQ_LABELS && k > 0 && (size_t)k < n; i++)
+            if (m->labels[i][0] || i < 4) k += snprintf(o + k, n - k, " %s=%s", CHQ_ST[CHQ_LABEL_ST[i]], m->labels[i][0] ? m->labels[i] : CHQ_ST[CHQ_LABEL_ST[i]]);
+        break;
+    }
     default: o[0] = 0;
     }
 }
