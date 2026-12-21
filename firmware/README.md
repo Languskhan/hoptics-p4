@@ -4,6 +4,16 @@ A native ESP-IDF MeshCore companion for the CrowPanel Advanced 10.1" (ESP32-P4 r
 
 **Status: beta.** Runs on boards V1.2 and V1.3 (ESP32-P4 chip revision v1.x).
 
+### New in 0.5.2
+- **Chasqui v2**, with Hoptics-MC 0.3.5 on the handhelds ([docs/chasqui.md](docs/chasqui.md)):
+  - **Team setup** (Chasqui > Actions > **Setup**): name the team's status buttons (and up to three extra ones), and set its quick reports. Both are sent to the team, and again to each new runner.
+  - **Quick reports** from the runners (Need water, At checkpoint, Hazard here...) show in the ops log and as pins on the Map.
+  - **New runners** get "the command post hears you".
+  - **A call for help:** **Answer** tells the runner you have it, and the banner shows who is on the way, the nearest teammate and the nearest medic.
+  - **Roll call:** **Ask again** asks only those who haven't answered.
+  - **Roles:** hold a runner's row to mark them Lead, Medic, Sweep or Driver.
+  - **Fixed:** the extra status buttons from the handhelds (S1–S3) were shown as chat, and their names were never sent by the console.
+
 ### New in 0.5.1
 - **Time zone** (Settings > Screen and sound > **Clock**, and on the first start): pick from 46 zones around the world. It applies at once, summer time changes by itself, and night dim follows it. It is saved and included in backups. Until you pick one, the clock stays on Pacific time. The rules come from the IANA time zone data (`tools/gen_tz.py`).
 
