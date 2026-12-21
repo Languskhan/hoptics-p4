@@ -300,10 +300,10 @@ static void fill(void) {
                  u->note[0] ? "  ·  " : "", u->note);
         set_text_if(lv_obj_get_child(r, 3), b);
         bool ans = s.roll_seq && u->ans_seq == s.roll_seq;
-        set_text_if(lv_obj_get_child(r, 4), s.roll_seq && !u->me ? (ans ? LV_SYMBOL_OK : "...") : "");
+        set_text_if(lv_obj_get_child(r, 4), s.roll_seq && !u->me && !u->post ? (ans ? LV_SYMBOL_OK : "...") : "");
         text_color_if(lv_obj_get_child(r, 4), ans ? C_GOOD : C_MUTE);
         lv_obj_set_style_bg_opa(r, u->help ? LV_OPA_30 : LV_OPA_TRANSP, 0); lv_obj_set_style_bg_color(r, u->help ? C_HELP : C_ACC, 0);
-        if (!u->me) { team_n++; if (ans) answered++; }
+        if (!u->me && !u->post) { team_n++; if (ans) answered++; }   // command posts aren't runners
     }
     show_if(q_empty_r, q_nr == 0);
     char b[96];

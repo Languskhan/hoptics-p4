@@ -154,7 +154,10 @@ static void apply(const char *who, const hx_msg_t *msg, const chq_msg_t *m) {
         r->st = ST_HELP; r->help = true; strlcpy(r->note, m->note, sizeof r->note); s.help_n++;
         log_add(LG_HELP, who, "NEEDS HELP%s%s%s%s", ll[0] ? " at " : " (no position)", ll, m->note[0] ? ": " : "", m->note);
         tone_event(TE_ALERT); break;
-    case CQ_ROLL: log_add(LG_ROLL, who, "Roll call #%u", m->seq); break;   // another command post: noted only
+    case CQ_ROLL:                                                        // another command post (a console, Hoptics Scope): its roll call
+        r->post = true;                                                  // is the one runners answer now, and ours go on from it
+        if (m->seq != s.roll_seq) { s.roll_seq = m->seq; s.roll_t = t; }
+        log_add(LG_ROLL, who, "Roll call #%u", m->seq); break;
     case CQ_ANS:
         r->st = m->st; r->help = m->st == ST_HELP; r->ans_seq = m->seq;
         log_add(LG_ANS, who, "Answered roll call #%u: %s", m->seq, chq_st_name(s.labels, m->st)); break;
