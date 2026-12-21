@@ -1,4 +1,4 @@
-# Hoptics Chasqui v1
+# Hoptics Chasqui v1.1
 
 How the team messages work. Chasqui runs over the mesh only: no internet, Wi-Fi or server is needed. It is named after the Inca relay runners, who passed messages hand to hand between waystations.
 
@@ -21,8 +21,15 @@ Each message is one line of plain text on the team channel. MeshCore adds the se
 | `^M <id> <KIND> <lat>,<lon> [label]` | marker added or moved. `id` is 3 characters from `0-9 a-z`, unique among the sender's own markers |
 | `^M <id> DEL` | the sender removes their marker |
 | `^T <REPORT> <text>` | a short report |
+| `^L <n>\|<n>\|<n>\|<n>\|<n>\|<n>\|<n>` | the team's names for the status buttons (from the command post) |
 
-- `ST` is one of: `OK`, `MOVE`, `RALLY`, `HELP`, `OUT`
+- `ST` is one of: `OK`, `MOVE`, `RALLY`, `HELP`, `OUT`, `S1`, `S2`, `S3`
+- `^L` names the 7 status buttons other than HELP, in this order: `OK`, `MOVE`, `RALLY`, `OUT`, `S1`, `S2`, `S3`.
+  - Each name is 0–10 characters of printable ASCII, with no `|` and no space at either end.
+  - An empty name means the button keeps its usual word. `S1`–`S3` are offered only once named.
+  - Only the name shown changes; the word sent stays the token (`^S S1`), so every radio agrees.
+  - The console sets them. It ignores `^L` from anyone else, and sends them again 3 s after each roll call, so late
+    joiners get them. As with every line, anyone with the team code could send one; runners take the latest.
 - `KIND` is one of: `RALLY`, `HAZ`, `WATER`, `MED`, `CP`, `NOTE`
 - `REPORT` is one of: `SPOT`, `WELFARE`, `NEED`
 - Coordinates are decimal degrees with up to 5 decimals (about 1 m): no exponents and no spaces.
@@ -38,6 +45,8 @@ Each message is one line of plain text on the team channel. MeshCore adds the se
   - a manual position share at most every 20 s
 
 ## On the console
+- **Status button names:** Chasqui > Code > **Status buttons**. Type up to 7 names and tap **Send to team**. When
+  any of S1–S3 is named, the status buttons go into two rows of four.
 - **Chasqui page:** your status, NEED HELP, the runners (status, age, hops, distance and roll-call answers), actions, markers and the ops log.
 - **Map:** runners show as dots in their status colour; markers show as tags.
 - **NEED HELP:** a call from a runner raises a red banner, plays the alert tone and opens the Chasqui page.

@@ -37,6 +37,7 @@ typedef struct {
     uint8_t beacon_min;          // 0 = off
     uint16_t roll_seq; uint32_t roll_t;   // last roll call we sent (0 = none)
     uint32_t help_n;             // HELP calls received (changes = new alarm)
+    char labels[CHQ_LABELS][CHQ_LABEL + 1]; // the team's names for the status buttons (chq_st_name), set here only
     uint32_t ver;                // changes when anything here or in the lists changes
 } chq_state_t;
 
@@ -60,6 +61,12 @@ bool chq_mark(int kind, double lat, double lon, const char *label, char *err, si
 bool chq_unmark(const char *id, char *err, size_t en);       // your own markers only
 bool chq_report(int kind, const char *text, char *err, size_t en);
 void chq_set_beacon(uint8_t minutes);                        // 0, 5, 10 or 15 (saved)
+// The team's names for the status buttons (OK, MOVE, RALLY, OUT, S1, S2, S3; HELP stays HELP): set, saved and sent
+// to the team as one ^L line. The console is the only place they are set; ^L from anyone else is logged and ignored.
+// They go out again by themselves 3 s after each roll call, so late joiners pick them up.
+bool chq_set_labels(const char labels[CHQ_LABELS][CHQ_LABEL + 1], char *err, size_t en);
+bool chq_send_labels(char *err, size_t en);                  // send them again as they are
+bool chq_st_offered(int st);                                 // a status button to show: S1-S3 only once named
 #ifdef __cplusplus
 }
 #endif
