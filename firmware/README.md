@@ -5,8 +5,15 @@ A native ESP-IDF MeshCore companion for the CrowPanel Advanced 10.1" (ESP32-P4 r
 **Status: beta.** Runs on boards V1.2 and V1.3 (ESP32-P4 chip revision v1.x).
 
 ### New in 0.5.2
-- **Chasqui status button names, matching Hoptics-MC 0.3.4:** the command post can rename OK, MOVE, RALLY and OUT and add up to three more statuses (S1–S3), from the Chasqui page. The handhelds pick the names up from the team channel. Before this, the console didn't understand the names message, or a runner's S1–S3 status.
-- **Joining a team made elsewhere** (for example on Hoptics Scope): the console now takes the status button names from the command post that created the team, instead of ignoring them. Only the creator sets them, so the editor is hidden on a console that joined.
+- **Chasqui v2**, with Hoptics-MC 0.3.5 on the handhelds ([docs/chasqui.md](docs/chasqui.md)):
+  - **Team setup** (Chasqui > Actions > **Setup**): name the team's status buttons (and up to three extra ones), and set its quick reports. Both are sent to the team, and again for new runners (10 minutes apart at most). The status names also follow each roll call.
+  - **Quick reports** from the runners (Need water, At checkpoint, Hazard here...) show in the ops log and as pins on the Map.
+  - **New runners** get "the command post hears you".
+  - **A call for help:** **Answer** tells the runner you have it, and the banner shows who is on the way, the nearest teammate and the nearest medic.
+  - **Roll call:** **Ask again** asks only those who haven't answered.
+  - **Roles:** hold a runner's row to mark them Lead, Medic, Sweep or Driver.
+  - **Fixed:** the extra status buttons from the handhelds (S1–S3) were shown as chat, and their names were never sent by the console.
+  - **Joining a team made elsewhere** (for example on Hoptics Scope): the console takes the status names and quick reports from the command post that created the team. Only the creator sets them.
 - **Block a sender**, as on Hoptics-MC and Hoptics Zero: long-press a message, then **Block sender**. A direct-message contact is blocked by its key, and a channel sender by name. Their new messages are dropped with no line, chime or notice. **Settings > Screen and sound > Blocked** lists them, each with **Unblock**. At most 32, kept across restarts. The Chasqui team channel is never filtered (a teammate's NEED HELP always gets through), and the companion app still gets everything.
 - **Adverts use the same wait as Hoptics Scope:** 60 s after a flood advert and 10 s after a zero-hop one, for both kinds, whether sent from the screen or the MeshCore app. Before, a flood advert could go every 30 s, and a zero-hop one right after it.
 - **MeshCore 1.19.0** (commit `a292187`), the same as Hoptics-MC: its security fixes for the receive path (invalid text is refused, empty contact slots can't be used as a key-exchange sink, a negative group-message length is refused, a larger reply buffer), the ACK route check, and dropping packets whose LoRa header says they have no CRC.

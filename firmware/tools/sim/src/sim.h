@@ -14,6 +14,7 @@ struct sim_knobs_t { bool gps_fix, clock_set, wifi, radio_ok, named; int ota_sta
 // (repstat.h rs_state; default 2 = waiting for Placerville RPT's login answer). busy: the mesh task's command queue is
 // full (chat sends and resends are refused: hx_cmd_send_* / hx_cmd_resend return false).
 extern sim_knobs_t g_knobs;
+void sim_team_msg(const char *who, const char *text);   // incoming, on the Chasqui team channel
 void sim_inject_msg(bool dm, const char *from, const char *text);   // incoming message (as if heard on the air)
 const hx_pkt_t *sim_packet(int i);        // i-th newest packet now visible to the UI (NULL if none)
 const hx_contact_t *sim_contact(int i);   // i-th contact (NULL past the end)

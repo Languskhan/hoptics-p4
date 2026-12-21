@@ -180,6 +180,7 @@ extern "C" int hx_get_channels(char names[][HX_NAME_MAX], int max) {
 static void team_say(const char *who, const char *text, uint8_t hops) {
     hx_msg_t *m = msg_add(HX_MSG_CHAN, 4, -1, false, who, text, 0); m->hops = hops; m->snr = 4.5f - hops * 2; s_msgs_v++;
 }
+void sim_team_msg(const char *who, const char *text) { team_say(who, text, 1); }
 static void team_sim(void) {
     if (!s_team[0]) return;
     static const struct { const char *who, *text; uint8_t hops; } S[] = {

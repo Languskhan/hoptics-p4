@@ -212,7 +212,8 @@ static bool run_line(char *line, int ln) {
     } else if (!strcmp(cmd, "msg") && sscanf(rest, "%255s %255s", a1, a2) == 2) {
         const char *t = strstr(rest, a2) + strlen(a2); t += strspn(t, " \t");
         std::string tx(t); while (!tx.empty() && (tx.back() == '\n' || tx.back() == '\r')) tx.pop_back();
-        sim_inject_msg(!strcmp(a1, "dm"), a2, tx.c_str()); run_ms(300);
+        if (!strcmp(a1, "team")) sim_team_msg(a2, tx.c_str()); else sim_inject_msg(!strcmp(a1, "dm"), a2, tx.c_str());
+        run_ms(300);
     } else if (!strcmp(cmd, "set") && sscanf(rest, "%255s %d", a1, &x) == 2) {
         if (!strcmp(a1, "gps")) g_knobs.gps_fix = x; else if (!strcmp(a1, "clock")) g_knobs.clock_set = x;
         else if (!strcmp(a1, "wifi")) g_knobs.wifi = x; else if (!strcmp(a1, "ota")) g_knobs.ota_state = x;

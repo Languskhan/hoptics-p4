@@ -1,0 +1,30 @@
+# A console that joined: the creator's status names and quick reports are taken, and it can't set its own.
+#@ themes 0
+page chasqui
+tap 770 326
+type Ridge
+tap 77 568
+tap 770 386
+type 7QK2-7QK2-7QK2-7QK2-7QK2-7QK2-70
+tap 990 568
+wait 6000
+expect_text Ridge
+msg team Base ^L SAFE||||STAGING||
+wait 1200
+expect_text SAFE
+expect_text STAGING
+expect_text Status button names from
+msg team Base ^U 1/3 A=one|B=two
+expect_no_text Quick reports from
+msg team Base ^U 3/3 C=three
+wait 1200
+expect_text Quick reports from
+shot chqj_team
+tap 836 242
+wait 300
+expect_toast The command post that created the team sets these
+expect_no_text Team setup
+# S1 taken away again: its button goes
+msg team Base ^L SAFE||||||
+wait 1200
+expect_no_text STAGING

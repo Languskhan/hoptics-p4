@@ -18,7 +18,10 @@
 #define LOG_ROWS 40
 
 static lv_obj_t *q_setup, *q_team, *q_cname, *q_jname, *q_jcode;
-static lv_obj_t *q_title, *q_st[CHQ_LABELS], *q_lb_f[CHQ_LABELS], *q_help, *q_banner, *q_btext, *q_roll, *q_rollinfo, *q_beacon;
+static lv_obj_t *q_title, *q_st[CHQ_LABELS], *q_help, *q_banner, *q_btext, *q_roll, *q_rollinfo, *q_beacon;
+static lv_obj_t *q_ackb, *q_reroll;                                 // v2: answer a call for help; roll call again
+static lv_obj_t *q_lbl_f[CHQ_LABELS], *q_qk_f[CHQ_QUICKS], *q_qt_f[CHQ_QUICKS], *q_setup_pg[2], *q_setup_tab[2];
+static char q_help_name[32], q_role_name[32];
 static lv_obj_t *q_runc, *q_list, *q_rows[RUN_ROWS], *q_actc, *q_markc, *q_mlist, *q_mrows[MARK_ROWS], *q_logc, *q_lglist, *q_lrows[LOG_ROWS];
 static lv_obj_t *q_empty_r, *q_empty_m;
 static lv_obj_t *q_dlg, *q_dbox;                                    // one pop-up at a time (code, marker, report)
@@ -30,7 +33,6 @@ static lv_obj_t *q_mk_btn[MK_N], *q_rp_btn[RP_N], *q_mk_label, *q_rp_text, *q_mk
 // the status buttons, in the order the team's names go (CHQ_LABEL_ST): OK MOVE RALLY OUT, then S1-S3 once named
 static const int ST_BTN[CHQ_LABELS] = {ST_OK, ST_MOVE, ST_RALLY, ST_OUT, ST_S1, ST_S2, ST_S3};
 
-static void labels_cb(lv_event_t *);                               // the status button names (below)
 static void err_toast(bool ok, const char *err) { if (!ok && err[0]) toast(err); }
 static const char *compass(double b) { static const char *D[8] = {"N", "NE", "E", "SE", "S", "SW", "W", "NW"}; return D[(int)floor(fmod(b + 382.5, 360.0) / 45.0) % 8]; }
 static double bearing(double la1, double lo1, double la2, double lo2) {
@@ -81,48 +83,11 @@ static void code_cb(lv_event_t *) {
     t = text(d, &hx_f14, C_WARN, 0, 230, "Anyone with this code can read the team's messages and send as any name. Share it in person, "
                                          "or over a channel you trust. Leaving and creating a new team changes the code.");
     lv_obj_set_width(t, 700); lv_label_set_long_mode(t, LV_LABEL_LONG_MODE_WRAP);
-    // the editor replaces this dialog: opened after this tap's event is over, never from inside it
-    if (s.own) button(d, 220, 300, 240, 48, LV_SYMBOL_EDIT " Status buttons", [](lv_event_t *) { lv_async_call([](void *) { labels_cb(NULL); }, NULL); }, NULL, false);   // joined: the creator sets them
     lv_obj_t *lv = button(d, 0, 300, 200, 48, "Leave team", [](lv_event_t *) {
         confirm_danger("Leave this team?", "Its markers and runners are cleared here, and its channel is removed after the next restart (its chat stays "
                        "until then). Runners keep theirs. To come back you need the team code again.", "Leave", leave_yes);
     }, NULL, false);
     lv_obj_set_style_text_color(lv_obj_get_child(lv, 0), C_BAD, 0);
-}
-
-// ---------------- the status buttons' names (set here only, sent to the whole team) ----------------
-static void labels_send_cb(lv_event_t *) {
-    char l[CHQ_LABELS][CHQ_LABEL + 1], err[96] = "";
-    for (int i = 0; i < CHQ_LABELS; i++) {
-        const char *t = lv_textarea_get_text(q_lb_f[i]);
-        while (*t == ' ') t++;                                            // spaces at the ends go, inside they stay
-        size_t n = strnlen(t, CHQ_LABEL + 1);
-        if (n > CHQ_LABEL) { toast("Each name: 10 characters at most"); return; }
-        memcpy(l[i], t, n); l[i][n] = 0;
-        while (n && l[i][n - 1] == ' ') l[i][--n] = 0;
-    }
-    kb_hide();
-    if (chq_set_labels(l, err, sizeof err)) { dlg_close(); toast("Names sent to the team"); q_ver = 0; }
-    else err_toast(false, err);
-}
-static void labels_cb(lv_event_t *) {
-    chq_state_t s; chq_get(&s);
-    lv_obj_t *d = dlg_open(800, 360, "Status button names");
-    lv_obj_t *t = text(d, &hx_f14, C_MUTE, 0, 44, "Names for this team's status buttons, up to 10 characters each. Leave one empty for its usual name. "
-                                                   "S1 to S3 show only once named. NEED HELP can't be renamed. The names go to every runner.");
-    lv_obj_set_width(t, 740); lv_label_set_long_mode(t, LV_LABEL_LONG_MODE_WRAP);
-    for (int i = 0; i < CHQ_LABELS; i++) {                                // three across: all above the keyboard
-        int x = (i % 3) * 252, y = 96 + (i / 3) * 54;
-        text(d, &hx_ox14, lv_color_hex(chq_st_color(ST_BTN[i])), x, y + 14, CHQ_ST[ST_BTN[i]]);
-        q_lb_f[i] = field(d, x + 62, y, 180, CHQ_ST[ST_BTN[i]], CHQ_LABEL);
-        lv_textarea_set_accepted_chars(q_lb_f[i], " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{}~");
-        lv_textarea_set_text(q_lb_f[i], s.labels[i]);
-    }
-    button(d, 800 - 30 - 120 - 230, -4, 220, 44, LV_SYMBOL_UPLOAD " Send to team", labels_send_cb, NULL, true);   // by Close: never under the keyboard
-    button(d, 0, 270, 160, 48, "Clear all", [](lv_event_t *) { for (int i = 0; i < CHQ_LABELS; i++) lv_textarea_set_text(q_lb_f[i], ""); }, NULL, false);
-    button(d, 170, 270, 200, 48, LV_SYMBOL_REFRESH " Send again", [](lv_event_t *) {
-        char err[64] = ""; bool ok = chq_send_labels(err, sizeof err); err_toast(ok, err); if (ok) toast("Names sent again");
-    }, NULL, false);
 }
 
 // ---------------- your status, help, roll call, beacon ----------------
@@ -216,10 +181,106 @@ static void report_cb(lv_event_t *) {
     rp_fill();
 }
 
+// ---------------- v2: team setup (status names, quick reports), roles, answers ----------------
+static void setup_tab(int t) {
+    for (int i = 0; i < 2; i++) { show_if(q_setup_pg[i], i == t); lv_obj_set_style_border_color(q_setup_tab[i], i == t ? C_ACC : C_LINE, 0); }
+    kb_hide();
+}
+static void setup_send_cb(lv_event_t *e) {
+    char err[96] = ""; bool ok;
+    if ((intptr_t)lv_event_get_user_data(e) == 0) {
+        char l[CHQ_LABELS][CHQ_LABEL + 1];
+        for (int i = 0; i < CHQ_LABELS; i++) strlcpy(l[i], lv_textarea_get_text(q_lbl_f[i]), sizeof l[i]);
+        ok = chq_set_labels(l, err, sizeof err);
+        if (ok) toast("Status names sent to the team");
+    } else {
+        chq_quick_t q[CHQ_QUICKS]; int n = 0;
+        for (int i = 0; i < CHQ_QUICKS; i++) {
+            const char *k = lv_textarea_get_text(q_qk_f[i]), *t = lv_textarea_get_text(q_qt_f[i]);
+            if (!k[0] && !t[0]) continue;                                    // an empty row is left out
+            memset(&q[n], 0, sizeof q[n]);
+            for (int j = 0; k[j] && j < CHQ_QKEY; j++) q[n].key[j] = (char)(k[j] >= 'a' && k[j] <= 'z' ? k[j] - 32 : k[j]);
+            strlcpy(q[n].text, t, sizeof q[n].text); n++;
+        }
+        ok = chq_set_quicks(q, n, err, sizeof err);
+        if (ok) toast("Quick reports sent to the team");
+    }
+    err_toast(ok, err); if (ok) { kb_hide(); q_ver = 0; }
+}
+static void setup_defaults_cb(lv_event_t *) {
+    for (int i = 0; i < CHQ_QUICKS; i++) { lv_textarea_set_text(q_qk_f[i], CHQ_QDEF[i].key); lv_textarea_set_text(q_qt_f[i], CHQ_QDEF[i].text); }
+}
+static void kb_done_cb(lv_event_t *) { kb_hide(); }                   // the keyboard's tick: Send is under the keyboard
+static void setup_cb(lv_event_t *) {
+    chq_state_t s; chq_get(&s);
+    if (!s.own) { toast("The command post that created the team sets these"); return; }
+    lv_obj_t *d = dlg_open(900, 520, "Team setup");
+    q_setup_tab[0] = button(d, 0, 46, 220, 44, "Status buttons", [](lv_event_t *) { setup_tab(0); }, NULL, false);
+    q_setup_tab[1] = button(d, 230, 46, 220, 44, "Quick reports", [](lv_event_t *) { setup_tab(1); }, NULL, false);
+    char lb[CHQ_LABELS][CHQ_LABEL + 1]; chq_labels(lb);
+    // status buttons: the team's names; the radios still send the word (OK, MOVE...), so every radio agrees
+    q_setup_pg[0] = lv_obj_create(d); lv_obj_t *p = q_setup_pg[0];
+    lv_obj_set_pos(p, 0, 100); lv_obj_set_size(p, 840, 360); lv_obj_set_style_bg_opa(p, LV_OPA_TRANSP, 0); lv_obj_set_style_border_width(p, 0, 0);
+    lv_obj_set_style_pad_all(p, 0, 0); lv_obj_remove_flag(p, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_t *t = text(p, &hx_f14, C_MUTE, 0, 0, "Names for the team's status buttons (up to 10 letters). Empty: the radio shows the word. "
+                                                  "S1-S3 are extra buttons, shown on the handhelds only once named.");
+    lv_obj_set_width(t, 840); lv_label_set_long_mode(t, LV_LABEL_LONG_MODE_WRAP);
+    for (int i = 0; i < CHQ_LABELS; i++) {
+        int x = (i % 2) * 420, y = 50 + (i / 2) * 62;
+        text(p, &hx_mono12, C_DIM, x, y + 16, CHQ_ST[CHQ_LABEL_ST[i]]);
+        q_lbl_f[i] = field(p, x + 70, y, 320, CHQ_ST[CHQ_LABEL_ST[i]], CHQ_LABEL);
+        lv_textarea_set_text(q_lbl_f[i], lb[i]);
+    }
+    button(p, 600, 300, 240, 52, LV_SYMBOL_UPLOAD " Send to the team", setup_send_cb, (void *)0, true);
+    // quick reports: a word (sent) and what the button says
+    q_setup_pg[1] = lv_obj_create(d); p = q_setup_pg[1];
+    lv_obj_set_pos(p, 0, 100); lv_obj_set_size(p, 840, 360); lv_obj_set_style_bg_opa(p, LV_OPA_TRANSP, 0); lv_obj_set_style_border_width(p, 0, 0);
+    lv_obj_set_style_pad_all(p, 0, 0); lv_obj_remove_flag(p, LV_OBJ_FLAG_SCROLLABLE);
+    t = text(p, &hx_f14, C_MUTE, 0, 0, "One tap on a handheld sends the report with its position. Word: up to 8 capital letters or "
+                                        "numbers (WATER, MED...). Text: what the button says, up to 18 letters.");
+    lv_obj_set_width(t, 840); lv_label_set_long_mode(t, LV_LABEL_LONG_MODE_WRAP);
+    chq_quick_t q[CHQ_QUICKS]; int nq = chq_quicks(q);
+    for (int i = 0; i < CHQ_QUICKS; i++) {
+        int x = (i % 2) * 420, y = 50 + (i / 2) * 60;
+        q_qk_f[i] = field(p, x, y, 120, "WORD", CHQ_QKEY);
+        q_qt_f[i] = field(p, x + 128, y, 270, "Button text", CHQ_QTEXT);
+        if (i < nq) { lv_textarea_set_text(q_qk_f[i], q[i].key); lv_textarea_set_text(q_qt_f[i], q[i].text); }
+    }
+    button(p, 340, 300, 240, 52, "Back to the usual", setup_defaults_cb, NULL, false);
+    button(p, 600, 300, 240, 52, LV_SYMBOL_UPLOAD " Send to the team", setup_send_cb, (void *)1, true);
+    for (int i = 0; i < CHQ_LABELS; i++) lv_obj_add_event_cb(q_lbl_f[i], kb_done_cb, LV_EVENT_READY, NULL);
+    for (int i = 0; i < CHQ_QUICKS; i++) { lv_obj_add_event_cb(q_qk_f[i], kb_done_cb, LV_EVENT_READY, NULL); lv_obj_add_event_cb(q_qt_f[i], kb_done_cb, LV_EVENT_READY, NULL); }
+    setup_tab(0);
+}
+static void role_set(int r) { chq_set_role(q_role_name, (uint8_t)r); dlg_close(); q_ver = 0; }
+static void role_dlg(const char *name) {
+    strlcpy(q_role_name, name, sizeof q_role_name);
+    char b[64]; snprintf(b, sizeof b, "Role: %s", name);
+    lv_obj_t *d = dlg_open(760, 260, b);
+    lv_obj_t *t = text(d, &hx_f14, C_MUTE, 0, 50, "Kept on this console only: it shows in the list, and the help banner names the nearest medic.");
+    lv_obj_set_width(t, 700); lv_label_set_long_mode(t, LV_LABEL_LONG_MODE_WRAP);
+    static const char *N[CHR_N] = {"None", "Lead", "Medic", "Sweep", "Driver"};
+    for (int i = 0; i < CHR_N; i++) button(d, i * 140, 110, 130, 52, N[i], [](lv_event_t *e) { role_set((int)(intptr_t)lv_event_get_user_data(e)); }, (void *)(intptr_t)i, false);
+}
+static void ack_cb(lv_event_t *) { char err[64] = ""; bool ok = chq_ack(q_help_name, err, sizeof err); err_toast(ok, err); if (ok) toast("They see that you have their call"); q_ver = 0; }
+static void reroll_cb(lv_event_t *) { char err[64] = ""; bool ok = chq_reroll(err, sizeof err); err_toast(ok, err); if (ok) toast("Asked again: only those who haven't answered"); q_ver = 0; }
+// the nearest teammate (or the nearest with a role) to a runner, with a position: "Kai 0.3 mi", or ""
+static void nearest(const chq_runner_t *to, uint8_t role, char *o, size_t n) {
+    o[0] = 0; double best = 1e9; int k = -1;
+    if (!to->has_pos) return;
+    for (int i = 0; i < q_nr; i++) {
+        const chq_runner_t *u = &q_r[i];
+        if (u == to || u->help || !u->has_pos || u->me || (role && u->role != role)) continue;
+        double d = miles(to->lat, to->lon, u->lat, u->lon); if (d < best) { best = d; k = i; }
+    }
+    if (k >= 0) snprintf(o, n, "%s %.1f mi", q_r[k].name, best);
+}
+
 // ---------------- runner rows ----------------
 static void rrow_cb(lv_event_t *e) {
     int i = (int)(intptr_t)lv_event_get_user_data(e);
     if (i >= q_nr) return;
+    if (lv_event_get_code(e) == LV_EVENT_LONG_PRESSED) { if (!q_r[i].me) role_dlg(q_r[i].name); return; }
     if (!q_r[i].has_pos) { toast("No position from this runner yet"); return; }
     map_focus(q_r[i].lat, q_r[i].lon); show_page(P_MAP);
 }
@@ -259,7 +320,7 @@ static void fill(void) {
         if (!shown) continue;
         lv_obj_set_pos(q_st[i], 404 + (i % 4) * 90, two ? (i < 4 ? 6 : 38) : 12); lv_obj_set_size(q_st[i], 84, two ? 28 : 48);
         lv_obj_t *l = lv_obj_get_child(q_st[i], 0);
-        set_text_if(l, chq_st_name(s.labels, ST_BTN[i]));
+        set_text_if(l, chq_st_label(ST_BTN[i]));
         lv_obj_set_style_text_font(l, two ? &hx_f14 : &hx_f16, 0);
         lv_obj_set_style_border_color(q_st[i], on ? c : C_LINE, 0); lv_obj_set_style_border_width(q_st[i], on ? 3 : 1, 0);
         lv_obj_set_style_text_color(l, on ? c : C_DIM, 0);
@@ -268,17 +329,22 @@ static void fill(void) {
     // HELP banner: anyone (but you) whose status is HELP
     int hk = -1; for (int i = 0; i < q_nr; i++) if (q_r[i].help && !q_r[i].me) { hk = i; break; }
     show_if(q_banner, hk >= 0);
-    int top = hk >= 0 ? 126 : 72;
+    int top = hk >= 0 ? 142 : 72;
     lv_obj_set_y(q_runc, top); lv_obj_set_height(q_runc, 548 - top - 8); lv_obj_set_height(q_list, 548 - top - 8 - 88);
     lv_obj_set_y(q_actc, top); lv_obj_set_y(q_markc, top + 158); lv_obj_set_height(q_logc, 548 - (top + 300) - 8); lv_obj_set_y(q_logc, top + 300);
     if (hk >= 0) {
         const chq_runner_t *h = &q_r[hk];
-        char w[40] = "", a[24], b[200];
+        char w[40] = "", a[24], b[320], nb[48], nm[48];
         if (h->has_pos) where(w, sizeof w, h->lat, h->lon);
         ago(a, sizeof a, now, h->t_seen);
-        snprintf(b, sizeof b, LV_SYMBOL_WARNING "  NEED HELP: %s%s%s%s  ·  %s%s%s", h->name, h->note[0] ? " (" : "", h->note, h->note[0] ? ")" : "",
-                 a, w[0] ? "  ·  " : "", w[0] ? w : (h->has_pos ? "" : "  ·  no position"));
+        nearest(h, CHR_NONE, nb, sizeof nb); nearest(h, CHR_MEDIC, nm, sizeof nm);
+        snprintf(b, sizeof b, LV_SYMBOL_WARNING "  NEED HELP: %s%s%s%s  ·  %s%s%s\n%s%s%s%s%s%s%s", h->name, h->note[0] ? " (" : "", h->note, h->note[0] ? ")" : "",
+                 a, w[0] ? "  ·  " : "", w[0] ? w : (h->has_pos ? "" : "  ·  no position"),
+                 h->acked ? LV_SYMBOL_OK " you answered" : "not answered yet", h->by[0] ? "  ·  on the way: " : "", h->by,
+                 nb[0] ? "  ·  nearest: " : "", nb, nm[0] ? "  ·  medic: " : "", nm);
         set_text_if(q_btext, b);
+        strlcpy(q_help_name, h->name, sizeof q_help_name);
+        show_if(q_ackb, !h->acked);
         q_help_seen = s.help_n;
     }
     // runners
@@ -290,14 +356,14 @@ static void fill(void) {
         lv_color_t c = lv_color_hex(chq_st_color(u->st));
         lv_obj_set_style_bg_color(lv_obj_get_child(r, 0), c, 0);
         char b[96], w[40] = "", a[24], hp[24] = "";
-        snprintf(b, sizeof b, "%s%s", u->name, u->me ? "  (you)" : "");
+        snprintf(b, sizeof b, "%s%s%s%s", u->name, u->me ? "  (you)" : "", u->role ? "  · " : "", chq_role_name(u->role));
         set_text_if(lv_obj_get_child(r, 1), b);
-        set_text_if(lv_obj_get_child(r, 2), chq_st_name(s.labels, u->st)); text_color_if(lv_obj_get_child(r, 2), c);
+        set_text_if(lv_obj_get_child(r, 2), chq_st_label(u->st)); text_color_if(lv_obj_get_child(r, 2), c);
         if (u->has_pos && !u->me) where(w, sizeof w, u->lat, u->lon);
         ago(a, sizeof a, now, u->t_seen);
         if (!u->me && u->t_seen) snprintf(hp, sizeof hp, u->hops == 1 ? "1 hop" : u->hops ? "%u hops" : "direct", u->hops);
-        snprintf(b, sizeof b, "%s%s%s%s%s%s%s", u->me ? "this console" : a, hp[0] ? "  ·  " : "", hp, w[0] ? "  ·  " : "", w,
-                 u->note[0] ? "  ·  " : "", u->note);
+        snprintf(b, sizeof b, "%s%s%s%s%s%s%s%s%s", u->me ? "this console" : a, hp[0] ? "  ·  " : "", hp, w[0] ? "  ·  " : "", w,
+                 u->note[0] ? "  ·  " : "", u->note, u->by[0] ? "  ·  on the way: " : "", u->by);
         set_text_if(lv_obj_get_child(r, 3), b);
         bool ans = s.roll_seq && u->ans_seq == s.roll_seq;
         set_text_if(lv_obj_get_child(r, 4), s.roll_seq && !u->me ? (ans ? LV_SYMBOL_OK : "...") : "");
@@ -307,9 +373,10 @@ static void fill(void) {
     }
     show_if(q_empty_r, q_nr == 0);
     char b[96];
-    if (s.roll_seq) { char a[24]; ago(a, sizeof a, now, s.roll_t); snprintf(b, sizeof b, "#%u  ·  %d of %d answered  ·  %s", s.roll_seq, answered, team_n, a); }
+    if (s.roll_seq) { char a[24]; ago(a, sizeof a, now, s.roll_t); snprintf(b, sizeof b, "#%u: %d/%d  ·  %s", s.roll_seq, answered, team_n, a); }
     else snprintf(b, sizeof b, "%d runner%s heard", team_n, team_n == 1 ? "" : "s");
     set_text_if(q_rollinfo, b);
+    show_if(q_reroll, s.roll_seq && answered < team_n);
     snprintf(b, sizeof b, "Beacon: %s", s.beacon_min ? (s.beacon_min == 5 ? "5 min" : s.beacon_min == 10 ? "10 min" : "15 min") : "off");
     set_text_if(lv_obj_get_child(q_beacon, 0), b);
     lv_obj_set_style_border_color(q_beacon, s.beacon_min ? C_ACC : C_LINE, 0);
@@ -367,8 +434,8 @@ void build_chasqui(lv_obj_t *pg) {
     q_jcode = field(c, 0, 150, 394, "Team code  XXXX-XXXX-...", 40);
     lv_obj_add_event_cb(q_jcode, join_cb, LV_EVENT_READY, NULL);
     button(c, 0, 214, 220, 52, LV_SYMBOL_OK " Join", join_cb, NULL, false);
-    t = text(q_setup, &hx_f14, C_MUTE, 24, 470, "Nothing is sent until you tap something. Messages are short lines on the team channel, so runners on a "
-                                                 "stock MeshCore app can read them too.");
+    t = text(q_setup, &hx_f14, C_MUTE, 24, 470, "New runners get a short \"command post hears you\" by themselves; the rest is sent when you tap. Messages are short "
+                                                 "lines on the team channel, so runners on a stock MeshCore app can read them too.");
     lv_obj_set_width(t, 880); lv_label_set_long_mode(t, LV_LABEL_LONG_MODE_WRAP);
 
     // ---- team view ----
@@ -391,8 +458,12 @@ void build_chasqui(lv_obj_t *pg) {
     lv_obj_set_style_bg_color(q_banner, C_HELP, 0); lv_obj_set_style_bg_opa(q_banner, LV_OPA_COVER, 0); lv_obj_set_style_radius(q_banner, 8, 0);
     lv_obj_set_style_border_width(q_banner, 0, 0); lv_obj_set_style_shadow_color(q_banner, C_HELP, 0); lv_obj_set_style_shadow_width(q_banner, 24, 0);
     lv_obj_set_style_pad_all(q_banner, 0, 0); lv_obj_remove_flag(q_banner, LV_OBJ_FLAG_SCROLLABLE);
-    q_btext = text(q_banner, &hx_f18, lv_color_white(), 8, 0, ""); lv_obj_align(q_btext, LV_ALIGN_LEFT_MID, 8, 0); one_line(q_btext, 740);
-    lv_obj_t *sb = button(q_banner, CONTENT_W - 16 - 150, 4, 140, 40, "Show on map", [](lv_event_t *) {
+    lv_obj_set_height(q_banner, 64);
+    q_btext = text(q_banner, &hx_f16, lv_color_white(), 8, 0, ""); lv_obj_align(q_btext, LV_ALIGN_LEFT_MID, 8, 0);
+    lv_obj_set_width(q_btext, CONTENT_W - 16 - 320); lv_label_set_long_mode(q_btext, LV_LABEL_LONG_MODE_DOTS); lv_obj_set_height(q_btext, 44);
+    q_ackb = button(q_banner, CONTENT_W - 16 - 300, 12, 140, 40, LV_SYMBOL_OK " Answer", ack_cb, NULL, false);
+    lv_obj_set_style_text_font(lv_obj_get_child(q_ackb, 0), &hx_f14, 0);
+    lv_obj_t *sb = button(q_banner, CONTENT_W - 16 - 150, 12, 140, 40, "Show on map", [](lv_event_t *) {
         for (int i = 0; i < q_nr; i++) if (q_r[i].help && !q_r[i].me && q_r[i].has_pos) { map_focus(q_r[i].lat, q_r[i].lon); show_page(P_MAP); return; }
         toast("No position with the call");
     }, NULL, false);
@@ -400,12 +471,14 @@ void build_chasqui(lv_obj_t *pg) {
     lv_obj_add_flag(q_banner, LV_OBJ_FLAG_HIDDEN);
 
     q_runc = hud_card(q_team, 8, 72, 452, 468, "RUNNERS", true);
-    q_rollinfo = text(q_runc, &hx_f14, C_MUTE, 0, 26, ""); one_line(q_rollinfo, 270);
+    q_rollinfo = text(q_runc, &hx_f14, C_MUTE, 0, 26, ""); one_line(q_rollinfo, 176);
+    q_reroll = button(q_runc, 184, -8, 108, 42, "Ask again", reroll_cb, NULL, false);
+    lv_obj_set_style_text_font(lv_obj_get_child(q_reroll, 0), &hx_f14, 0); lv_obj_add_flag(q_reroll, LV_OBJ_FLAG_HIDDEN);
     q_roll = button(q_runc, 300, -8, 116, 42, LV_SYMBOL_BELL " Roll call", roll_cb, NULL, false);
     lv_obj_set_style_text_font(lv_obj_get_child(q_roll, 0), &hx_f14, 0);
     q_list = list(q_runc, 50, 380);
     for (int i = 0; i < RUN_ROWS; i++) {
-        lv_obj_t *r = row(q_list, i, 54, rrow_cb, false);
+        lv_obj_t *r = row(q_list, i, 54, rrow_cb, true);     // tap: on the map; hold: the runner's role
         lv_obj_t *d = lv_obj_create(r); lv_obj_set_size(d, 14, 14); lv_obj_set_pos(d, 4, 10); lv_obj_set_style_radius(d, LV_RADIUS_CIRCLE, 0);
         lv_obj_set_style_border_width(d, 0, 0); no_click(d);
         lv_obj_t *n = text(r, &hx_f16, C_TEXT, 26, 4, ""); one_line(n, 250);
@@ -420,9 +493,10 @@ void build_chasqui(lv_obj_t *pg) {
     q_actc = hud_card(q_team, 472, 72, 448, 150, "ACTIONS", true);
     button(q_actc, 0, 30, 200, 48, LV_SYMBOL_GPS " Share position", pos_cb, NULL, true);
     q_beacon = button(q_actc, 210, 30, 202, 48, "Beacon: off", beacon_cb, NULL, false);
-    button(q_actc, 0, 86, 130, 44, LV_SYMBOL_PLUS " Marker", mark_cb, NULL, false);
-    button(q_actc, 140, 86, 130, 44, LV_SYMBOL_EDIT " Report", report_cb, NULL, false);
-    button(q_actc, 280, 86, 132, 44, LV_SYMBOL_GPS " Map", map_cb, NULL, false);
+    button(q_actc, 0, 86, 98, 44, LV_SYMBOL_PLUS " Marker", mark_cb, NULL, false);
+    button(q_actc, 104, 86, 98, 44, LV_SYMBOL_EDIT " Report", report_cb, NULL, false);
+    button(q_actc, 208, 86, 98, 44, LV_SYMBOL_SETTINGS " Setup", setup_cb, NULL, false);
+    button(q_actc, 312, 86, 100, 44, LV_SYMBOL_GPS " Map", map_cb, NULL, false);
 
     q_markc = hud_card(q_team, 472, 230, 448, 134, "MARKERS", true);
     lv_obj_t *mh = text(q_markc, &hx_f14, C_MUTE, 210, 0, "tap: map  ·  hold: remove yours"); (void)mh;
