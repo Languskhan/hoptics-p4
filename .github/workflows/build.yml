@@ -61,4 +61,9 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           gh run download "$GITHUB_RUN_ID" -n hoptics-p4 -D out
-          gh release create "$GITHUB_REF_NAME" out/* --verify-tag --draft --prerelease --title "Hoptics P4 Console $GITHUB_REF_NAME" --notes "Release notes go here."
+          # a release made on GitHub's site (which makes the tag) gets the files added; otherwise a draft is made
+          if gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" out/* --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" out/* --verify-tag --draft --prerelease --title "Hoptics P4 Console $GITHUB_REF_NAME" --notes "Release notes go here."
+          fi
