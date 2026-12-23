@@ -4,7 +4,7 @@ A native ESP-IDF MeshCore companion for the CrowPanel Advanced 10.1" (ESP32-P4 r
 
 **Status: beta.** Runs on boards V1.2 and V1.3 (ESP32-P4 chip revision v1.x).
 
-### Next
+### New in 0.5.3
 - **Region page: no source set to begin with.** Nothing is fetched until you enter your region's CoreScope server and region code (Region > **Set the source**; **Use SacMesh** fills in Sacramento's). A source you saved before is kept. If you were on the built-in SacMesh one and never saved it, set it once. Clear both boxes to turn the feed off.
 
 ### New in 0.5.2
