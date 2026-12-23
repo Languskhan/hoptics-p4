@@ -1,5 +1,5 @@
-# Region page in one fake feed state (run with RG_MODE=1 loading, 2 error, 3 nothing yet, 4 stale; unset = fresh)
-#@ each RG_MODE 1 2 3 4
+# Region page in one fake feed state (run with RG_MODE=1 loading, 2 error, 3 nothing yet, 4 stale, 5 no source; unset = fresh)
+#@ each RG_MODE 1 2 3 4 5
 page region
 expect_page region
 wait 1200

@@ -104,8 +104,8 @@ All of it is in `src/sim_data.cpp` and is the same every run:
   login in flight; "Get stats" runs a 3 s fake exchange
 - field test (`src/sim_fieldtest.cpp`): 25 samples against Folsom Lake RPT along a route east of Sacramento, with a dead
   stretch and one sample without a GPS fix
-- region feed (`src/sim_region.cpp`): a live.sacmesh.org-shaped snapshot; `RG_MODE=1..4` (environment) for loading,
-  error, empty and stale
+- region feed (`src/sim_region.cpp`): a live.sacmesh.org-shaped snapshot; `RG_MODE=1..5` (environment) for loading,
+  error, empty, stale and no source set
 
 Add a contact by adding a line to `FC[]`; change what the node reports in `hx_get_status()`. If the firmware gains a
 new function the UI calls, the link step names it: add a stand-in to `sim_data.cpp` (data) or `sim_platform.cpp`

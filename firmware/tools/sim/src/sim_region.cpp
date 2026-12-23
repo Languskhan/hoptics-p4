@@ -1,5 +1,5 @@
 // Stand-ins for region.cpp (UI simulator only): a fixed snapshot shaped like a live.sacmesh.org reply.
-// RG_MODE=1 loading, 2 error, 3 nothing yet, 4 stale data (default: fresh data).
+// RG_MODE=1 loading, 2 error, 3 nothing yet, 4 stale data, 5 no source set (default: fresh data).
 #include <stdlib.h>
 #include "sim.h"
 #include "region.h"
@@ -44,12 +44,12 @@ extern "C" int region_refresh(void) { sim_note("region_refresh()"); return 0; }
 extern "C" void region_get_status(rg_status_t *o) {
     int m = mode(); *o = ST;
     uint32_t up = (uint32_t)(esp_timer_get_time() / 1000000);
-    o->state = m == 1 ? RG_ST_LOADING : m == 2 ? RG_ST_ERROR : m == 3 ? RG_ST_IDLE : RG_ST_OK;
+    o->state = m == 1 ? RG_ST_LOADING : m == 2 ? RG_ST_ERROR : m == 3 ? RG_ST_IDLE : m == 5 ? RG_ST_UNSET : RG_ST_OK;
     if (m == 2) snprintf(o->err, sizeof o->err, "Repeaters: Server answered HTTP 503");
     o->updated_up_s = have ? (m == 4 ? (up > 1800 ? up - 1800 : 1) : (up > 120 ? up - 120 : 1)) : 0;
     o->next_s = 180; o->fails = m == 2;
 }
 extern "C" uint32_t region_version(void) { return ST.version; }
 extern "C" bool region_get(rg_snap_t *o) { if (have) *o = S; return have; }
-extern "C" void region_get_cfg(char *u, size_t un, char *c, size_t cn) { snprintf(u, un, RG_DEFAULT_URL); snprintf(c, cn, RG_DEFAULT_CODE); }
+extern "C" void region_get_cfg(char *u, size_t un, char *c, size_t cn) { bool off = mode() == 5; snprintf(u, un, "%s", off ? "" : RG_SACMESH_URL); snprintf(c, cn, "%s", off ? "" : RG_SACMESH_CODE); }
 extern "C" bool region_set_cfg(const char *u, const char *c, char *e, size_t en) { char x[RG_URL_MAX + 1], y[16]; if (!rg_url_ok(u, x, sizeof x)) { snprintf(e, en, "Address must be https://host.name (no login, query or ..)"); return false; } if (!rg_code_ok(c, y, sizeof y)) { snprintf(e, en, "Region code: 2-12 letters or digits, like SMF"); return false; } return true; }

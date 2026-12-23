@@ -217,7 +217,7 @@ static void cfg_open(lv_event_t *) {
 }
 static void cfg_cancel(lv_event_t *) { cfg_close(); }
 static void cfg_bg_cb(lv_event_t *e) { if (lv_event_get_target(e) == g_cfg) cfg_close(); }   // tap outside the card
-static void cfg_defaults(lv_event_t *) { lv_textarea_set_text(g_cfg_url, RG_DEFAULT_URL); lv_textarea_set_text(g_cfg_code, RG_DEFAULT_CODE); cfg_err(""); }
+static void cfg_sacmesh(lv_event_t *) { lv_textarea_set_text(g_cfg_url, RG_SACMESH_URL); lv_textarea_set_text(g_cfg_code, RG_SACMESH_CODE); cfg_err(""); }
 static void cfg_next(lv_event_t *) {                  // Enter in the address field: type the region code next
     lv_obj_remove_state(g_cfg_url, LV_STATE_FOCUSED); lv_obj_add_state(g_cfg_code, LV_STATE_FOCUSED);
     lv_obj_send_event(g_cfg_code, LV_EVENT_FOCUSED, NULL);
@@ -230,7 +230,7 @@ static void cfg_save(lv_event_t *) {
     cfg_close();
     if (!strcmp(u0, u1) && !strcmp(c0, c1)) { toast("Source saved. No change."); return; }
     g_ver = UINT32_MAX; g_dirty = true;
-    toast("Source saved. Loading the region feed...");
+    toast(u1[0] ? "Source saved. Loading the region feed..." : "Region feed off: no source set");
 }
 
 // ---------------- actions ----------------
@@ -239,7 +239,9 @@ static void refresh_cb(lv_event_t *) {
     if (!ns.connected) { toast("No Wi-Fi: connect in Settings first"); return; }
     rg_status_t st; region_get_status(&st);
     if (st.state == RG_ST_LOADING) { toast("Already loading the region feed..."); return; }   // (the UPDATED tile has no disabled state)
+    if (st.state == RG_ST_UNSET) { cfg_open(NULL); return; }
     int w = region_refresh();
+    if (w == -2) { cfg_open(NULL); return; }                                        // cleared a moment ago
     if (w < 0) toast("The region feed is not running (out of memory)");
     else if (w) { char m[48]; snprintf(m, sizeof m, "Refreshed recently. Again in %d s", w); toast(m); }
     else toast("Refreshing the region feed...");
@@ -251,6 +253,8 @@ static void sort_cb(lv_event_t *e) {
     lv_obj_scroll_to_y(g_list, 0, LV_ANIM_OFF);
 }
 static void empty_cb(lv_event_t *) {
+    rg_status_t st; region_get_status(&st);
+    if (st.state == RG_ST_UNSET) { cfg_open(NULL); return; }                        // the source can be set without Wi-Fi
     net_status_t ns; net_get_status(&ns);
     if (!ns.connected) show_page(P_SETTINGS); else refresh_cb(NULL);
 }
@@ -430,18 +434,18 @@ void build_region(lv_obj_t *pg) {
     lv_obj_set_style_bg_opa(cc, LV_OPA_COVER, 0); lv_obj_set_style_radius(cc, 10, 0); lv_obj_set_style_pad_all(cc, 18, 0);
     lv_obj_set_style_border_color(cc, C_ACC, 0); lv_obj_set_style_border_opa(cc, LV_OPA_50, 0);
     card_title(cc, 0, 0, "REGION FEED SOURCE");
-    lv_obj_t *hint = text(cc, &hx_f14, C_DIM, 0, 24, "A CoreScope server (https only) and the region code of its observers.\nSacMesh: live.sacmesh.org, region " RG_DEFAULT_CODE ".");
+    lv_obj_t *hint = text(cc, &hx_f14, C_DIM, 0, 24, "Your region's CoreScope server (https only) and the region code of its observers.\nClear both to turn the feed off.");
     lv_obj_set_width(hint, 640); lv_label_set_long_mode(hint, LV_LABEL_LONG_MODE_WRAP);
-    g_cfg_url = field(cc, 0, 68, 640, "https://live.sacmesh.org", RG_URL_MAX);
+    g_cfg_url = field(cc, 0, 68, 640, "https://your.corescope.site", RG_URL_MAX);
     lv_obj_add_event_cb(g_cfg_url, cfg_next, LV_EVENT_READY, NULL);           // Enter: on to the region code
-    g_cfg_code = field(cc, 0, 128, 180, "SMF", RG_CODE_MAX);
+    g_cfg_code = field(cc, 0, 128, 180, "Code", RG_CODE_MAX);
     lv_textarea_set_accepted_chars(g_cfg_code, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789");
     lv_obj_add_event_cb(g_cfg_code, cfg_save, LV_EVENT_READY, NULL);          // Enter: save
     g_cfg_hint = text(cc, &hx_f14, C_MUTE, 196, 143, "Region code, like SMF");
     g_cfg_err = text(cc, &hx_f14, C_BAD, 196, 128, ""); lv_obj_set_size(g_cfg_err, 444, 48); lv_label_set_long_mode(g_cfg_err, LV_LABEL_LONG_MODE_WRAP);
     lv_obj_add_flag(g_cfg_err, LV_OBJ_FLAG_HIDDEN);
     button(cc, 0, 190, 140, 48, "Cancel", cfg_cancel, NULL, false);
-    button(cc, 156, 190, 140, 48, "Defaults", cfg_defaults, NULL, false);
+    button(cc, 156, 190, 170, 48, "Use SacMesh", cfg_sacmesh, NULL, false);
     button(cc, 640 - 160, 190, 160, 48, "Save", cfg_save, NULL, true);
     lv_obj_add_flag(g_cfg, LV_OBJ_FLAG_HIDDEN);
 }
@@ -512,14 +516,18 @@ static void charts_fill(void) {
 static void status_fill(const rg_status_t *st, const net_status_t *ns) {
     char b[200], u[RG_URL_MAX + 1], code[RG_CODE_MAX + 1], host[64];
     region_get_cfg(u, sizeof u, code, sizeof code); rg_host(u, host, sizeof host);
-    snprintf(b, sizeof b, "%s \xC2\xB7 region %s", host, code); set_text_if(g_srcl, b);
+    if (u[0]) snprintf(b, sizeof b, "%s \xC2\xB7 region %s", host, code); else snprintf(b, sizeof b, "No source set");
+    set_text_if(g_srcl, b);
     uint32_t a = data_age(st);
     bool stale = a != UINT32_MAX && a > 2 * RG_OPEN_S + 60;
     lv_color_t c; const char *empty = NULL, *ebtn = NULL;
     char nx[32] = "";
     if (st->next_s >= 90) snprintf(nx, sizeof nx, " Next in %lu min.", (unsigned long)((st->next_s + 59) / 60));
     else if (st->next_s) snprintf(nx, sizeof nx, " Next in %lu s.", (unsigned long)st->next_s);
-    if (!ns->enabled || !ns->have_creds) {
+    if (st->state == RG_ST_UNSET) {
+        c = C_MUTE; snprintf(b, sizeof b, "Off: no source set. Nothing is fetched.");
+        empty = "Set your region's CoreScope server to see what its observers hear."; ebtn = LV_SYMBOL_SETTINGS "  Set the source";
+    } else if (!ns->enabled || !ns->have_creds) {
         c = C_MUTE; snprintf(b, sizeof b, "Wi-Fi is off. Turn it on in Settings to load the region feed.");
         empty = "The region feed needs Wi-Fi. Turn it on and join a network in Settings."; ebtn = LV_SYMBOL_WIFI "  Wi-Fi settings";
     } else if (!ns->connected) {
@@ -555,7 +563,8 @@ static void status_fill(const rg_status_t *st, const net_status_t *ns) {
     // refresh button: disabled with the reason
     const char *rt = LV_SYMBOL_REFRESH "  Refresh"; char w[32];
     bool en = true;
-    if (!ns->connected) { rt = "No Wi-Fi"; en = false; }
+    if (st->state == RG_ST_UNSET) { rt = "No source"; en = false; }
+    else if (!ns->connected) { rt = "No Wi-Fi"; en = false; }
     else if (st->state == RG_ST_LOADING) { rt = "Loading..."; en = false; }
     else if (st->wait_s) { snprintf(w, sizeof w, "Wait %lu s", (unsigned long)st->wait_s); rt = w; en = false; }
     set_text_if(g_ref_l, rt); btn_enable(g_ref, en);

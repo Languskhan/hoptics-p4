@@ -29,7 +29,7 @@ static TaskHandle_t s_task;
 static rg_snap_t *s_pub, *s_work;          // PSRAM; s_pub only under s_lock, s_work only on the task
 static bool s_have;
 static rg_status_t s_st;
-static char s_url[RG_URL_MAX + 1] = RG_DEFAULT_URL, s_code[RG_CODE_MAX + 1] = RG_DEFAULT_CODE;
+static char s_url[RG_URL_MAX + 1], s_code[RG_CODE_MAX + 1];   // both "" until the owner sets a source
 static bool s_visible, s_manual, s_cfg_new;
 static int64_t s_manual_us;                // last manual refresh (esp_timer us)
 
@@ -49,7 +49,7 @@ static void js_free(void *p) { heap_caps_free(p); }
 // ---- settings (NVS "hxrgn") ----
 // One blob "cfg" holds the address and the region code together (rg_cfg_blob_t). Builds before 0.4.8 saved them as
 // two strings "url" and "code"; those are read once if no blob exists (both must be valid) and erased on the next
-// save. Anything that fails a check leaves both at the defaults.
+// save. Anything that fails a check leaves both empty (feed off).
 static void cfg_load(void) {
     nvs_handle_t h;
     if (nvs_open("hxrgn", NVS_READONLY, &h) != ESP_OK) return;
@@ -66,7 +66,7 @@ static void cfg_load(void) {
     }
     nvs_close(h);
     if (ok) { strlcpy(s_url, u, sizeof s_url); strlcpy(s_code, c, sizeof s_code); }
-    else if (e != ESP_ERR_NVS_NOT_FOUND) ESP_LOGW(TAG, "saved source not valid: using the default");
+    else if (e != ESP_ERR_NVS_NOT_FOUND) ESP_LOGW(TAG, "saved source not valid: feed off until it is set again");
 }
 
 // ---- reply deadline ----
@@ -224,6 +224,8 @@ static void region_task(void *) {
         LOCK();
         bool vis = s_visible, manual = s_manual, fresh = s_cfg_new; uint32_t fails = s_st.fails;
         s_manual = false;
+        if (!s_url[0]) { s_cfg_new = false; s_st.state = RG_ST_UNSET; s_st.next_s = 0; UNLOCK(); last_try = 0; continue; }
+        if (s_st.state == RG_ST_UNSET) s_st.state = RG_ST_IDLE;
         if (!ns.connected) { s_st.state = RG_ST_NO_WIFI; s_st.next_s = 0; UNLOCK(); wifi_since = 0; continue; }
         // Wi-Fi is back: a refresh that failed before stays an error (not "partly updated") until one works
         if (s_st.state == RG_ST_NO_WIFI) s_st.state = fails ? RG_ST_ERROR : s_have ? RG_ST_OK : RG_ST_IDLE;
@@ -261,6 +263,7 @@ extern "C" void region_start(void) {
     s_work = (rg_snap_t *)heap_caps_calloc(1, sizeof(rg_snap_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     s_buf = (char *)heap_caps_malloc(RG_MAX_BODY, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     cfg_load();
+    if (!s_url[0]) s_st.state = RG_ST_UNSET;                   // the page says so at once, not after the first tick
     if (!s_dl_mx || !s_pub || !s_work || !s_buf || esp_timer_create(&ta, &s_dl_t) != ESP_OK ||
         xTaskCreatePinnedToCore(region_task, "region", RG_STACK, NULL, 2, &s_task, 0) != pdPASS) {
         s_task = NULL;
@@ -277,6 +280,7 @@ extern "C" int region_refresh(void) {
     if (!s_lock || !s_task) return -1;
     int64_t now = esp_timer_get_time();
     LOCK();
+    if (!s_url[0]) { UNLOCK(); return -2; }
     int64_t left = s_manual_us ? s_manual_us + (int64_t)RG_MANUAL_S * 1000000 - now : 0;
     if (left > 0) { UNLOCK(); return (int)(left / 1000000) + 1; }
     s_manual_us = now; s_manual = true;
@@ -299,20 +303,26 @@ extern "C" bool region_get(rg_snap_t *out) {
     return h;
 }
 extern "C" void region_get_cfg(char *url, size_t un, char *code, size_t cn) {
-    if (!s_lock) { snprintf(url, un, "%s", RG_DEFAULT_URL); snprintf(code, cn, "%s", RG_DEFAULT_CODE); return; }
+    if (!s_lock) { if (un) url[0] = 0; if (cn) code[0] = 0; return; }
     LOCK(); snprintf(url, un, "%s", s_url); snprintf(code, cn, "%s", s_code); UNLOCK();
 }
 extern "C" bool region_set_cfg(const char *url, const char *code, char *err, size_t errn) {
-    char u[RG_URL_MAX + 1], c[RG_CODE_MAX + 1];
-    if (!url || !url[0]) url = RG_DEFAULT_URL;
-    if (!code || !code[0]) code = RG_DEFAULT_CODE;
-    if (!rg_url_ok(url, u, sizeof u)) { snprintf(err, errn, "Address must be https://host.name (no login, query or ..)"); return false; }
-    if (!rg_code_ok(code, c, sizeof c)) { snprintf(err, errn, "Region code: 2-12 letters or digits, like SMF"); return false; }
+    char u[RG_URL_MAX + 1] = "", c[RG_CODE_MAX + 1] = "";
+    bool off = (!url || !url[0]) && (!code || !code[0]);      // both cleared: no source, nothing fetched
+    if (off) ;
+    else if (!rg_url_ok(url, u, sizeof u)) { snprintf(err, errn, "Address must be https://host.name (no login, query or ..)"); return false; }
+    else if (!rg_code_ok(code, c, sizeof c)) { snprintf(err, errn, "Region code: 2-12 letters or digits, like SMF"); return false; }
     if (!s_lock) { snprintf(err, errn, "Region feed not running"); return false; }
     nvs_handle_t h;
     if (nvs_open("hxrgn", NVS_READWRITE, &h) != ESP_OK) { snprintf(err, errn, "Could not save"); return false; }
-    rg_cfg_blob_t b; rg_cfg_pack(u, c, &b);
-    bool w = nvs_set_blob(h, "cfg", &b, sizeof b) == ESP_OK && nvs_commit(h) == ESP_OK;   // one record: atomic
+    bool w;
+    if (off) {
+        esp_err_t e = nvs_erase_key(h, "cfg");
+        w = (e == ESP_OK || e == ESP_ERR_NVS_NOT_FOUND) && nvs_commit(h) == ESP_OK;
+    } else {
+        rg_cfg_blob_t b; rg_cfg_pack(u, c, &b);
+        w = nvs_set_blob(h, "cfg", &b, sizeof b) == ESP_OK && nvs_commit(h) == ESP_OK;   // one record: atomic
+    }
     if (w) { nvs_erase_key(h, "url"); nvs_erase_key(h, "code"); nvs_commit(h); }        // old format, best effort
     nvs_close(h);
     if (!w) { snprintf(err, errn, "Could not save"); return false; }

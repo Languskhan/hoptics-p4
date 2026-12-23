@@ -4,6 +4,9 @@ A native ESP-IDF MeshCore companion for the CrowPanel Advanced 10.1" (ESP32-P4 r
 
 **Status: beta.** Runs on boards V1.2 and V1.3 (ESP32-P4 chip revision v1.x).
 
+### Next
+- **Region page: no source set to begin with.** Nothing is fetched until you enter your region's CoreScope server and region code (Region > **Set the source**; **Use SacMesh** fills in Sacramento's). A source you saved before is kept. If you were on the built-in SacMesh one and never saved it, set it once. Clear both boxes to turn the feed off.
+
 ### New in 0.5.2
 - **Chasqui v2**, with Hoptics-MC 0.3.5 on the handhelds ([docs/chasqui.md](docs/chasqui.md)):
   - **Team setup** (Chasqui > Actions > **Setup**): name the team's status buttons (and up to three extra ones), and set its quick reports. Both are sent to the team, and again for new runners (10 minutes apart at most). The status names also follow each roll call.
