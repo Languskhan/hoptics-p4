@@ -122,5 +122,23 @@ tap 306 197
 tap 155 256
 tap 761 98
 shot rxt_kb_gone
+# --- the Find hint under the box: no toast over the tabs; it goes on a mode switch, on typing and on close/reopen
+tap 348 98
+tap 306 197
+tap 155 256
+type a
+tap 341 256
+expect_text at least 2 letters
+tap 112 198
+tap 306 197
+expect_no_text at least 2 letters
+tap 155 256
+type a
+tap 341 256
+expect_text at least 2 letters
+tap 928 38
+reachpg 1
+tap 306 197
+expect_no_text at least 2 letters
 tap 928 38
 close

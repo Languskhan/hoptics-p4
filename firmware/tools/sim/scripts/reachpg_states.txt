@@ -20,11 +20,12 @@ expect_text OR PICK ONE OF YOUR CONTACTS
 tap 155 256
 type Folsom
 tap 341 256
-expect_toast needs a server
+expect_text Finding by name needs a server
 shot rxs_noserver_test_other
 tap 200 342
 expect_tap click
 wait 1000
+expect_no_text Finding by name needs a server
 shot rxs_noserver_test_contact
 tap 561 98
 tap 899 560
@@ -123,9 +124,11 @@ tap 306 197
 tap 155 256
 type a
 tap 341 256
-expect_toast at least 2 letters
+expect_text at least 2 letters
+shot rxs_short_find
 tap 155 256
 type ab
+expect_no_text at least 2 letters
 tap 341 256
 wait 2500
 shot rxs_hostile_find
