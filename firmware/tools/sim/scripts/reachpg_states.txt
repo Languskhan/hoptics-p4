@@ -10,6 +10,7 @@ tap 348 98
 tap 212 340
 tap 660 371
 wait 9000
+expect_text No server: only this console listens
 shot rxs_noserver_test_listen
 wait 26000
 expect_text RESULT
