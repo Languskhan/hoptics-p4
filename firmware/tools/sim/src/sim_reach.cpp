@@ -10,7 +10,8 @@
 
 static rx_result_t R; static bool s_open; static uint32_t s_seq = 1, s_ask_ms, s_last_ask, s_err_until;
 static uint8_t s_hash[8]; static char s_key[RX_KEY_HEX + 1], s_q[32];
-static uint32_t s_adv_first;                       // when the tested node's adverts were first asked for
+static uint32_t s_adv_first;
+static int s_asks[8];                              // asks taken per kind, for expect_asks                       // when the tested node's adverts were first asked for
 static uint32_t now32(void) { return (uint32_t)g_sim_ms; }
 static void bump(void) { s_seq++; R.seq = s_seq; }
 static int mode(void) { return g_knobs.rx; }
@@ -163,7 +164,7 @@ static bool ask(int kind) {
     if (now32() < s_err_until || (s_last_ask && now32() - s_last_ask < 2000)) return false;
     s_last_ask = now32(); s_ask_ms = now32();
     R.kind = (uint8_t)kind; R.state = RX_ST_BUSY; R.err[0] = 0; R.wait_s = 0; bump();
-    sim_note("reach ask kind %d", kind);
+    sim_note("reach ask kind %d", kind); s_asks[kind & 7]++;
     return true;
 }
 static void host(void) { snprintf(R.host, sizeof R.host, "%s", mode() == 1 ? "" : mode() == 6 ? "very-long-corescope-host-name.example-mesh.network" : "scope.example-mesh.net"); }
@@ -182,6 +183,7 @@ extern "C" bool reach_ask_adverts(const char *k) {
     if (strcmp(k, s_key)) s_adv_first = now32();
     snprintf(s_key, sizeof s_key, "%s", k); return ask(RX_Q_ADVERTS);
 }
+int sim_reach_asks(int kind) { int n = s_asks[kind & 7]; s_asks[kind & 7] = 0; return n; }
 extern "C" uint32_t reach_seq(void) {
     finish();                                      // wait_s is the back-off at the time of the answer (the page ages it)
     return s_seq;
