@@ -24,3 +24,4 @@ int sim_contact_find(const char *name_part);
 // rxsent: sent log 0 normal, 1 empty, 2 full and hostile.
 void sim_reach_advert(bool flood);        // hx_cmd_advert went out: a new sent-log entry
 int sim_reach_asks(int kind);             // server asks of this RX_Q_* kind taken since the last call (then reset)
+void sim_reach_bump(void);                // seq bumps with nothing new in the result

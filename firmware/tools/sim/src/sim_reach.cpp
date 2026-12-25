@@ -3,7 +3,8 @@
 // 4 errors with a 30 s back-off, 5 empty answers / "not seen" errors, 6 hostile: longest names, odd characters,
 // every list full and cut, 7 odd places: every repeater on one spot, observers across 180 degrees, near a pole, and
 // "placed" ones with NaN / infinite / out-of-range coordinates the page must leave off the map, 8 as 0 but the observer
-// that hears directly stands right next to this console. Asks are refused like the real one: page closed, no server, busy, back-off, within 2 s.
+// that hears directly stands right next to this console, 9 every ask refused for now (as in a back-off), the last
+// answer kept. "rxbump" bumps seq with nothing new (as the real side does when it refreshes the host line). Asks are refused like the real one: page closed, no server, busy, back-off, within 2 s.
 #include <string.h>
 #include <stdio.h>
 #include "sim.h"
@@ -11,8 +12,8 @@
 
 static rx_result_t R; static bool s_open; static uint32_t s_seq = 1, s_ask_ms, s_last_ask, s_err_until;
 static uint8_t s_hash[8]; static char s_key[RX_KEY_HEX + 1], s_q[32];
-static uint32_t s_adv_first;
-static int s_asks[8];                              // asks taken per kind, for expect_asks                       // when the tested node's adverts were first asked for
+static uint32_t s_adv_first;                       // when the tested node's adverts were first asked for
+static int s_asks[8];                              // asks taken per kind, for expect_asks
 static uint32_t now32(void) { return (uint32_t)g_sim_ms; }
 static void bump(void) { s_seq++; R.seq = s_seq; }
 static int mode(void) { return g_knobs.rx; }
@@ -158,7 +159,7 @@ static void finish(void) {
     R.state = RX_ST_DONE; bump();
 }
 static bool ask(int kind) {
-    if (!s_open) return false;
+    if (!s_open || mode() == 9) return false;
     if (mode() == 1) { if (R.state != RX_ST_NOSERVER) { R.state = RX_ST_NOSERVER; R.host[0] = 0; bump(); } return false; }
     if (mode() == 2) { if (R.state != RX_ST_NOWIFI) { R.state = RX_ST_NOWIFI; bump(); } return false; }
     if (R.state == RX_ST_BUSY && mode() != 3) return false;
@@ -184,6 +185,7 @@ extern "C" bool reach_ask_adverts(const char *k) {
     if (strcmp(k, s_key)) s_adv_first = now32();
     snprintf(s_key, sizeof s_key, "%s", k); return ask(RX_Q_ADVERTS);
 }
+void sim_reach_bump(void) { bump(); }
 int sim_reach_asks(int kind) { int n = s_asks[kind & 7]; s_asks[kind & 7] = 0; return n; }
 extern "C" uint32_t reach_seq(void) {
     finish();                                      // wait_s is the back-off at the time of the answer (the page ages it)
