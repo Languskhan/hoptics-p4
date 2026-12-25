@@ -1,0 +1,63 @@
+# Reach page with odd places from the server ("set rx 7"): every repeater on one spot, observers across 180 degrees and
+# near a pole, NaN / infinite / off-the-globe coordinates marked as placed (left off the map, counted as not placed).
+# Then open/close and redraws again and again: the object count must come back to the same number every time.
+set rx 7
+set gps 0
+reachpg 0
+wait 2500
+expect_text Not on the map
+shot rxg_follow_nogps
+tap 578 228
+wait 3000
+shot rxg_follow_replay
+set gps 1
+tap 928 38
+reachpg 0
+wait 2500
+shot rxg_follow_gps
+tap 561 98
+wait 2500
+expect_text Across 180
+shot rxg_hears
+tap 928 38
+# --- leaks: open, use every tab, close; three times over, the screen holds the same objects each time (the first
+# visit builds the Trace route row once, so the count is taken after one full round)
+set rx 0
+reachpg 4
+tap 928 38
+objmark
+reachpg 0
+wait 2500
+tap 530 160
+tap 553 222
+tap 348 98
+tap 306 197
+tap 561 98
+wait 2500
+tap 761 98
+tap 930 98
+tap 125 244
+tap 400 210
+expect_text back to YOU
+tap 285 244
+expect_tap click
+tap 928 38
+expect_objs_same
+reachpg 0
+wait 2500
+tap 578 228
+wait 3000
+tap 561 98
+wait 2500
+tap 761 98
+tap 930 98
+tap 125 244
+tap 928 38
+reachpg 4
+tap 285 244
+tap 928 38
+expect_objs_same
+reachpg 2
+wait 8000
+tap 928 38
+expect_objs_same

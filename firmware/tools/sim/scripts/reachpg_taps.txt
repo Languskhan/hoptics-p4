@@ -1,0 +1,126 @@
+#@ themes 0
+# Reach page interaction: every tappable thing, tab switches while a request is out, close and reopen.
+# --- switching tabs while the server is still answering: no tab stays stuck on "Asking..."
+reachpg 0
+tap 561 98
+tap 130 98
+tap 561 98
+wait 6000
+expect_text Links from the last
+shot rxt_links_after_switch
+tap 130 98
+wait 3000
+expect_text first seen
+# --- Test: listening for another node while other tabs ask the server: their answers still come
+tap 348 98
+tap 306 197
+tap 200 342
+expect_tap click
+expect_text Listening for its advert
+tap 928 38
+reachpg 1
+tap 306 197
+tap 155 256
+type Folsom
+tap 341 256
+wait 2500
+tap 200 342
+expect_text Listening for its advert
+tap 130 98
+tap 530 160
+expect_tap click
+tap 300 301
+expect_tap click
+wait 6000
+expect_text first seen
+tap 561 98
+wait 12000
+expect_text Links from the last
+shot rxt_links_while_test
+tap 348 98
+expect_text Folsom Lake RPT
+# Stop ends the test with a result
+tap 920 162
+expect_tap click
+wait 600
+expect_text RESULT
+# a search answered while another tab is shown is not lost
+tap 155 256
+type Folsom
+tap 341 256
+tap 761 98
+wait 3000
+tap 348 98
+expect_text FOUND ON THE SERVER
+# --- the advert confirm pop-up: No sends nothing
+tap 112 198
+expect_tap click
+tap 212 340
+expect_text Send one advert?
+tap 518 371
+expect_tap click
+expect_no_text Send one advert?
+expect_text RESULT
+# --- Follow: picker open and close, replay twice in a row, play while picker open
+tap 130 98
+tap 530 160
+expect_text PICK A PACKET
+tap 553 222
+expect_tap click
+expect_no_text PICK A PACKET
+tap 578 228
+tap 578 228
+expect_tap click
+wait 3000
+# --- Sent log: every row opens Follow
+tap 761 98
+tap 500 357
+expect_tap click
+expect_text Follow a packet
+wait 2500
+expect_text first seen
+# --- Trace: add, clear, add again, picker close, send
+tap 930 98
+tap 125 244
+tap 940 160
+expect_tap click
+expect_no_text ADD A REPEATER
+tap 125 244
+tap 400 210
+expect_text back to YOU
+tap 285 244
+expect_text nearest first
+tap 125 244
+tap 400 260
+tap 900 244
+expect_tap click
+wait 3000
+expect_text Answered
+# close while a trace is out and the picker is open, then reopen: clean
+tap 125 244
+tap 928 38
+expect_page home
+reachpg 4
+expect_no_text ADD A REPEATER
+shot rxt_trace_reopen
+# --- close from every tab and reopen on another: state right after reopen
+tap 348 98
+tap 306 197
+tap 928 38
+reachpg 1
+expect_text Send one advert and listen
+tap 561 98
+tap 928 38
+reachpg 0
+wait 5000
+expect_text first seen
+expect_no_text PICK A PACKET
+shot rxt_reopen_follow
+# keyboard up, then a tab: the keyboard goes
+tap 348 98
+tap 306 197
+tap 155 256
+tap 761 98
+shot rxt_kb_gone
+tap 928 38
+close
