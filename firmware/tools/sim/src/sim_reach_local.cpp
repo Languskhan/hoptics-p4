@@ -1,6 +1,7 @@
 // Simulator: the console's own side of Reach. The real test store (reach_store.cpp, on the simulated NVS) and a
 // sent log, so the Reach page's Sent log and Test tabs have something to show.
-// "set rxsent N": 0 a normal log (default), 1 empty, 2 full: 24 entries, 8 repeaters each, odd names, unknown clock.
+// "set rxsent N": 0 a normal log (default), 1 empty, 2 full: 24 entries, 8 repeaters each, odd names, unknown clock,
+// 3 chips that only just fit (wide names, "+N more" at the edge) and repeats heard with no SNR (grey chips).
 // An advert sent from the page (hx_cmd_advert) adds an entry whose repeats come in over the next few seconds.
 #include <string.h>
 #include "sim.h"
@@ -27,6 +28,20 @@ static void make(int mode) {
                 uint8_t u[2] = {(uint8_t)(0xE0 + h), (uint8_t)(0x10 * h)};
                 by(e, h % 3 == 2 ? u : c->pub, h == 5 ? 1 : 2, 9.0f - 3.3f * h);
             }
+        }
+        return;
+    }
+    if (mode == 3) {
+        const hx_contact_t *smf = sim_contact(sim_contact_find("Sutter")), *ci = sim_contact(sim_contact_find("Citrus"));
+        uint8_t u1[1] = {0xE7};
+        for (int i = 2; i >= 0; i--) {
+            rx_sent_t *e = rx_sent_add(&s_r);
+            e->ptype = 5; e->route = 1; e->t = now_u - 300 * (uint32_t)(i + 1); e->t_ms = now_m - 300000 * (uint32_t)(i + 1);
+            snprintf(e->what, sizeof e->what, "%s", i == 0 ? "Wide chips" : i == 1 ? "No SNR" : "Five wide");
+            for (int k = 0; k < 8; k++) e->hash[k] = (uint8_t)(0x51 + 11 * i + 3 * k);
+            if (i == 0) { by(e, smf->pub, 2, 9.0f); by(e, aub->pub, 2, -6.0f); by(e, ci->pub, 2, 2.0f); by(e, fol->pub, 2, NAN); }
+            if (i == 1) { by(e, fol->pub, 2, NAN); by(e, pla->pub, 2, NAN); by(e, u1, 1, NAN); by(e, aub->pub, 2, -1.0f); }
+            if (i == 2) { by(e, smf->pub, 2, NAN); by(e, aub->pub, 2, NAN); by(e, ci->pub, 2, NAN); by(e, pla->pub, 2, NAN); by(e, fol->pub, 2, 1.0f); }
         }
         return;
     }

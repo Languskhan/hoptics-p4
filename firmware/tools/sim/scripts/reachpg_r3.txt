@@ -1,0 +1,86 @@
+# Reach round 3: chips that only just fit and grey no-SNR chips (Sent log), a no-SNR row followed, the "+N right next
+# to it" note, nearby answers and direct contacts in one list (no server), and the Trace result after close/reopen.
+# --- Sent log: wide chips end before the arrow, "+N more" keeps its room; repeats with no SNR are grey, no number
+set rxsent 3
+reachpg 3
+expect_text +2 more
+shot rx3_sent_chips
+tap 500 299
+expect_tap click
+wait 2500
+expect_text WHO HEARD IT
+shot rx3_follow_nosnr
+tap 761 98
+tap 500 243
+expect_tap click
+wait 2500
+shot rx3_follow_wide
+tap 761 98
+tap 500 355
+expect_tap click
+wait 2500
+tap 928 38
+# the same rows with no server: repeats with no SNR are listed without a number
+set rx 1
+reachpg 3
+tap 500 299
+expect_tap click
+expect_text No SNR
+shot rx3_follow_nosnr_alone
+tap 928 38
+# --- Test with an observer that hears directly on the console's own spot: "+N right next to it" under HEARD DIRECTLY
+set rxsent 0
+set rx 8
+reachpg 1
+tap 212 340
+tap 660 371
+expect_tap click
+wait 12000
+expect_text right next to it
+shot rx3_test_beside
+tap 920 162
+wait 600
+expect_text RESULT
+shot rx3_test_beside_done
+tap 928 38
+# --- no server: a repeater that answered nearby is not listed again as a direct contact
+set rx 1
+reachpg 2
+expect_text direct route
+shot rx3_alone_before
+tap 899 560
+expect_tap click
+wait 4000
+expect_no_text direct route
+shot rx3_alone_merged
+tap 928 38
+# --- Trace: the result is shown again after close and reopen; a route never sent reopens with the plain hint
+set rx 0
+reachpg 4
+tap 285 244
+tap 125 244
+tap 400 210
+tap 900 244
+expect_tap click
+wait 3000
+expect_text Answered
+tap 928 38
+reachpg 4
+expect_text Answered
+expect_text weakest
+shot rx3_trace_reopen
+tap 285 244
+tap 928 38
+wait 16000
+reachpg 4
+expect_text Answered
+tap 125 244
+tap 400 260
+tap 900 244
+tap 928 38
+reachpg 4
+wait 3000
+expect_text weakest
+shot rx3_trace_reopen_wait
+tap 928 38
+close

@@ -414,7 +414,7 @@ static void fol_draw(void) {
     for (int i = 0; i < nr && n < PTS_MAX - 1; i++) { pt_t q = mk_pt(f->r[i].placed, f->r[i].lat, f->r[i].lon); if (q.ok) { P->pla[n] = q.la; P->plo[n++] = q.lo; } }
     if (me.ok && n < PTS_MAX) { P->pla[n] = me.la; P->plo[n++] = me.lo; }
     proj_t pj; proj_fit(&pj, n, 500, 240, 284, 192);
-    // lines: every step a report really showed (solid when the code names one repeater, dashed when a guess)
+    // lines: every step a report really showed (solid when both ends name one repeater, dashed when either is a guess)
     P->nedge = 0; int ns = 0, unplaced = 0, unobs = 0;
     for (int k = 0; k < nr; k++) {
         const rx_report_t *r = &f->r[k];
@@ -426,7 +426,7 @@ static void fol_draw(void) {
             if (!oka || !okb || ns >= SEG_MAX) continue;
             int x1, y1, x2, y2; proj(&pj, a.la, a.lo, &x1, &y1); proj(&pj, b.la, b.lo, &x2, &y2);
             line_pts(ns, x1, y1, x2, y2);
-            lv_obj_t *l = seg(f_layer, P->seg[ns++], C_ACC, 3, hop_guess(&f->hop[to]));
+            lv_obj_t *l = seg(f_layer, P->seg[ns++], C_ACC, 3, hop_guess(&f->hop[to]) || (from >= 0 && hop_guess(&f->hop[from])));
             lv_obj_set_user_data(l, (void *)(intptr_t)(i + 1));
         }
     }
@@ -439,7 +439,7 @@ static void fol_draw(void) {
         if (!oka || !b.ok || last >= nh) continue;
         int x1, y1, x2, y2; proj(&pj, a.la, a.lo, &x1, &y1); proj(&pj, b.la, b.lo, &x2, &y2);
         line_pts(ns, x1, y1, x2, y2);
-        lv_obj_t *l = seg(f_layer, P->seg[ns++], C_GOOD, 1, false, LV_OPA_60);   // solid: dashed means a guess
+        lv_obj_t *l = seg(f_layer, P->seg[ns++], C_GOOD, 1, last >= 0 && hop_guess(&f->hop[last]), LV_OPA_60);   // from a guess: a guess
         lv_obj_set_user_data(l, (void *)(intptr_t)(np + 1));
     }
     g_play_max = depth + 1;
@@ -450,7 +450,7 @@ static void fol_draw(void) {
         lv_obj_t *d = dot(f_layer, x, y, 10, C_GOOD, false); lv_obj_set_style_radius(d, 2, 0);
     }
     // code labels: one is left out where it would sit on a label already placed (YOU and FROM go first)
-    lv_area_t lab[24]; int nlab = 0;
+    lv_area_t lab[24]; int nlab = 0; lv_obj_t *labo[24]; int nlo = 0;
     if (me.ok) { int x, y; proj(&pj, me.la, me.lo, &x, &y); lab[nlab++] = { x + 12, y - 8, x + 42, y + 8 }; }
     if (org.ok && !F.mine && nlab < 24) { int x, y; proj(&pj, org.la, org.lo, &x, &y); lab[nlab++] = { x + 12, y - 8, x + 50, y + 8 }; }
     for (int i = 0; i < nh; i++) {
@@ -466,7 +466,9 @@ static void fol_draw(void) {
         lab[nlab++] = r;
         lv_obj_t *t = text(f_layer, &hx_mono12, g ? C_SOFT : C_TEXT, x + 10, y - 20, cd);
         lv_obj_set_style_bg_color(t, C_CARD, 0); lv_obj_set_style_bg_opa(t, LV_OPA_70, 0);   // readable over lines
+        if (nlo < 24) labo[nlo++] = t;
     }
+    for (int i = 0; i < nlo; i++) lv_obj_move_foreground(labo[i]);              // a later dot never hides a code
     if (org.ok && !F.mine) { int x, y; proj(&pj, org.la, org.lo, &x, &y); dot(f_layer, x, y, 18, C_MINE, true); text(f_layer, &hx_mono12, C_TEXT, x + 14, y - 6, "FROM"); }
     if (me.ok) { int x, y; proj(&pj, me.la, me.lo, &x, &y); dot(f_layer, x, y, 18, C_TEXT, false); text(f_layer, &hx_mono12, C_TEXT, x + 14, y - 6, "YOU"); }
     if (!n) text(f_layer, &hx_f16, C_MUTE, 120, 170, "No positions known: nothing to place on the map.");
@@ -724,7 +726,8 @@ static void last_lines(void) {
         clock_or_ago(a, sizeof a, L.t, 0);
         snprintf(b, sizeof b, "Last test %s", L.t ? a : "(time unknown)"); set_text_if(t_last1, b);
         rx_dist(d, sizeof d, L.km_m >= 0 ? L.km_m / 1000.0 : -1, true, true);
-        snprintf(b, sizeof b, "%u+ direct \xC2\xB7 %u+ repeaters \xC2\xB7 %u+ observers \xC2\xB7 %s", L.direct, L.repeats, L.observers, d);
+        char o[32] = ""; if (L.observers) snprintf(o, sizeof o, " \xC2\xB7 %u+ observers", L.observers);   // 0: none, or no server
+        snprintf(b, sizeof b, "%u+ direct \xC2\xB7 %u+ repeaters%s \xC2\xB7 %s", L.direct, L.repeats, o, d);
         set_text_if(t_last2, b);
     } else { set_text_if(t_last1, "No test of this console yet"); set_text_if(t_last2, ""); }
 }
@@ -1153,6 +1156,8 @@ static void hears_draw(void) {
         hx_status_t st; hx_get_status(&st);
         for (int i = 0; i < s_oc_n && y[1] < 54 * 24; i++) {
             if (s_oc[i].path_len != 0 || !infra(s_oc[i].type)) continue;
+            bool dup = false; for (int j = 0; j < nd && !dup; j++) dup = !memcmp(P->disc.r[j].pre, s_oc[i].pub, 6);   // its row is above
+            if (dup) continue;
             char a[12]; ago(a, sizeof a, st.clock, s_oc[i].last_heard);
             snprintf(sub, sizeof sub, "direct route \xC2\xB7 %s ago", a);
             hrow(h_list[1], y[1], s_oc[i].name, sub, "", C_TEXT); y[1] += 54;
@@ -1229,14 +1234,15 @@ static void sent_draw(void) {
         ctext(r, &hx_f16, C_TEXT, 96, 14, 210, s->what);
         int x = 316, n = s->n_by < RX_BY_MAX ? s->n_by : RX_BY_MAX;
         if (!n) text(r, &hx_f14, C_MUTE, x, 16, s->route >= 2 ? "No echo heard (normal for a direct message)" : "No echo heard (normal for a quiet moment)");
-        for (int j = 0; j < n; j++) {
-            if (x > 760) { snprintf(t, sizeof t, "+%d more", n - j); chip(r, x, 12, t, C_LINE, false); break; }
+        for (int j = 0; j < n; j++) {               // chips end before the arrow; room is kept for "+N more" while more follow
             int hs = s->by[j].hs == 1 ? 1 : 2;
             char nm[48]; bool g; code_name(nm, sizeof nm, s->by[j].code, hs, &g, 16);
             float sn = s->by[j].snr4 / 4.0f;
             if (s->by[j].snr4 != -128) snprintf(t, sizeof t, "%s  %+.1f", nm, sn); else snprintf(t, sizeof t, "%s", nm);
-            lv_obj_t *ch = chip(r, x, 12, t, s->by[j].snr4 != -128 ? snr_color(sn) : C_LINE, g);   // no SNR: only heard further on
-            x += width_of(ch) + 8;
+            lv_obj_t *ch = chip(r, x, 12, t, s->by[j].snr4 != -128 ? snr_color(sn) : C_MUTE, g);   // no SNR (grey): only heard further on
+            int w = width_of(ch);
+            if (x + w > (j + 1 < n ? 820 : 910)) { lv_obj_delete(ch); snprintf(t, sizeof t, "+%d more", n - j); chip(r, x, 12, t, C_LINE, false); break; }
+            x += w + 8;
         }
         text(r, &hx_f20, C_MUTE, 922, 12, LV_SYMBOL_RIGHT);
     }
@@ -1382,6 +1388,17 @@ static void trace_tick(void) {
     if (t.seq != TQ.seen) { TQ.seen = t.seq; tr_res_draw(&t); }
     if (t.state != HX_TR_WAIT) TQ.posted = false;
 }
+// Opening again: the steps were freed on close. A trace still being followed is drawn again on the next poll; our
+// last answered one (same route, same send) is shown again; anything else starts clean, so the summary never speaks
+// of steps that aren't listed.
+static const char TR_HINT[] = "Pick a route above, then Send one trace.";
+static void tr_reopen(void) {
+    if (TQ.posted) { TQ.seen = (uint32_t)-1; return; }
+    hx_trace_t t; hx_get_trace(&t);
+    bool ours = TQ.have0 && TQ.n && t.hs == 2 && t.n == TQ.n && t.t_start_ms == TQ.start0 && !memcmp(t.path, TQ.path, (size_t)TQ.n * 2);
+    if (!ours) { set_text_if(tr_sum, TR_HINT); return; }
+    tr_res_draw(&t);
+}
 static void build_trace(lv_obj_t *b) {
     lv_obj_t *c = hud_card(b, 20, 0, 984, 150, "ROUTE", true);
     tr_chips = plain(c, 0, 32, 964, 34);
@@ -1395,7 +1412,7 @@ static void build_trace(lv_obj_t *b) {
     static const int hx[] = { 0, 520, 720 };
     for (int i = 0; i < 3; i++) text(r, &hx_mono12, C_DIM, hx[i], 32, hd[i]);
     tr_rows = vlist(r, 0, 50, 964, 150);
-    tr_sum = wrap(r, &hx_f14, C_SOFT, 0, 206, 950, "Pick a route above, then Send one trace.");
+    tr_sum = wrap(r, &hx_f14, C_SOFT, 0, 206, 950, TR_HINT);
     lv_obj_set_height(tr_sum, 40); lv_label_set_long_mode(tr_sum, LV_LABEL_LONG_MODE_DOTS);
     text(r, &hx_mono12, C_MUTE, 0, 256, "A trace goes along exactly this route and back. Repeaters on the route see it; nothing else changes.");
     tr_pick = hud_card(b, 20, 0, 984, 458, "ADD A REPEATER", true);
@@ -1498,7 +1515,7 @@ static void reachpg_close(void) {
     for (int i = 0; i < 2; i++) lv_obj_clean(h_list[i]);
     lv_obj_clean(s_list); lv_obj_clean(tr_rows); lv_obj_clean(tr_plist);
     lv_obj_add_flag(f_pick, LV_OBJ_FLAG_HIDDEN); lv_obj_add_flag(tr_pick, LV_OBJ_FLAG_HIDDEN);
-    memset(&T, 0, sizeof T); t_other = false; F.got = F.nf = false; g_want = RX_Q_NONE; g_owner = -1; h_asked_links = false; g_ask_q[0] = 0; TQ.posted = false;
+    memset(&T, 0, sizeof T); t_other = false; F.got = F.nf = false; g_want = RX_Q_NONE; g_owner = -1; h_asked_links = false; g_ask_q[0] = 0;   // TQ stays: a trace out is followed on when the page opens again
     heap_caps_free(P); P = NULL;
 }
 
@@ -1538,6 +1555,7 @@ void reachpg_open(int tab) {
             if (!in) memset(&F, 0, sizeof F);
         }
         if (!F.on && P->ns) fol_from_sent(&P->sent[0]);
+        tr_reopen();
         for (int i = 0; i < RX_TABS; i++) g_dirty[i] = true;
         if (!g_tm) g_tm = lv_timer_create(poll_cb, 500, NULL); else lv_timer_resume(g_tm);
         sub_line();
