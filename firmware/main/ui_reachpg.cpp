@@ -894,7 +894,7 @@ static void verdict_draw(void) {
     lv_color_t tc = vd.tone == RX_TONE_GOOD ? C_GOOD : vd.tone == RX_TONE_WARN ? C_WARN : C_BAD;
     char who[RX_NAME_MAX + 4]; snprintf(who, sizeof who, "%s", T.self ? "THIS CONSOLE" : T.name[0] ? T.name : "NODE");
     if (run) {
-        uint32_t now = now_ms(), left = T.t_end > now ? (T.t_end - now) / 1000 + 1 : 0;
+        uint32_t now = now_ms(), left = (int32_t)(T.t_end - now) > 0 ? (T.t_end - now) / 1000 + 1 : 0;
         snprintf(h, sizeof h, "LISTENING \xC2\xB7 %lu S LEFT \xC2\xB7 %s", (unsigned long)left, who);
         bg_color_if(t_bar, C_ACC);
         const char *ti = (T.got || T.have_s) && (l.direct || l.repeats || l.observers) ? "Heard it. Collecting..." :
@@ -979,12 +979,12 @@ static void test_tick(void) {                     // 0.5 s: what the test is wai
         }
     }
     // poll only when the server is free and no other tab's ask waits: a test poll must never replace that ask
-    if (!T.local_only && srv_ok() && now >= T.t_next && !g_want && P->res.state != RX_ST_BUSY) {
+    if (!T.local_only && srv_ok() && (int32_t)(now - T.t_next) >= 0 && !g_want && P->res.state != RX_ST_BUSY) {
         T.t_next = now + TEST_POLL_MS;
         if (T.have_hash) { memcpy(g_ask_hash, T.hash, 8); ask(1, RX_Q_PACKET); }
         else if (!T.self) { snprintf(g_ask_key, sizeof g_ask_key, "%s", T.key); ask(1, RX_Q_ADVERTS); }
     }
-    if (now >= T.t_end) test_end();
+    if ((int32_t)(now - T.t_end) >= 0) test_end();   // wrap-safe: the ms clock is 32-bit (49.7 days)
 }
 static void test_result(void) {                   // a server answer for the Test tab arrived
     rx_result_t *r = &P->res;
