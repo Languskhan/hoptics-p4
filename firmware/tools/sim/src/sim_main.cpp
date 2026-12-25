@@ -230,6 +230,7 @@ static bool run_line(char *line, int ln) {
         else if (!strcmp(a1, "rx")) g_knobs.rx = x; else if (!strcmp(a1, "rxsent")) g_knobs.rxsent = x;
         else { printf("ERROR line %d: unknown knob '%s'\n", ln, a1); return false; }
         run_ms(300);
+    } else if (!strcmp(cmd, "rxbump")) { sim_reach_bump(); run_ms(600);
     } else if (!strcmp(cmd, "expect_asks")) {                        // expect_asks KIND LO HI: server asks since the last check
         int k = 0, lo = 0, hi = 0; sscanf(r.c_str(), "%d %d %d", &k, &lo, &hi);
         int n = sim_reach_asks(k); bool ok = n >= lo && n <= hi;

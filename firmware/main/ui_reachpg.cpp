@@ -190,6 +190,9 @@ static void my_key(uint8_t k[32]) { hx_node_pubkey(k); }
 static int g_owner = -1, g_want;                  // g_want: RX_Q_* still to send
 static uint8_t g_ask_hash[8]; static char g_ask_key[RX_KEY_HEX + 1], g_ask_q[32];
 static uint32_t g_seq, g_res_ms, g_try_ms, g_sent_v, g_sent_ms;
+// Adverts and search answers don't say which node or words they are for: one counts only if it came after the ask
+// for this test / this search was taken (an older one's answer may still be the newest result). 0 = not taken yet.
+static uint32_t g_adv_seq, g_find_seq;
 static bool no_server(void) { return !P || P->res.state == RX_ST_NOSERVER || !P->res.host[0]; }
 static bool no_wifi(void) { return P && P->res.state == RX_ST_NOWIFI; }
 static bool srv_ok(void) { return !no_server() && !no_wifi(); }
@@ -201,8 +204,8 @@ static bool ask_now(int kind) {
     switch (kind) {
     case RX_Q_PACKET: return reach_ask_packet(g_ask_hash);
     case RX_Q_LINKS: return reach_ask_links(g_ask_key);
-    case RX_Q_FIND: return reach_ask_find(g_ask_q);
-    case RX_Q_ADVERTS: return reach_ask_adverts(g_ask_key);
+    case RX_Q_FIND: if (!reach_ask_find(g_ask_q)) return false; g_find_seq = reach_seq(); return true;
+    case RX_Q_ADVERTS: if (!reach_ask_adverts(g_ask_key)) return false; g_adv_seq = reach_seq(); return true;
     }
     return true;
 }
@@ -751,7 +754,7 @@ static void test_end(void) {
     verdict_draw(); last_lines();
 }
 static void test_begin(bool self) {
-    memset(&T, 0, sizeof T);
+    memset(&T, 0, sizeof T); g_adv_seq = 0;
     T.self = self; T.st = T_LISTEN; T.t0 = now_ms(); T.t_end = T.t0 + TEST_WAIT_MS; T.t_next = T.t0 + 8000;   // reports take a few s
 }
 static void advert_go(void) {                     // the owner said yes in the confirm pop-up
@@ -804,7 +807,7 @@ static void find_cb(lv_event_t *) {
     if (strlen(c) < 2) { toast("Type at least 2 letters of its name, or the start of its key"); return; }
     if (!srv_ok()) { toast("Finding a node by name needs a server: pick one of your contacts instead"); return; }
     if (!P) return;
-    snprintf(g_ask_q, sizeof g_ask_q, "%s", c); P->nn = 0; ask(1, RX_Q_FIND);
+    snprintf(g_ask_q, sizeof g_ask_q, "%s", c); P->nn = 0; g_find_seq = 0; ask(1, RX_Q_FIND);
     olist_draw();
 }
 static void olist_draw(void) {
@@ -990,11 +993,11 @@ static void test_tick(void) {                     // 0.5 s: what the test is wai
 }
 static void test_result(void) {                   // a server answer for the Test tab arrived
     rx_result_t *r = &P->res;
-    if (g_ask_q[0] && r->kind == RX_Q_FIND && r->state == RX_ST_DONE) {   // kept even if another tab is shown now
+    if (g_ask_q[0] && r->kind == RX_Q_FIND && r->state == RX_ST_DONE && g_find_seq && (int32_t)(r->seq - g_find_seq) > 0) {   // kept even if another tab is shown now
         P->nn = r->nn < RX_FIND_MAX ? r->nn : RX_FIND_MAX; memcpy(P->nodes, r->nodes, sizeof P->nodes);
     }
     if (r->state != RX_ST_DONE || T.st != T_LISTEN) return;
-    if (r->kind == RX_Q_ADVERTS && !T.self) {
+    if (r->kind == RX_Q_ADVERTS && !T.self && g_adv_seq && (int32_t)(r->seq - g_adv_seq) > 0) {
         int n = r->nadv < RX_ADV_MAX ? r->nadv : RX_ADV_MAX;
         if (!T.adv0_ok) { memcpy(P->adv0, r->adv, sizeof P->adv0); P->nadv0 = (uint8_t)n; T.adv0_ok = true; return; }
         for (int i = 0; i < n && !T.have_hash; i++) {   // newest first: the first hash not seen before is its new advert

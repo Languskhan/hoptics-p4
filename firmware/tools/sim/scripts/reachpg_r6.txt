@@ -1,0 +1,28 @@
+#@ themes 0
+# Test a node > Another node: a new test never takes its adverts baseline from an older test's answer.
+# Node A's baseline holds its new advert (asked first, answered 21 s later). A is stopped and node B picked while asks
+# are refused (rx 9), then seq bumps with A's answer still the newest. B must wait for its own answer as its baseline,
+# then see its new advert ~20 s later.
+reachpg 1
+tap 306 197
+tap 155 256
+type Folsom
+tap 341 256
+wait 2500
+expect_text FOUND ON THE SERVER
+set rx 3
+tap 200 342
+wait 21000
+set rx 0
+wait 3000
+expect_text Listening for its advert
+set rx 9
+tap 920 162
+wait 600
+tap 200 392
+rxbump
+wait 1000
+set rx 0
+wait 26000
+expect_text Heard it. Collecting
+shot rx6_other_baseline
