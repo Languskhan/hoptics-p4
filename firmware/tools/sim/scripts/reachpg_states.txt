@@ -176,6 +176,7 @@ tap 553 222
 tap 561 98
 shot rxs_nogps_hears
 tap 348 98
+expect_text Ready to test
 shot rxs_nogps_test
 tap 928 38
 # --- from a packet's details: Follow in Reach (server back, GPS back)
