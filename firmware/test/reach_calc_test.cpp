@@ -49,6 +49,9 @@ static void distances(void) {
     rx_dist(b, sizeof b, 66, true, true); CHECK(!strcmp(b, "41+ mi"), "%s", b);
     rx_dist(b, sizeof b, 9.94, false, false); CHECK(!strcmp(b, "9.9 km"), "%s", b);
     rx_dist(b, sizeof b, 12.4, false, false); CHECK(!strcmp(b, "12 km"), "%s", b);
+    rx_dist(b, sizeof b, 67.5, true, true); CHECK(!strcmp(b, "41+ mi"), "%s", b);    // 41.94 mi: down, never "42+"
+    rx_dist(b, sizeof b, 12.99, false, false); CHECK(!strcmp(b, "12 km"), "%s", b);
+    rx_dist(b, sizeof b, 9.99, false, true); CHECK(!strcmp(b, "9.9+ km"), "%s", b);
     rx_dist(b, sizeof b, -1, true, false); CHECK(!strcmp(b, "-"), "%s", b);
     rx_dist(b, sizeof b, INFINITY, true, false); CHECK(!strcmp(b, "-"), "%s", b);
     rx_dist(b, 4, 1234, true, true); CHECK(strlen(b) == 3, "cut");

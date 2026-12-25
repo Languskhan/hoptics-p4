@@ -186,7 +186,8 @@ static void my_key(uint8_t k[32]) { hx_node_pubkey(k); }
 
 // ---------------- server requests ----------------
 // One request at a time; the newest ask replaces a queued one. The tab that asked last owns the BUSY/ERROR state.
-// An ask the server side refuses (page closed, no server, or in back-off after failures) is kept and tried again by the poll.
+// An ask the server side refuses (in back-off after failures) is kept and tried again by the poll; with no server
+// set it is dropped.
 static int g_owner = -1, g_want;                  // g_want: RX_Q_* still to send
 static uint8_t g_ask_hash[8]; static char g_ask_key[RX_KEY_HEX + 1], g_ask_q[32];
 static uint32_t g_seq, g_res_ms, g_try_ms, g_sent_v, g_sent_ms;
@@ -954,7 +955,7 @@ static void verdict_draw(void) {
     if (srv_ok() && !T.local_only) rx_atleast(v, sizeof v, l.observers, true); else snprintf(v, sizeof v, "-");
     kpi(2, "OBSERVERS", v, T.prev.observers, l.observers, pv && srv_ok() && !T.local_only, "");
     rx_dist(v, sizeof v, l.has_km ? l.km : -1, true, true);
-    kpi(3, "FARTHEST", v, lround(rx_km_to_mi(T.prev.km_m / 1000.0)), lround(rx_km_to_mi(l.km)), pv && l.has_km && T.prev.km_m >= 0, " mi");
+    kpi(3, "FARTHEST", v, (long)floor(rx_km_to_mi(T.prev.km_m / 1000.0)), (long)floor(rx_km_to_mi(l.km)), pv && l.has_km && T.prev.km_m >= 0, " mi");
     // heard it directly: first repeaters, observers that heard it with no repeater between, our own echoes
     int y = 0;
     const rx_follow_t *f = T.got ? &P->tf : NULL;
