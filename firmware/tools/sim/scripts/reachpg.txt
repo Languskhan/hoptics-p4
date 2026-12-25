@@ -102,11 +102,13 @@ shot rx_hears_again
 tap 928 38
 # entry points: the Radio page's Reach button and the Map page's Reach button
 page radio
+shot rx_entry_radio
 tap 944 375
 expect_tap click
 expect_text Where your packets go
 tap 928 38
 page map
+shot rx_entry_map
 tap 684 412
 expect_tap click
 expect_text Where your packets go
