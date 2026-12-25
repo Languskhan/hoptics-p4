@@ -1196,13 +1196,13 @@ static void hears_draw(void) {
     if (!y[0]) wrap(h_list[0], &hx_f14, C_MUTE, 0, 4, 260, busy ? "Asking the server..." : srv_ok() ? "Nobody reported hearing you yet." : "No answers yet. Tap Ask nearby now.");
     if (!y[1]) wrap(h_list[1], &hx_f14, C_MUTE, 0, 4, 260, busy ? "Asking the server..." : "Nothing heard directly yet.");
     compass_draw(me);
-    char f[260];
+    char f[260];                                  // the server's name is in the page header: a long one here would cut the limits off
     static const char ASKN[] = "Ask nearby asks the repeaters in direct range how well they hear you: once a minute at most, and their answers aren't signed.";
     if (no_server()) snprintf(f, sizeof f, "No server set: these lists come from this console only. %s", ASKN);
     else if (no_wifi()) snprintf(f, sizeof f, "No Wi-Fi: only this console's own answers for now. %s", ASKN);
     else if (mine_error(2)) { char e[120]; err_txt(e, sizeof e); snprintf(f, sizeof f, "Links: %s. %s", e, ASKN); }
     else if (P->links_ok && !P->links.known) snprintf(f, sizeof f, "This console's path code isn't unique on %s, so its links can't be told apart from another node's.", P->res.host);
-    else if (P->links_ok) snprintf(f, sizeof f, "Links from the last %u day%s, from %s%s. %s", P->links.days, P->links.days == 1 ? "" : "s", P->res.host, P->links.partial ? " (busy node: a partial count)" : "", ASKN);
+    else if (P->links_ok) snprintf(f, sizeof f, "Links from the last %u day%s, from the server%s. %s", P->links.days, P->links.days == 1 ? "" : "s", P->links.partial ? " (busy node: a partial count)" : "", ASKN);
     else snprintf(f, sizeof f, "Asking %s for links... %s", P->res.host, ASKN);
     set_text_if(h_foot, f);
 }
