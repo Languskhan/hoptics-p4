@@ -192,6 +192,7 @@ static bool run_line(char *line, int ln) {
         int i = sim_contact_find(r.c_str()); if (i < 0) { printf("ERROR line %d: no contact '%s'\n", ln, r.c_str()); return false; }
         ui_repstat_open(sim_contact(i)->pub, sim_contact(i)->name); run_ms(400);
     } else if (!strcmp(cmd, "fieldtest")) { ft_ui_open(); run_ms(400);
+    } else if (!strcmp(cmd, "reachpg")) { reachpg_open(atoi(rest)); run_ms(400);
     } else if (!strcmp(cmd, "nearby")) { ui_discover_open(); run_ms(400);
     } else if (!strcmp(cmd, "confirm")) {
         confirm("Restart now?", "The console restarts to apply the new theme. Messages and contacts are kept.", "Restart", sim_confirm_yes); run_ms(400);

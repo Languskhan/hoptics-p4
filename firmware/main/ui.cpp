@@ -628,6 +628,7 @@ void ui_start(void) {
     tones_build(scr);                                  // notification tones pop-up + editor
     devices_build(scr);                                // I2C add-ons pop-up
     area_build(scr);                                   // area desk pop-up
+    reachpg_build(scr);                                // Reach page (opened from Map, Radio, packet details)
     updates_build(scr);                                // firmware updates from GitHub
     backup_build(scr);                                 // Settings > Backup
     hx_status_t st; hx_get_status(&st);

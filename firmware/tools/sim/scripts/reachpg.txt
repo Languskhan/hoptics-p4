@@ -1,0 +1,12 @@
+# Reach page design sample: the five tabs
+reachpg 0
+shot rx_follow
+reachpg 1
+shot rx_test
+reachpg 2
+shot rx_hears
+reachpg 3
+shot rx_sent
+reachpg 4
+shot rx_trace
+close

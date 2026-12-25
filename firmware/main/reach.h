@@ -1,0 +1,108 @@
+// Reach: where this console's packets go. Shared contract between
+//   reach_net.cpp   server side: CoreScope requests, run on the Region feed's own task (never a second TLS connection)
+//   node.cpp        this console's own side: the sent log (own packets + repeaters heard passing them on)
+//   reach_calc.h    pure maths and the Test verdict (host-tested)
+//   ui_reachpg.cpp  the Reach page (five tabs)
+// Everything from the air or the server is untrusted: names are cleaned (rg_text), codes and keys are hex-checked,
+// every count is capped. Every distance and count shown is "at least this much". A short path code that more than
+// one repeater uses is a guess and is shown as one.
+#pragma once
+#include <stdint.h>
+#include <stdbool.h>
+#include <stddef.h>
+
+#define RX_NAME_MAX   32       // bytes incl. NUL (UTF-8 safe cut, rg_text)
+#define RX_KEY_HEX    64       // full public key as hex (CoreScope's node id)
+#define RX_HOPS_MAX   32       // distinct path codes kept per packet (more: cut, 'cut' set)
+#define RX_CAND_MAX   3        // places kept for a code more than one repeater uses
+#define RX_REPORTS_MAX 24      // observer reports kept per packet (more: cut, 'cut' set)
+#define RX_RPATH_MAX  16       // hops kept per report
+#define RX_LINKS_MAX  24       // links kept for Who hears you (more: 'more' counts the rest)
+#define RX_FIND_MAX   12       // nodes kept from a name search
+#define RX_ADV_MAX    25       // newest advert hashes kept for a node
+#define RX_SENT_MAX   24       // sent log entries (newest kept)
+#define RX_BY_MAX     8        // repeaters kept per sent packet
+
+// ---------------- server results (reach_net.cpp fills, UI reads a copy) ----------------
+typedef struct { char name[RX_NAME_MAX]; float lat, lon; bool placed; char key[13]; } rx_place_t;   // key: 12 hex, upper
+typedef struct {
+    uint8_t code[3], hs;       // the path code as heard (hs = 1..3 bytes)
+    uint8_t nc;                // places the server offered (0 = unknown code); only the first RX_CAND_MAX kept
+    bool sure;                 // exactly one repeater uses this code (server said unique) -> not a guess
+    rx_place_t c[RX_CAND_MAX];
+} rx_hop_t;
+typedef struct {
+    char name[RX_NAME_MAX]; char key[13];    // the observer
+    float lat, lon; bool placed;             // its place if the Region snapshot knows it
+    float snr; bool has_snr;
+    uint8_t np; uint8_t p[RX_RPATH_MAX];     // the route it heard: indexes into rx_follow_t.hop, origin first
+} rx_report_t;
+typedef struct {
+    uint8_t hash[8];           // MeshCore packet hash (CoreScope "hash", 16 hex)
+    int8_t ptype;              // payload type, -1 unknown
+    bool flood;                // only a flood's path names the repeaters that carried it
+    char when[24];             // server's first_seen, cleaned text
+    bool has_origin; rx_place_t origin;      // adverts: the sender
+    uint8_t nh, nr; bool cut;
+    rx_hop_t hop[RX_HOPS_MAX];
+    rx_report_t r[RX_REPORTS_MAX];
+} rx_follow_t;
+typedef struct { char name[RX_NAME_MAX]; char key[13]; uint32_t we, they; float lat, lon; bool placed; bool obs; } rx_link_t;
+typedef struct { char name[RX_NAME_MAX]; uint32_t n; float snr; bool has_snr; } rx_direct_t;
+typedef struct {
+    uint8_t days, n, nd; uint16_t more; bool partial;
+    rx_link_t l[RX_LINKS_MAX];               // we = times we heard them, they = times they heard us; busiest first
+    rx_direct_t d[8];                        // observers that heard the node directly
+} rx_links_t;
+typedef struct { char key[RX_KEY_HEX + 1]; char name[RX_NAME_MAX]; char role[12]; float lat, lon; bool placed; char last[24]; } rx_node_t;
+
+enum { RX_Q_NONE = 0, RX_Q_PACKET, RX_Q_LINKS, RX_Q_FIND, RX_Q_ADVERTS };
+enum { RX_ST_IDLE = 0, RX_ST_BUSY, RX_ST_DONE, RX_ST_ERROR, RX_ST_NOSERVER, RX_ST_NOWIFI, RX_ST_CLOSED };
+typedef struct {
+    uint32_t seq;              // bumps whenever anything below changes
+    uint8_t kind, state;       // RX_Q_*, RX_ST_*
+    char err[72];              // plain words when state is ERROR
+    uint32_t wait_s;           // back-off: seconds before the next request is allowed (0 = now)
+    char host[64];             // the server asked (for the "from host" line); "" when none set
+    rx_follow_t pk;            // RX_Q_PACKET
+    rx_links_t links;          // RX_Q_LINKS
+    uint8_t nn; rx_node_t nodes[RX_FIND_MAX];   // RX_Q_FIND
+    uint8_t nadv; uint8_t adv[RX_ADV_MAX][8];   // RX_Q_ADVERTS, newest first
+} rx_result_t;                 // ~14 KB: callers keep it in PSRAM, only while the Reach page is open
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+// Server side. Nothing is fetched unless the Reach page is open AND a server is set on the Region page.
+// One request at a time on the Region task's HTTPS client; a new ask replaces a queued one. Back-off after failures.
+void reach_set_open(bool on);                       // page shown/hidden; hiding drops any queued request
+bool reach_ask_packet(const uint8_t hash[8]);       // false: closed, no server or busy-waiting (see reach_get)
+bool reach_ask_links(const char *key_hex64);
+bool reach_ask_find(const char *q);                 // 2..31 printable chars
+bool reach_ask_adverts(const char *key_hex64);
+uint32_t reach_seq(void);
+bool reach_get(rx_result_t *out);                   // copy of the newest state/result; false if not running
+#ifdef __cplusplus
+}
+#endif
+
+// ---------------- this console's sent log (node.cpp fills) ----------------
+typedef struct { uint8_t code[2]; int8_t snr4; } rx_by_t;   // a repeater heard passing it on: 2-byte code, SNR x4
+typedef struct {
+    uint32_t id;               // increasing
+    uint32_t t;                // unix time (0 = clock unknown), t_ms = our ms clock at send
+    uint32_t t_ms;
+    uint8_t ptype, route;      // MeshCore payload type and route type
+    uint8_t hash[8];           // MeshCore packet hash: the key to follow it on the server
+    uint8_t heard, n_by;       // times heard passed on (first 30 s), distinct repeaters (<= RX_BY_MAX)
+    rx_by_t by[RX_BY_MAX];
+    char what[24];             // "Advert (flood)", "#test", "DM to Bluffs" ... cleaned text
+} rx_sent_t;
+#ifdef __cplusplus
+extern "C" {
+#endif
+uint32_t hx_sent_version(void);
+int hx_get_sent(rx_sent_t *out, int max);            // newest first
+#ifdef __cplusplus
+}
+#endif

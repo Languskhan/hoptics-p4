@@ -172,6 +172,7 @@ void devices_build(lv_obj_t *scr); void devices_open(void); void devices_tick(vo
 void backup_build(lv_obj_t *scr); void backup_open(void); void backup_tick(void);   // ui_backup.cpp
 void updates_build(lv_obj_t *scr); void updates_open(void); void updates_tick(void);   // ui_updates.cpp: firmware updates from GitHub   // ui_devices.cpp           // ui_tones.cpp: notification tones pop-up + editor   // ui_radioset.cpp: radio presets pop-up
 void ui_discover_open(void);                   // opens "who hears me": asks nearby repeaters (max once a minute)
+void reachpg_build(lv_obj_t *scr); void reachpg_open(int tab);   // ui_reachpg.cpp: the Reach page, tab 0..4
 // ==== [/B] ====
 // ==== [R] region feed (ui_region.cpp; data from region.cpp) ====
 void build_region(lv_obj_t *pg);   void region_tick(const ui_ctx_t *c);
