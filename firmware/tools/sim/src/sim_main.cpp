@@ -104,6 +104,9 @@ static void inspect_tree(lv_obj_t *o, const lv_point_t *p, int depth) {
            lv_obj_has_flag(o, LV_OBJ_FLAG_SCROLLABLE) ? " [scrollable]" : "");
     for (uint32_t i = 0; i < lv_obj_get_child_count(o); i++) inspect_tree(lv_obj_get_child(o, (int32_t)i), p, depth + 1);
 }
+// Every object on the screen and the top layer: repeated open/close or redraws must not make this grow.
+static uint32_t count_objs(lv_obj_t *o) { uint32_t n = 1; for (uint32_t i = 0; i < lv_obj_get_child_count(o); i++) n += count_objs(lv_obj_get_child(o, (int32_t)i)); return n; }
+static uint32_t s_objmark;
 static void inspect_at(int x, int y) {
     lv_point_t p = {x, y};
     inspect_tree(lv_screen_active(), &p, 0); inspect_tree(lv_layer_top(), &p, 0);
@@ -246,6 +249,10 @@ static bool run_line(char *line, int ln) {
         printf("  %s: last tap %s (expected %s)\n", ok ? "PASS" : "FAIL", s_last_tap_clicked ? "clicked" : "did not click", r.c_str()); if (!ok) s_fail++;
     } else if (!strcmp(cmd, "expect_backlight") && sscanf(rest, "%d", &x) == 1) {
         bool ok = sim_backlight() == x; printf("  %s: backlight %u (expected %d)\n", ok ? "PASS" : "FAIL", sim_backlight(), x); if (!ok) s_fail++;
+    } else if (!strcmp(cmd, "objmark")) { s_objmark = count_objs(lv_screen_active()) + count_objs(lv_layer_top()); printf("  objects: %u\n", (unsigned)s_objmark);
+    } else if (!strcmp(cmd, "expect_objs_same")) {
+        uint32_t n = count_objs(lv_screen_active()) + count_objs(lv_layer_top()); bool ok = n == s_objmark;
+        printf("  %s: %u objects (marked %u)\n", ok ? "PASS" : "FAIL", (unsigned)n, (unsigned)s_objmark); if (!ok) s_fail++;
     } else if (!strcmp(cmd, "inspect") && sscanf(rest, "%d %d", &x, &y) == 2) {
         inspect_at(x, y);
     } else if (!strcmp(cmd, "othertrace")) {                       // a trace someone else started (the field test)
