@@ -95,6 +95,11 @@ static void dem_builtin_again(void) {            // drop the card map, back to t
     heap_caps_free(s_dem_sd); s_dem_sd = NULL; s_dem_skip = true; s_area[0] = 0; GW = GH = 0;
     SC = 1.f; H_LO = 0.f; H_SPAN = 1800.f; SLK = 90.f; RELIEF = 2431.f;
 }
+// Coverage mask (1 = a handheld 2 m up sees the source), built by the render task on request.
+static uint8_t *s_cov; static int s_cov_vis;             // GW*GH bytes in PSRAM; visible share in 0.1 %
+static struct { float lat, lon, ant; } s_cov_src;
+static volatile uint32_t s_cov_req, s_cov_done;          // request / finished generation (0 = off)
+static bool s_cov_fail;                                  // coverage couldn't get its memory
 static inline float hg(int i, int j) { const uint8_t *p = DEMB + 2 * ((size_t)j * GW + i); return (float)(p[0] | p[1] << 8); }
 static float h_at(float lat, float lon) {         // bilinear, clamped to the grid
     float fx = (lon - W0) / (E0 - W0) * (GW - 1), fy = (N0 - lat) / (N0 - S0) * (GH - 1);
@@ -174,6 +179,7 @@ static vtx_t *s_v; static hq_t *s_q;
 #define STEP_MAX_V ((1024 / 2 + 2) * (1024 / 2 + 2))
 static int qcmp(const void *a, const void *b) { float x = ((const hq_t *)a)->d, y = ((const hq_t *)b)->d; return x < y ? 1 : x > y ? -1 : 0; }
 static void render(uint16_t *px, const cam_t *c, int step) {
+    uint32_t cr0 = s_cov_req; const bool cov = s_cov && cr0 && cr0 == s_cov_done;   // read once: one frame, one state
     static const struct { float t; uint8_t r, g, b; } SKY[] = {{0, 4, 8, 24}, {.35f, 10, 22, 64}, {.48f, 36, 23, 90}, {.62f, 3, 6, 13}, {1, 3, 6, 13}};
     for (int y = 0; y < SH; y++) {                           // sky: the web view's gradient, violet at the horizon
         float t = y / (float)SH; int k = 0; while (k < 3 && t > SKY[k + 1].t) k++;
@@ -214,10 +220,12 @@ static void render(uint16_t *px, const cam_t *c, int step) {
         float L = (12 + t * 26 + sh * 14) * (1 - fog * .55f) / 100.f;   // same shading as the web view
         L = fmaxf(L, .04f);
         uint16_t fill = hsl(225 - t * 35, .70f, L);
+        bool seen = cov && s_cov[(size_t)(r * step) * GW + q * step];
+        if (cov) fill = seen ? hsl(150 - t * 25, .80f, fminf(L * 1.25f + .03f, .62f)) : hsl(228, .30f, L * .45f);
         tri(px, a->x, a->y, b->x, b->y, e->x, e->y, fill);
         tri(px, a->x, a->y, e->x, e->y, d->x, d->y, fill);
         int al = (int)((.22f + t * .45f) * (1 - fog * .7f) * 180);
-        uint16_t wire = hsl(190 - t * 60, 1.f, .55f + t * .15f);
+        uint16_t wire = cov ? (seen ? hsl(140, 1.f, .62f) : hsl(228, .4f, .30f)) : hsl(190 - t * 60, 1.f, .55f + t * .15f);
         if (step > 2) continue;                              // while moving: no wire, for speed
         seg(px, a->x, a->y, b->x, b->y, wire, al);
         if ((q & 1) == 0) seg(px, a->x, a->y, d->x, d->y, wire, al / 2);
@@ -231,17 +239,27 @@ static void render(uint16_t *px, const cam_t *c, int step) {
 #define PK_PTS 9
 typedef struct { float lat, lon, g; uint8_t pub[6]; uint8_t kind; char name[HX_NAME_MAX]; } nd_t;   // kind: 0 you, 1 repeater/room, 2 other
 static nd_t s_nd[N_NODE]; static int s_nn;                 // live (LVGL side)
-static uint8_t s_lk[N_LINK][2]; static int s_ln;
+static uint8_t s_lk[N_LINK][2]; static int s_ln; static uint16_t s_lkn[N_LINK];   // links drawn, and packets over each
+// Traffic: node pairs that packets really hopped between (by key prefix; you = all zeros), counted. LVGL side only.
+#define N_TR 160
+typedef struct { uint8_t a[6], b[6]; uint16_t n; } tr_t;
+static tr_t s_tr[N_TR]; static int s_trn;
+// Selection: tap a node for its coverage, then another for a link check (indices into s_nd).
+static int s_sel = -1, s_sel2 = -1;
+static float s_tipx[N_NODE], s_tipy[N_NODE], s_basex[N_NODE], s_basey[N_NODE]; static bool s_hit[N_NODE];
+
 static int s_off_area, s_no_pos;
 // built by the render task, copied to the live lists when its frame is shown (no sharing while one is drawn)
-static struct { nd_t nd[N_NODE]; uint8_t lk[N_LINK][2]; int nn, ln, off, nopos; bool fresh; } s_st;
+static struct { nd_t nd[N_NODE]; int nn, off, nopos; bool fresh; } s_st;
 static lv_obj_t *s_ov, *s_img, *s_status, *s_hbtn, *s_lbtn;
 static lv_obj_t *s_pil[N_NODE], *s_dot[N_NODE], *s_lab[N_NODE], *s_lline[N_LINK], *s_pkd[N_PK];
 static lv_point_precise_t s_pilp[N_NODE][2], s_lp[N_LINK][3];
+static lv_obj_t *s_sline, *s_pan, *s_pan_t, *s_pan_v, *s_pan_ter, *s_pan_los, *s_pan_mk, *s_pan_a, *s_pan_b, *s_pan_hi, *s_pan_lo, *s_pan_x;   // checked link + its card
+static lv_point_precise_t s_slp[2], s_pter[132], s_plos[2], s_pmk[2];
 static float s_heat[N_LINK];
 static uint16_t *s_fb[2]; static lv_image_dsc_t s_dsc;
 static int s_front = -1;                                     // frame on screen (-1 none)
-static cam_t s_cam = CAM0, s_view = CAM0, s_shown, s_next;   // target (input moves it) / eased toward it and drawn /               // wanted / on screen / of the frame waiting to show                          // wanted camera / camera of the frame on screen
+static cam_t s_cam = CAM0, s_view = CAM0, s_shown, s_next;   // target (input moves it) / eased and drawn / on screen / of the frame waiting to show
 static volatile int s_ready = -1;                            // frame index finished by the task, waiting to show
 static volatile bool s_dirty, s_fast; static bool s_touching, s_gliding;
 static TaskHandle_t s_task; static bool s_inline;            // inline: the simulator (no background tasks)
@@ -281,27 +299,46 @@ static void nodes_build(void) {
         }
     nd_t *S = s_st.nd;
     for (int i = 0; i < k; i++) S[i].g = h_at(S[i].lat, S[i].lon);
-    int ln = 0;                                              // line of sight within 45 km, antennas 15 m (you 3 m) up
-    for (int a = 0; a < k; a++) for (int b = a + 1; b < k && ln < N_LINK; b++) {
-        if (S[a].kind == 2 || S[b].kind == 2) continue;
-        float xa, ya, xb, yb; to_km(S[a].lat, S[a].lon, &xa, &ya); to_km(S[b].lat, S[b].lon, &xb, &yb);
-        float d = hypotf(xa - xb, ya - yb); if (d > 45.f || d < 0.05f) continue;
-        float ha = S[a].g + (S[a].kind ? 15 : 3), hb = S[b].g + (S[b].kind ? 15 : 3);
-        int m = (int)(d * 4); bool clear = true;
-        for (int q = 1; q < m && clear; q++) {
-            float t = q / (float)m, h = ha + (hb - ha) * t, bulge = (d * t) * (d * (1 - t)) / (2 * 8495.f) * 1000.f;   // 4/3 Earth (radio horizon), metres
-            if (h_at(S[a].lat + (S[b].lat - S[a].lat) * t, S[a].lon + (S[b].lon - S[a].lon) * t) + bulge > h) clear = false;
-        }
-        if (clear) { s_st.lk[ln][0] = (uint8_t)a; s_st.lk[ln][1] = (uint8_t)b; ln++; }
-    }
-    s_st.nn = k; s_st.ln = ln; s_st.off = off; s_st.nopos = nopos; s_st.fresh = true;
+    s_st.nn = k; s_st.off = off; s_st.nopos = nopos; s_st.fresh = true;
 }
 
+// Line of sight from one spot to every grid point: a ray from the source to each edge cell, keeping the steepest
+// terrain angle seen so far (4/3 Earth curve included). About GW*4 rays of up to GW steps: well under a second.
+static void cov_compute(void) {
+    if (!s_cov) s_cov = (uint8_t *)heap_caps_malloc((size_t)GW * GH, MALLOC_CAP_SPIRAM);
+    s_cov_fail = !s_cov;
+    if (!s_cov) return;
+    memset(s_cov, 0, (size_t)GW * GH);
+    float fx = (s_cov_src.lon - W0) / (E0 - W0) * (GW - 1), fy = (N0 - s_cov_src.lat) / (N0 - S0) * (GH - 1);
+    int i0 = (int)lroundf(fminf(fmaxf(fx, 0), GW - 1)), j0 = (int)lroundf(fminf(fmaxf(fy, 0), GH - 1));
+    float hs = hg(i0, j0) + s_cov_src.ant, cx = KX / (GW - 1), cy = KY / (GH - 1);
+    s_cov[j0 * GW + i0] = 1;
+    int per = 2 * (GW + GH - 2);
+    for (int e = 0; e < per; e++) {
+        if (!s_inline && (e & 255) == 255) vTaskDelay(1);    // let other tasks in
+        int ti, tj;                                           // the edge cell this ray ends at
+        if (e < GW) { ti = e; tj = 0; } else if (e < GW + GH - 1) { ti = GW - 1; tj = e - GW + 1; }
+        else if (e < 2 * GW + GH - 2) { ti = GW - 1 - (e - GW - GH + 2); tj = GH - 1; } else { ti = 0; tj = GH - 1 - (e - 2 * GW - GH + 3); }
+        int di = ti - i0, dj = tj - j0, n = abs(di) > abs(dj) ? abs(di) : abs(dj);
+        float best = -1e9f;
+        for (int k = 1; k <= n; k++) {
+            int i = i0 + (int)lroundf((float)di * k / n), j = j0 + (int)lroundf((float)dj * k / n);
+            float dx = (i - i0) * cx, dy = (j - j0) * cy, d = sqrtf(dx * dx + dy * dy);
+            if (d < .01f) continue;
+            float drop = d * d / (2 * 8495.f) * 1000.f, h = hg(i, j) - drop;
+            if ((h + 2.f - hs) / d >= best) s_cov[j * GW + i] = 1;
+            float a = (h - hs) / d; if (a > best) best = a;
+        }
+    }
+    long v = 0; for (int i = 0; i < GW * GH; i++) v += s_cov[i];
+    s_cov_vis = (int)(v * 1000 / ((long)GW * GH));
+}
 static void render_into(int fb) {
     cam_t c = s_view; bool fast = s_fast;
     s_dirty = false;
     uint32_t cv = hx_contacts_version();
     if (s_rebuild || cv != s_cver) { s_rebuild = false; s_cver = cv; nodes_build(); }
+    uint32_t cr = s_cov_req; if (cr && cr != s_cov_done) { cov_compute(); s_cov_done = cr; }
     render(s_fb[fb], &c, fast ? 5 : 2);
     s_next = c;                                              // read by the LVGL side only after s_ready is set
     s_ready = fb;
@@ -320,6 +357,31 @@ static void want(bool fast) {
 
 // ---------------- overlay (LVGL lock held) ----------------
 static void vis(lv_obj_t *o, bool on) { if (on) lv_obj_remove_flag(o, LV_OBJ_FLAG_HIDDEN); else lv_obj_add_flag(o, LV_OBJ_FLAG_HIDDEN); }
+static int nd_by_pub(const uint8_t *k) { for (int i = 0; i < s_nn; i++) if (!memcmp(s_nd[i].pub, k, 6)) return i; return -1; }
+static void tr_add(const uint8_t *a, const uint8_t *b) {      // count one hop between two nodes
+    if (!memcmp(a, b, 6)) return;
+    if (memcmp(a, b, 6) > 0) { const uint8_t *t = a; a = b; b = t; }
+    for (int i = 0; i < s_trn; i++) if (!memcmp(s_tr[i].a, a, 6) && !memcmp(s_tr[i].b, b, 6)) { if (s_tr[i].n < 65535) s_tr[i].n++; return; }
+    int slot = s_trn < N_TR ? s_trn++ : -1;
+    if (slot < 0) { int lo = 0; for (int i = 1; i < N_TR; i++) if (s_tr[i].n < s_tr[lo].n) lo = i; if (s_tr[lo].n > 1) return; slot = lo; }
+    memcpy(s_tr[slot].a, a, 6); memcpy(s_tr[slot].b, b, 6); s_tr[slot].n = 1;
+}
+static int tr_cmp(const void *x, const void *y) { return (int)((const tr_t *)y)->n - (int)((const tr_t *)x)->n; }
+static void links_map(void) {                                 // the busiest pairs that are both on the map
+    qsort(s_tr, s_trn, sizeof(tr_t), tr_cmp);
+    s_ln = 0; memset(s_heat, 0, sizeof s_heat);               // the order changed: an old glow would land elsewhere
+    bool busy = s_trn > 30;                                   // a busy mesh: leave out links used only once
+    for (int i = 0; i < s_trn && s_ln < N_LINK; i++) {
+        int a = nd_by_pub(s_tr[i].a), b = nd_by_pub(s_tr[i].b);
+        if (a < 0 || b < 0 || (busy && s_tr[i].n < 2)) continue;
+        s_lk[s_ln][0] = (uint8_t)a; s_lk[s_ln][1] = (uint8_t)b; s_lkn[s_ln] = s_tr[i].n; s_ln++;
+    }
+}
+static void sel_show(void);
+static void seed_tick(void);
+static uint32_t now_unix(void);
+static void tr_from_path(uint8_t route, const uint8_t *path, int path_len, int hs);
+static bool tm_bar_on(void);
 static void overlay(void) {
     float sx[N_NODE], sy[N_NODE], tx[N_NODE], ty[N_NODE], dp[N_NODE]; bool ok[N_NODE];
     for (int i = 0; i < s_nn; i++) {
@@ -329,8 +391,16 @@ static void overlay(void) {
         float k = 315.f * SC / dp[i], hp = (s_nd[i].kind == 1 ? 46 : s_nd[i].kind == 0 ? 54 : 22) * k;
         tx[i] = sx[i]; ty[i] = sy[i] - hp;
     }
+    for (int i = 0; i < N_NODE; i++) { s_hit[i] = i < s_nn && ok[i]; if (s_hit[i]) { s_tipx[i] = tx[i]; s_tipy[i] = ty[i]; s_basex[i] = sx[i]; s_basey[i] = sy[i]; } }
+    // the checked link, drawn on its own
+    bool lk = s_sel >= 0 && s_sel2 >= 0 && ok[s_sel] && ok[s_sel2];
+    vis(s_sline, lk);
+    if (lk) {
+        s_slp[0] = {(lv_value_precise_t)tx[s_sel], (lv_value_precise_t)ty[s_sel]}; s_slp[1] = {(lv_value_precise_t)tx[s_sel2], (lv_value_precise_t)ty[s_sel2]};
+        lv_line_set_points(s_sline, s_slp, 2);
+    }
     for (int l = 0; l < N_LINK; l++) {
-        bool on = l < s_ln && ok[s_lk[l][0]] && ok[s_lk[l][1]] && (s_links || s_heat[l] > .05f);
+        bool on = l < s_ln && ok[s_lk[l][0]] && ok[s_lk[l][1]] && s_links && s_sel2 < 0;
         vis(s_lline[l], on); if (!on) continue;
         int a = s_lk[l][0], b = s_lk[l][1];
         float d = hypotf(tx[a] - tx[b], ty[a] - ty[b]);
@@ -338,8 +408,9 @@ static void overlay(void) {
         s_lp[l][1] = {(lv_value_precise_t)((tx[a] + tx[b]) / 2), (lv_value_precise_t)(fminf(ty[a], ty[b]) - 8 - d * .12f)};
         s_lp[l][2] = {(lv_value_precise_t)tx[b], (lv_value_precise_t)ty[b]};
         lv_line_set_points(s_lline[l], s_lp[l], 3);
-        lv_obj_set_style_line_opa(s_lline[l], (lv_opa_t)(70 + (int)(s_heat[l] * 185)), 0);
-        lv_obj_set_style_line_width(s_lline[l], 1 + (int)(s_heat[l] * 3), 0);
+        int busy = s_lkn[l] >= 32 ? 4 : s_lkn[l] >= 8 ? 3 : s_lkn[l] >= 3 ? 2 : 1;   // more packets, thicker
+        lv_obj_set_style_line_opa(s_lline[l], (lv_opa_t)fminf(255.f, 60 + busy * 35 + s_heat[l] * 120), 0);
+        lv_obj_set_style_line_width(s_lline[l], busy + (int)(s_heat[l] * 3), 0);
     }
     struct { float x, y; } placed[N_NODE]; int np = 0;
     for (int i = 0; i < N_NODE; i++) {
@@ -351,10 +422,12 @@ static void overlay(void) {
         lv_color_t col = s_nd[i].kind == 0 ? lv_color_white() : s_nd[i].kind == 1 ? C_ACC : lv_color_hex(0xB98CFF);
         lv_obj_set_style_line_color(s_pil[i], col, 0);
         int r = s_nd[i].kind == 2 ? 3 : 5;
+        if (i == s_sel || i == s_sel2) { r = 8; col = lv_color_hex(0xFFC46B); lv_obj_set_style_line_color(s_pil[i], col, 0); }
         lv_obj_set_size(s_dot[i], 2 * r, 2 * r); lv_obj_set_pos(s_dot[i], (int)tx[i] - r, (int)ty[i] - r);
         lv_obj_set_style_shadow_color(s_dot[i], col, 0);
-        bool lab = s_nd[i].kind != 2;                         // label repeaters and you, skip crowded ones
-        for (int p = 0; p < np && lab; p++) if (fabsf(placed[p].x - tx[i]) < 96 && fabsf(placed[p].y - ty[i]) < 20) lab = false;
+        bool lab = s_nd[i].kind != 2 || i == s_sel || i == s_sel2;   // label repeaters and you, skip crowded ones
+        bool keep = i == s_sel || i == s_sel2;
+        for (int p = 0; p < np && lab && !keep; p++) if (fabsf(placed[p].x - tx[i]) < 96 && fabsf(placed[p].y - ty[i]) < 20) lab = false;
         vis(s_lab[i], lab);
         if (lab) {
             placed[np++] = {tx[i], ty[i]};
@@ -362,8 +435,11 @@ static void overlay(void) {
             lv_obj_set_pos(s_lab[i], (int)tx[i] + 8, (int)ty[i] - 10);
         }
     }
-    char b[140];
-    snprintf(b, sizeof b, "%d on the map · %d line-of-sight paths%s%s", s_nn, s_ln,
+    char b[240];
+    char tr[80];
+    if (s_ln) snprintf(tr, sizeof tr, "%d links used in the last 24 h", s_ln);
+    else snprintf(tr, sizeof tr, now_unix() ? "no traffic heard yet" : "no traffic yet (clock not set, so the last 24 h can't load)");
+    snprintf(b, sizeof b, "%d on the map · %s%s%s", s_nn, tr,
              s_off_area ? (s_area[0] ? " · some outside this map" : " · some outside Chico-Galt") : "", s_no_pos ? " · repeaters without a position aren't shown" : "");
     if (strcmp(lv_label_get_text(s_status), b)) lv_label_set_text(s_status, b);
 }
@@ -383,6 +459,7 @@ static bool trace(const uint8_t *path, int path_len, int hs, bool replay) {   //
     }
     if (s_nn && s_nd[0].kind == 0 && m) { s_pk[slot].lat[m] = s_nd[0].lat; s_pk[slot].lon[m] = s_nd[0].lon; m++; }
     if (m < 2) return false;
+
     s_pk[slot].n = m; s_pk[slot].t0 = esp_timer_get_time(); s_pk[slot].on = true;
     lv_color_t c = replay ? lv_color_hex(0xFFC46B) : C_ACC;                  // replayed packets glow amber
     lv_obj_set_style_shadow_color(s_pkd[slot], c, 0);
@@ -396,11 +473,27 @@ static void packets_poll(void) {                               // trace new rece
         const hx_pkt_t *p = &pk[i];
         if (p->t_ms <= s_pk_last) continue;
         if (p->t_ms > newest) newest = p->t_ms;
-        if (!p->tx) trace(p->path, p->path_len, p->hash_size, false);
+        if (p->tx) continue;
+        tr_from_path(p->route, p->path, p->path_len, p->hash_size);   // count first: even when no animation slot is free
+        trace(p->path, p->path_len, p->hash_size, false);
     }
+    if (newest != s_pk_last) links_map();
     s_pk_last = newest;
 }
 static void t_tick(void); static bool t_replay;
+// Count the hops of one received flood packet (a direct packet's path is the route still ahead, not hops taken).
+// Only neighbours both matched to nodes count: an unknown or ambiguous hop breaks the chain, and you are added only
+// when the last hop matched. Path bytes come off the air: every index is bounded by path_len and hash size.
+static void tr_from_path(uint8_t route, const uint8_t *path, int path_len, int hs) {
+    if (route > 1 || !hs || hs > 3 || path_len > 24) return;
+    int prev = -1;
+    for (int o = 0; o + hs <= path_len; o += hs) {
+        int ix = nd_by_hash(path + o, hs);
+        if (ix >= 0 && prev >= 0 && prev != ix) tr_add(s_nd[prev].pub, s_nd[ix].pub);
+        prev = ix;                                           // -1 on an unknown hop: the next one starts afresh
+    }
+    if (prev >= 0 && s_nn && s_nd[0].kind == 0) tr_add(s_nd[prev].pub, s_nd[0].pub);
+}
 static void heat_link(float la0, float lo0, float la1, float lo1) {
     for (int l = 0; l < s_ln; l++) {
         const nd_t *a = &s_nd[s_lk[l][0]], *b = &s_nd[s_lk[l][1]];
@@ -411,9 +504,15 @@ static void tick_cb(lv_timer_t *) {
     if (s_ready >= 0) {                                       // a finished frame: show it, then place the overlay for its camera
         s_front = s_ready; s_dsc.data = (const uint8_t *)s_fb[s_front]; s_shown = s_next;
         if (s_st.fresh) {
-            memcpy(s_nd, s_st.nd, sizeof s_nd); memcpy(s_lk, s_st.lk, sizeof s_lk);
-            s_nn = s_st.nn; s_ln = s_st.ln; s_off_area = s_st.off; s_no_pos = s_st.nopos; s_st.fresh = false;
-            memset(s_heat, 0, sizeof s_heat);
+            uint8_t k1[6] = {0}, k2[6] = {0}; bool h1 = s_sel >= 0, h2 = s_sel2 >= 0;
+            if (h1) memcpy(k1, s_nd[s_sel].pub, 6);
+            if (h2) memcpy(k2, s_nd[s_sel2].pub, 6);
+            memcpy(s_nd, s_st.nd, sizeof s_nd);
+            s_nn = s_st.nn; s_off_area = s_st.off; s_no_pos = s_st.nopos; s_st.fresh = false;
+            s_sel = h1 ? nd_by_pub(k1) : -1; s_sel2 = h2 && s_sel >= 0 ? nd_by_pub(k2) : -1;   // same nodes, new places
+            if (h1 && s_sel < 0) s_cov_req = 0;
+            sel_show();
+            links_map();
         }
         lv_image_set_src(s_img, &s_dsc); lv_obj_invalidate(s_img);
         s_ready = -1;
@@ -433,6 +532,8 @@ static void tick_cb(lv_timer_t *) {
     }
     static int n; bool moved = false;
     t_tick();
+    if (n % 3 == 0) seed_tick();
+    static uint32_t cov_shown; if (s_cov_done != cov_shown && s_cov_done == s_cov_req) { cov_shown = s_cov_done; sel_show(); }
     if (++n % 10 == 0) { if (!t_replay) packets_poll(); if (hx_contacts_version() != s_cver) want(false); }
     int64_t now = esp_timer_get_time();
     for (int k = 0; k < N_PK; k++) {
@@ -453,6 +554,117 @@ static void tick_cb(lv_timer_t *) {
     }
 }
 
+// ---------------- traffic from the last 24 hours (Time Machine), read a few records a tick ----------------
+static uint32_t s_seed_t, s_seed_end;
+
+static void seed_tick(void) {
+    if (!s_seed_end || !s_nn) return;
+    static tm_rec_t r[32]; bool ld = false;
+    int k = tm_get(s_seed_t, s_seed_end, r, 32, &ld);
+    if (ld) return;                                          // the day file is loading: try next tick
+    for (int i = 0; i < k; i++) if (!r[i].tx) tr_from_path(r[i].route, r[i].path, r[i].path_len, r[i].hash_size);
+    if (k == 32) s_seed_t = r[31].t; else s_seed_end = 0;     // tm_get starts after s_seed_t; done when short
+    links_map(); overlay();
+}
+
+// ---------------- coverage and link check (tap a node, then another) ----------------
+static float ant_of(int i) { return s_nd[i].kind == 1 ? 15.f : s_nd[i].kind == 0 ? 3.f : 2.f; }   // metres above ground
+static void link_check(void) {
+    const nd_t *A = &s_nd[s_sel], *B = &s_nd[s_sel2];
+    float xa, ya, xb, yb; to_km(A->lat, A->lon, &xa, &ya); to_km(B->lat, B->lon, &xb, &yb);
+    float d = hypotf(xa - xb, ya - yb);
+    hx_status_t st; hx_get_status(&st);
+    float lam = 299.792458f / (st.freq > 100 ? st.freq : 910.f);          // metres
+    float ha = A->g + ant_of(s_sel), hb = B->g + ant_of(s_sel2), worst = 1e9f, at = 0, lo = 1e9f, hi = -1e9f;
+    float ter[65], los[65], fz[65];
+    for (int q = 0; q <= 64; q++) {
+        float t = q / 64.f, d1 = d * t, d2 = d - d1;
+        float bulge = d1 * d2 / (2 * 8495.f) * 1000.f;
+        ter[q] = h_at(A->lat + (B->lat - A->lat) * t, A->lon + (B->lon - A->lon) * t) + bulge;
+        los[q] = ha + (hb - ha) * t;
+        float r1 = d1 > 0 && d2 > 0 ? sqrtf(lam * d1 * 1000.f * d2 * 1000.f / (d * 1000.f)) : 0;
+        fz[q] = los[q] - r1;
+        if (q > 0 && q < 64 && r1 > 0) { float c = (los[q] - ter[q]) / r1; if (c < worst) { worst = c; at = d1; } }
+        lo = fminf(lo, fminf(ter[q], fz[q])); hi = fmaxf(hi, fmaxf(ter[q], los[q]));
+    }
+    char t1[96], t2[160];
+    snprintf(t1, sizeof t1, "%s  \xE2\x86\x92  %s", A->name, B->name);
+    bool chart = d >= .05f;
+    if (!chart) snprintf(t2, sizeof t2, "These two are at the same spot.");
+    else if (worst >= .6f) snprintf(t2, sizeof t2, "%.1f km. Clear: at least 60%% of the Fresnel zone is free all the way.", d);
+    else if (worst >= 0) snprintf(t2, sizeof t2, "%.1f km. Line of sight, but terrain is in the Fresnel zone %.1f km from %s (%d%% clear). Expect a weaker link.", d, at, A->name, (int)(worst * 100));
+    else snprintf(t2, sizeof t2, "%.1f km. Blocked by terrain %.1f km from %s. A taller antenna or another site may help.", d, at, A->name);
+    lv_label_set_text(s_pan_t, t1); lv_label_set_text(s_pan_v, t2);
+    vis(s_pan_ter, chart); vis(s_pan_los, chart); vis(s_pan_a, chart); vis(s_pan_b, chart); vis(s_pan_hi, chart); vis(s_pan_lo, chart);
+    vis(s_pan_mk, chart && worst < .6f);
+    if (!chart) return;
+    float span = fmaxf(hi - lo, 20.f); const int X0 = 66, Y0 = 78, PW = 510, PH = 84, BOT = Y0 + PH;   // left margin: the height labels
+    for (int q = 0; q <= 64; q++) {                               // ground: outline plus vertical hatching, one line object
+        lv_value_precise_t x = X0 + PW * q / 64, y = (lv_value_precise_t)(BOT - (ter[q] - lo) / span * PH);
+        if (q & 1) { s_pter[2 * q] = {x, BOT}; s_pter[2 * q + 1] = {x, y}; } else { s_pter[2 * q] = {x, y}; s_pter[2 * q + 1] = {x, BOT}; }
+    }
+    s_plos[0] = {X0, (lv_value_precise_t)(BOT - (los[0] - lo) / span * PH)}; s_plos[1] = {X0 + PW, (lv_value_precise_t)(BOT - (los[64] - lo) / span * PH)};
+    lv_line_set_points(s_pan_ter, s_pter, 130); lv_line_set_points(s_pan_los, s_plos, 2);
+    lv_color_t vc = worst >= .6f ? lv_color_hex(0x5CFFB0) : worst >= 0 ? lv_color_hex(0xFFC46B) : lv_color_hex(0xFF6B6B);
+    lv_obj_set_style_line_color(s_pan_los, vc, 0); lv_obj_set_style_line_color(s_pan_mk, vc, 0);
+    lv_value_precise_t mx = (lv_value_precise_t)(X0 + PW * fminf(fmaxf(at / d, 0.f), 1.f));   // where it is tightest
+    s_pmk[0] = {mx, Y0 - 4}; s_pmk[1] = {mx, BOT}; lv_line_set_points(s_pan_mk, s_pmk, 2);
+    char h1[16], h2[16]; snprintf(h1, sizeof h1, "%d m", (int)hi); snprintf(h2, sizeof h2, "%d m", (int)lo);
+    lv_label_set_text(s_pan_hi, h1); lv_label_set_text(s_pan_lo, h2);
+    lv_label_set_text(s_pan_a, A->name); lv_label_set_text(s_pan_b, B->name);
+}
+static void sel_show(void) {                                  // the card for what is selected
+    if (!s_pan) return;
+    bool two = s_sel >= 0 && s_sel2 >= 0;
+    vis(s_pan, s_sel >= 0);
+    if (!two) { vis(s_pan_ter, false); vis(s_pan_los, false); vis(s_pan_mk, false); vis(s_pan_a, false); vis(s_pan_b, false); vis(s_pan_hi, false); vis(s_pan_lo, false); }
+    if (s_sel < 0) return;
+    // put the card on the half of the screen away from what it describes, clear of the Time Machine bar
+    float ty = s_hit[s_sel] ? s_tipy[s_sel] : 300.f;
+    if (two && s_hit[s_sel2]) ty = (ty + s_tipy[s_sel2]) * .5f;
+    int w = 592, h = two ? 196 : 80, bottom = (tm_bar_on() ? 492 : 570) - h;
+    lv_obj_set_size(s_pan, w, h);
+    lv_obj_set_y(s_pan, ty > 330.f ? 62 : bottom);
+    lv_obj_set_x(s_pan_x, w - 46);
+    if (two) { link_check(); return; }
+    char t1[80], t2[180];
+    snprintf(t1, sizeof t1, "Coverage from %s", s_nd[s_sel].name);
+    if (s_cov_fail) snprintf(t2, sizeof t2, "Not enough memory to work out coverage right now.");
+    else if (s_cov_req && s_cov_req == s_cov_done)
+        snprintf(t2, sizeof t2, "Green: a handheld 2 m up has line of sight to it (%.0f m antenna): %d%% of this map. Tap another node to check a link.", ant_of(s_sel), s_cov_vis / 10);
+    else snprintf(t2, sizeof t2, "Working it out\xE2\x80\xA6");
+    lv_label_set_text(s_pan_t, t1); lv_label_set_text(s_pan_v, t2);
+}
+static void tap_at(int x, int y) {
+    int hit = -1; float best = 30.f * 30.f;
+    for (int i = 0; i < s_nn && i < N_NODE && hit < 0; i++) {          // a name you can see: that node
+        if (!s_hit[i] || lv_obj_has_flag(s_lab[i], LV_OBJ_FLAG_HIDDEN)) continue;
+        lv_area_t a; lv_obj_get_coords(s_lab[i], &a);
+        if (x >= a.x1 - 6 && x <= a.x2 + 6 && y >= a.y1 - 6 && y <= a.y2 + 6) hit = i;
+    }
+    for (int i = 0; i < s_nn && i < N_NODE && hit < 0; i++) {          // else the nearest dot (a pillar base counts less)
+        if (!s_hit[i]) continue;
+        float a = (s_tipx[i] - x) * (s_tipx[i] - x) + (s_tipy[i] - y) * (s_tipy[i] - y);
+        float b = 1.6f * ((s_basex[i] - x) * (s_basex[i] - x) + (s_basey[i] - y) * (s_basey[i] - y));
+        float m = fminf(a, b); if (m < best) best = m;
+    }
+    if (hit < 0) for (int i = 0; i < s_nn && i < N_NODE; i++) {
+        if (!s_hit[i]) continue;
+        float a = (s_tipx[i] - x) * (s_tipx[i] - x) + (s_tipy[i] - y) * (s_tipy[i] - y);
+        float b = 1.6f * ((s_basex[i] - x) * (s_basex[i] - x) + (s_basey[i] - y) * (s_basey[i] - y));
+        if (fminf(a, b) <= best && best < 30.f * 30.f) { hit = i; break; }
+    }
+    if (hit < 0) return;                                                             // a near miss keeps what you had
+    if (hit == s_sel) { s_sel = s_sel2 = -1; s_cov_req = 0; }                        // the same node again: clear
+    else if (s_sel < 0 || s_sel2 >= 0) {                                             // first pick: its coverage
+        s_sel = hit; s_sel2 = -1;
+        s_cov_src.lat = s_nd[hit].lat; s_cov_src.lon = s_nd[hit].lon; s_cov_src.ant = ant_of(hit);
+        static uint32_t gen; s_cov_req = ++gen ? gen : ++gen;
+    } else s_sel2 = hit;                                                             // second pick: the link
+    sel_show(); overlay(); want(false);
+}
+static void pan_close_cb(lv_event_t *) { s_sel = s_sel2 = -1; s_cov_req = 0; sel_show(); overlay(); want(false); }
+
 // ---------------- input ----------------
 // One finger slides the map; two fingers pinch to zoom and twist to turn. Input moves the target camera; the
 // drawn one glides after it (tick_cb), so frames step smoothly instead of jumping.
@@ -462,10 +674,16 @@ static void clamp_cam(void) {
     s_cam.dist = fminf(fmaxf(s_cam.dist, 60.f * SC), 420.f * SC);
     s_cam.cx = fminf(fmaxf(s_cam.cx, -KX / 2), KX / 2); s_cam.cy = fminf(fmaxf(s_cam.cy, -KY / 2), KY / 2);
 }
+static int s_moved; static bool s_was_pinch;                   // a press that barely moved is a tap
 static void drag_cb(lv_event_t *e) {
     lv_event_code_t code = lv_event_get_code(e);
-    if (code == LV_EVENT_PRESSED) { s_touching = true; return; }
-    if (code == LV_EVENT_RELEASED || code == LV_EVENT_PRESS_LOST) { s_touching = false; s_pinching = false; if (!s_gliding) want(false); return; }
+    if (code == LV_EVENT_PRESSED) { s_touching = true; s_moved = 0; s_was_pinch = false; return; }
+    if (code == LV_EVENT_RELEASED || code == LV_EVENT_PRESS_LOST) {
+        s_touching = false; s_pinching = false;
+        if (code == LV_EVENT_RELEASED && s_moved < 14 && !s_was_pinch) { lv_point_t p; lv_indev_get_point(lv_indev_active(), &p); tap_at(p.x, p.y); }
+        if (!s_gliding) want(false);
+        return;
+    }
     int x0, y0, x1, y1;
     if (hw_touch_two(&x0, &y0, &x1, &y1)) {
         float d = hypotf((float)(x1 - x0), (float)(y1 - y0)), ang = atan2f((float)(y1 - y0), (float)(x1 - x0));
@@ -475,11 +693,13 @@ static void drag_cb(lv_event_t *e) {
             s_cam.yaw += da;
             clamp_cam();
         }
-        s_pinch0 = d; s_ang0 = ang; s_pinching = true; return;
+        s_pinch0 = d; s_ang0 = ang; s_pinching = true; s_was_pinch = true; return;
     }
     if (s_pinching) return;                                  // the finger left after a pinch: ignore until lift
     lv_point_t v; lv_indev_get_vect(lv_indev_active(), &v);
     if (!v.x && !v.y) return;
+    s_moved += abs(v.x) + abs(v.y);
+    if (s_moved < 14) return;                                // not a drag yet: maybe a tap
     // slide: the ground under the finger follows it (scale at the look-at point)
     float f = 900.f / s_cam.dist, sp = fmaxf(sinf(s_cam.pitch), .3f);
     float X = -v.x / f, Y = v.y / (f * sp);
@@ -506,6 +726,7 @@ static void exag_cb(lv_event_t *) {
 }
 static void links_cb(lv_event_t *) {
     s_links = !s_links;
+    { lv_obj_t *l = lv_obj_get_child(s_lbtn, 0); if (l) lv_label_set_text(l, s_links ? "Traffic: on" : "Traffic: off"); }
     lv_obj_set_style_border_color(s_lbtn, s_links ? C_ACC : C_LINE, 0);
     overlay();
 }
@@ -632,7 +853,7 @@ static void t_strip_cb(lv_event_t *) {
     t_seek((double)(t_hend - t_span()) + f * t_span()); t_fill();
 }
 static void t_toggle_cb(lv_event_t *) {
-    t_on = !t_on; vis(t_bar, t_on); vis(s_help, !t_on);
+    t_on = !t_on; vis(t_bar, t_on); vis(s_help, !t_on); sel_show();
     lv_obj_set_style_border_color(s_tmbtn, t_on ? C_ACC : C_LINE, 0);
     if (t_on) {
         t_us = esp_timer_get_time(); t_hist_load();
@@ -679,6 +900,8 @@ static void t_build(void) {
     t_live = tbtn(t_bar, 926, 54, "LIVE", t_live_cb, 0);
     vis(t_bar, false);
 }
+
+static bool tm_bar_on(void) { return t_on; }
 
 // ---------------- build / open ----------------
 static lv_obj_t *hbtn(lv_obj_t *p, int x, int y, int w, const char *t, lv_event_cb_t cb, intptr_t ud) {
@@ -734,6 +957,8 @@ static bool build(void) {
         s_lline[l] = lv_line_create(s_ov); lv_obj_set_style_line_color(s_lline[l], C_ACC, 0); lv_obj_set_style_line_rounded(s_lline[l], true, 0);
         lv_obj_remove_flag(s_lline[l], LV_OBJ_FLAG_CLICKABLE); vis(s_lline[l], false);
     }
+    s_sline = lv_line_create(s_ov); lv_obj_set_style_line_color(s_sline, lv_color_hex(0xFFC46B), 0); lv_obj_set_style_line_width(s_sline, 3, 0);
+    lv_obj_set_style_line_rounded(s_sline, true, 0); lv_obj_remove_flag(s_sline, LV_OBJ_FLAG_CLICKABLE); vis(s_sline, false);
     for (int i = 0; i < N_NODE; i++) {
         s_pil[i] = lv_line_create(s_ov); lv_obj_set_style_line_width(s_pil[i], 3, 0); lv_obj_set_style_line_opa(s_pil[i], LV_OPA_70, 0);
         lv_obj_remove_flag(s_pil[i], LV_OBJ_FLAG_CLICKABLE); vis(s_pil[i], false);
@@ -760,20 +985,38 @@ static bool build(void) {
     lv_obj_set_style_text_letter_space(t, 2, 0);
     s_status = text(s_ov, &hx_f14, lv_color_hex(0xA9BDE6), 20, 36, "");
     s_help = s_dem_why[0] ? text(s_ov, &hx_f14, lv_color_hex(0xFFC46B), 20, 574, s_dem_why)
-                          : text(s_ov, &hx_f14, lv_color_hex(0x7D8DB0), 20, 574, "Real elevation, true distances (Height 1x = true scale). Paths: line of sight within 45 km. Drag to move, pinch to zoom, twist to turn.");
+                          : text(s_ov, &hx_f14, lv_color_hex(0x7D8DB0), 20, 574, "Tap a node (or its name): where it can be heard. Tap a second: is the link clear? The X or the same node clears. Drag, pinch, twist.");
     int x = SW - 144;
     hbtn(s_ov, x, 12, 128, LV_SYMBOL_CLOSE "  Close", close_cb, 0);
     hbtn(s_ov, x, 70, 60, LV_SYMBOL_PLUS, zoom_cb, 1);
     hbtn(s_ov, x + 68, 70, 60, LV_SYMBOL_MINUS, zoom_cb, -1);
     char hb[24]; snprintf(hb, sizeof hb, "Height %dx", (int)CAM0.exag);
     s_hbtn = hbtn(s_ov, x, 128, 128, hb, exag_cb, 0);
-    s_lbtn = hbtn(s_ov, x, 186, 128, "Paths", links_cb, 0); lv_obj_set_style_border_color(s_lbtn, C_ACC, 0);
+    s_lbtn = hbtn(s_ov, x, 186, 128, "Traffic: on", links_cb, 0); lv_obj_set_style_border_color(s_lbtn, C_ACC, 0);
     hbtn(s_ov, x, 244, 60, LV_SYMBOL_LEFT, turn_cb, 1);           // turn
     hbtn(s_ov, x + 68, 244, 60, LV_SYMBOL_RIGHT, turn_cb, 2);
     hbtn(s_ov, x, 302, 60, LV_SYMBOL_UP, turn_cb, 3);             // tilt: look down more / toward the horizon
     hbtn(s_ov, x + 68, 302, 60, LV_SYMBOL_DOWN, turn_cb, 4);
     hbtn(s_ov, x, 360, 128, LV_SYMBOL_REFRESH "  Reset view", reset_cb, 0);
     s_tmbtn = hbtn(s_ov, x, 418, 128, "Time Machine", t_toggle_cb, 0);
+    s_pan = lv_obj_create(s_ov);                                // coverage / link check card
+    lv_obj_set_pos(s_pan, 16, 372); lv_obj_set_size(s_pan, 592, 86);
+    lv_obj_set_style_bg_color(s_pan, lv_color_hex(0x0A1230), 0); lv_obj_set_style_bg_opa(s_pan, LV_OPA_90, 0);
+    lv_obj_set_style_border_color(s_pan, lv_color_hex(0xFFC46B), 0); lv_obj_set_style_border_width(s_pan, 1, 0); lv_obj_set_style_radius(s_pan, 12, 0);
+    lv_obj_set_style_pad_all(s_pan, 0, 0); lv_obj_remove_flag(s_pan, LV_OBJ_FLAG_SCROLLABLE);
+    s_pan_t = text(s_pan, &hx_f16, lv_color_hex(0xFFE2B0), 14, 10, ""); lv_obj_set_width(s_pan_t, 520); lv_label_set_long_mode(s_pan_t, LV_LABEL_LONG_MODE_DOTS);
+    s_pan_v = text(s_pan, &hx_f14, lv_color_hex(0xC9D6F2), 14, 34, ""); lv_obj_set_width(s_pan_v, 564); lv_label_set_long_mode(s_pan_v, LV_LABEL_LONG_MODE_WRAP);
+    s_pan_ter = lv_line_create(s_pan); lv_obj_set_style_line_color(s_pan_ter, lv_color_hex(0x3D6FB8), 0); lv_obj_set_style_line_width(s_pan_ter, 2, 0);
+    s_pan_los = lv_line_create(s_pan); lv_obj_set_style_line_width(s_pan_los, 2, 0);
+    s_pan_mk = lv_line_create(s_pan); lv_obj_set_style_line_width(s_pan_mk, 2, 0);
+    s_pan_hi = text(s_pan, &hx_f14, lv_color_hex(0x7D8DB0), 12, 72, "");
+    s_pan_lo = text(s_pan, &hx_f14, lv_color_hex(0x7D8DB0), 12, 150, "");
+    s_pan_a = text(s_pan, &hx_f14, lv_color_hex(0xFFE2B0), 66, 168, ""); lv_obj_set_width(s_pan_a, 250); lv_label_set_long_mode(s_pan_a, LV_LABEL_LONG_MODE_DOTS);
+    s_pan_b = text(s_pan, &hx_f14, lv_color_hex(0xFFE2B0), 326, 168, ""); lv_obj_set_width(s_pan_b, 250); lv_label_set_long_mode(s_pan_b, LV_LABEL_LONG_MODE_DOTS);
+    lv_obj_set_style_text_align(s_pan_b, LV_TEXT_ALIGN_RIGHT, 0);
+    s_pan_x = button(s_pan, 592 - 46, 6, 40, 34, LV_SYMBOL_CLOSE, pan_close_cb, NULL, false);
+    lv_obj_set_style_bg_opa(s_pan_x, LV_OPA_TRANSP, 0); lv_obj_set_style_border_width(s_pan_x, 0, 0);
+    vis(s_pan, false);
     t_build();
     vis(s_ov, false);
     s_tm = lv_timer_create(tick_cb, 40, NULL); lv_timer_pause(s_tm);
@@ -795,4 +1038,7 @@ extern "C" void holo_open(void) {
     lv_timer_resume(s_tm);
     static hx_pkt_t p1; if (hx_get_packets(&p1, 1) == 1) s_pk_last = p1.t_ms;   // trace only packets from now on
     s_rebuild = true; want(false);
+    uint32_t now = now_unix();
+    s_trn = 0; s_ln = 0;                                      // Traffic is the last 24 hours, read again on each open
+    if (now) { s_seed_t = now - 86400; s_seed_end = now; }
 }
