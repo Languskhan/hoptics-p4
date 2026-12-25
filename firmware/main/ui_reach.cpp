@@ -10,7 +10,7 @@
 #include <stdlib.h>
 
 static lv_obj_t *r_ov, *r_card, *r_title, *r_sub;
-static lv_obj_t *r_info, *r_val[8], *r_ptitle, *r_pnote, *r_chain, *r_foot, *r_trbtn;   // packet / message mode
+static lv_obj_t *r_info, *r_val[8], *r_ptitle, *r_pnote, *r_chain, *r_foot, *r_trbtn, *r_fobtn;   // packet / message mode
 static lv_obj_t *r_tool, *t_note, *t_chain, *t_list, *t_foot, *t_btn;                  // trace / discover mode
 static lv_timer_t *r_tm;
 enum { M_INFO, M_TRACE, M_DISC };
@@ -101,6 +101,7 @@ static void tool_btn_set(bool on, const char *label) {
     if (on == lv_obj_has_state(t_btn, LV_STATE_DISABLED)) { if (on) lv_obj_remove_state(t_btn, LV_STATE_DISABLED); else lv_obj_add_state(t_btn, LV_STATE_DISABLED); }
 }
 static void trace_pkt_cb(lv_event_t *e);
+static void follow_cb(lv_event_t *e);
 static void tool_btn_cb(lv_event_t *e);
 static void poll_cb(lv_timer_t *);
 static void build(void) {
@@ -142,6 +143,7 @@ static void build(void) {
     r_foot = text(r_info, &hx_f16, C_TEXT, 0, 296, "");
     lv_obj_set_width(r_foot, 560); lv_label_set_long_mode(r_foot, LV_LABEL_LONG_MODE_WRAP);
     r_trbtn = button(r_info, 800 - 220, 360, 220, 52, LV_SYMBOL_SHUFFLE "  Trace this path", trace_pkt_cb, NULL, true);
+    r_fobtn = button(r_info, 800 - 220, 300, 220, 52, LV_SYMBOL_GPS "  Follow in Reach", follow_cb, NULL, false);   // Reach page: where it went
 
     // trace / discover mode
     r_tool = plain(r_card, 0, 60, 800, 420);
@@ -497,7 +499,10 @@ static void trace_btn_for(const hx_pkt_t *p, bool ok) {
     s_cur_ok = ok && !p->tx && p->len && p->route <= 1 && p->ptype != 9 && (hs == 1 || hs == 2) && p->hops >= 1 &&
                p->path_len == p->hops * hs && p->path_len <= sizeof p->path && 2 * p->hops - 1 <= HX_TRACE_MAX;
     if (s_cur_ok) lv_obj_remove_flag(r_trbtn, LV_OBJ_FLAG_HIDDEN); else lv_obj_add_flag(r_trbtn, LV_OBJ_FLAG_HIDDEN);
+    bool hash = false; for (int i = 0; i < 8; i++) hash |= p->hash[i] != 0;   // a real packet with a hash can be followed
+    if (hash && p->len) lv_obj_remove_flag(r_fobtn, LV_OBJ_FLAG_HIDDEN); else lv_obj_add_flag(r_fobtn, LV_OBJ_FLAG_HIDDEN);
 }
+static void follow_cb(lv_event_t *) { hx_pkt_t p = s_cur; hide(); reachpg_follow_pkt(&p); }
 void ui_reach_open_pkt(const hx_pkt_t *pin) {
     if (!pin) return;
     if (!r_ov) build();

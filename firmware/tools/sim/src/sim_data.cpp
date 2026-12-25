@@ -229,7 +229,7 @@ extern "C" uint32_t hx_advert_wait_ms(bool) {
 }
 extern "C" void hx_cmd_advert(bool flood) {
     sim_note("hx_cmd_advert(flood=%d)", flood);
-    if (!hx_advert_wait_ms(flood)) { s_adv_ms = now32() ? now32() : 1; s_adv_gap = flood ? HX_ADV_FLOOD_GAP_MS : HX_ADV_ZH_GAP_MS; }
+    if (!hx_advert_wait_ms(flood)) { sim_reach_advert(flood); s_adv_ms = now32() ? now32() : 1; s_adv_gap = flood ? HX_ADV_FLOOD_GAP_MS : HX_ADV_ZH_GAP_MS; }
 }
 // blocked senders: the real list and rules (block_fmt.h); incoming fake messages are filtered like the mesh task does
 static hx_block_list_t s_block; static int s_block_exempt = -1;

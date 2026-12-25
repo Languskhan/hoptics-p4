@@ -1,12 +1,102 @@
-# Reach page design sample: the five tabs
+# Reach page with a server answering: every tab and its flows (sample data from sim_reach.cpp / sim_reach_local.cpp)
 reachpg 0
+expect_text SERVER scope.example-mesh.net
+wait 2500
+expect_text Rocklin Obs
 shot rx_follow
-reachpg 1
+tap 578 228
+expect_tap click
+wait 900
+shot rx_follow_replay
+wait 2500
+tap 530 160
+expect_tap click
+shot rx_pick
+tap 300 301
+expect_tap click
+wait 2500
+shot rx_follow_sent2
+tap 530 160
+drag 300 500 300 260
+wait 300
+tap 300 560
+wait 2500
+shot rx_follow_heard
+# 2 Test a node: this console (asks first), then listens
+tap 348 98
 shot rx_test
-reachpg 2
+tap 212 340
+expect_text Send one advert?
+tap 660 371
+expect_tap click
+wait 3000
+shot rx_test_listen
+wait 20000
+shot rx_test_heard
+tap 920 162
+expect_tap click
+wait 600
+expect_text RESULT
+shot rx_test_done
+# another node: search on the server, pick one, wait for its advert without sending
+tap 306 197
+shot rx_test_other
+tap 155 256
+type Folsom
+tap 341 256
+expect_tap click
+wait 2500
+shot rx_test_found
+tap 200 342
+expect_tap click
+wait 1500
+shot rx_test_other_listen
+wait 40000
+shot rx_test_other_heard
+wait 50000
+expect_text RESULT
+shot rx_test_other_done
+# 3 Who hears you: server links, then ask nearby
+tap 561 98
+wait 2500
 shot rx_hears
-reachpg 3
+tap 899 560
+expect_tap click
+wait 4000
+shot rx_hears_nearby
+tap 899 560
+expect_tap noclick
+# 4 Sent log: tap a row to follow it
+tap 761 98
 shot rx_sent
-reachpg 4
-shot rx_trace
+tap 500 245
+expect_tap click
+wait 2500
+shot rx_sent_follow
+# 5 Trace: build a route, send, read the steps
+tap 930 98
+tap 125 244
+expect_tap click
+shot rx_trace_pick
+tap 400 210
+tap 125 244
+tap 400 260
+expect_text back to YOU
+tap 900 244
+expect_tap click
+wait 600
+shot rx_trace_wait
+wait 2500
+expect_text Answered
+shot rx_trace_done
+tap 900 244
+expect_tap noclick
+tap 285 244
+expect_tap click
+# leave and come back: memory freed and taken again
+tap 928 38
+expect_page home
+reachpg 2
+wait 2500
+shot rx_hears_again
 close
