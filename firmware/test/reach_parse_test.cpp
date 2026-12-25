@@ -275,7 +275,7 @@ int main() {
     static rx_links_t lk;
     CHECK(links(load("reach_links.json"), &lk), "links");
     const cJSON *el = cJSON_GetObjectItem(ex, "links");
-    CHECK(lk.n == RX_LINKS_MAX && lk.more == cJSON_GetArraySize(el) - RX_LINKS_MAX && lk.days == 3 && !lk.partial, "links n %u more %u", lk.n, lk.more);
+    CHECK(lk.n == RX_LINKS_MAX && lk.more == cJSON_GetArraySize(el) - RX_LINKS_MAX && lk.days == 3 && !lk.partial && lk.known, "links n %u more %u", lk.n, lk.more);
     for (int i = 0; i < lk.n; i++) {
         const cJSON *e = cJSON_GetArrayItem(el, i);
         CHECK(!strcmp(lk.l[i].name, cJSON_GetArrayItem(e, 0)->valuestring) && lk.l[i].we == (uint32_t)cJSON_GetArrayItem(e, 1)->valueint &&
@@ -288,7 +288,8 @@ int main() {
     CHECK(lk.l[3].obs && !lk.l[0].obs && !lk.l[4].obs, "observer links marked");
     CHECK(!links("null", &lk) && !links("{\"links\":5}", &lk) && !links("[]", &lk) && !links("{\"links\":[", &lk) && !links("", &lk), "links not understood");
     CHECK(links("{\"links\":[{\"we_hear\":-5,\"they_hear\":true,\"name\":7},\"x\",{\"we_hear\":5.5,\"they_hear\":1e300},{\"we_hear\":\"9\",\"pubkey\":\"zz\"}],\"window\":{\"truncated\":true},\"direct_observers\":5}", &lk) &&
-          lk.n == 3 && !strcmp(lk.l[0].name, "7") && lk.l[0].we == 0 && lk.l[0].they == 0 && lk.l[1].we == 0 && lk.l[1].they == 0 && !lk.l[2].key[0] && lk.partial && lk.nd == 0 && lk.more == 0, "hostile links");
+          lk.n == 3 && !strcmp(lk.l[0].name, "7") && lk.l[0].we == 0 && lk.l[0].they == 0 && lk.l[1].we == 0 && lk.l[1].they == 0 && !lk.l[2].key[0] && lk.partial && lk.nd == 0 && lk.more == 0 && !lk.known, "hostile links");
+    CHECK(links("{\"links\":[],\"reliable_tokens\":[]}", &lk) && !lk.known && links("{\"links\":[],\"reliable_tokens\":\"5E\"}", &lk) && !lk.known, "path code not unique");
     std::string lb = "{\"links\":[";
     for (int i = 0; i < 2000; i++) lb += std::string(i ? "," : "") + "{\"name\":\"n" + std::to_string(i) + "\",\"we_hear\":" + std::to_string(i % 50) + "}";
     lb += "],\"direct_observers\":[";

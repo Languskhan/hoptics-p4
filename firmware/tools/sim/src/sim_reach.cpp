@@ -95,7 +95,7 @@ static void make_packet(rx_follow_t *f) {
     report(f, "Folsom Obs", 0.08, 0.36, true, 7.5f, true, 0, NULL);
 }
 static void make_links(rx_links_t *L) {
-    memset(L, 0, sizeof *L); L->days = 3;
+    memset(L, 0, sizeof *L); L->days = 3; L->known = true;
     if (mode() == 6) {
         L->n = RX_LINKS_MAX; L->more = 57; L->partial = true; L->days = 1;
         for (int i = 0; i < RX_LINKS_MAX; i++) {

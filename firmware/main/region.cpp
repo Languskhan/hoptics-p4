@@ -283,8 +283,8 @@ extern "C" void region_start(void) {
     cJSON_Hooks hk = { js_malloc, js_free };
     cJSON_InitHooks(&hk);
     s_lock = xSemaphoreCreateMutex();
-    if (!s_lock) { ESP_LOGE(TAG, "no memory"); return; }
-    reach_init();       // every API call then answers "not running"
+    if (!s_lock) { ESP_LOGE(TAG, "no memory"); return; }       // every API call then answers "not running"
+    reach_init();
     // Any later failure leaves the page saying so (an error, not "first refresh in a moment" for ever).
     // The reply buffer is made here, not in the task: a task that ended for lack of memory would leave s_task
     // pointing at a deleted task, and region_refresh() / region_set_visible() would notify freed memory.

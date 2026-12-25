@@ -51,6 +51,7 @@ typedef struct { char name[RX_NAME_MAX]; char key[13]; uint32_t we, they; float 
 typedef struct { char name[RX_NAME_MAX]; uint32_t n; float snr; bool has_snr; } rx_direct_t;
 typedef struct {
     uint8_t days, n, nd; uint16_t more; bool partial;
+    bool known;                              // the server can tell this node's path code apart (reliable_tokens)
     rx_link_t l[RX_LINKS_MAX];               // we = times we heard them, they = times they heard us; busiest first
     rx_direct_t d[8];                        // observers that heard the node directly
 } rx_links_t;
@@ -87,8 +88,9 @@ bool reach_get(rx_result_t *out);                   // copy of the newest state/
 #endif
 
 // ---------------- this console's sent log (node.cpp fills) ----------------
-// A repeater heard passing it on: its path code (hs = 1 or 2 bytes are real; a 1-byte code is shared by many repeaters,
-// so it is a guess), and the best SNR x4 we heard it at.
+// A repeater that picked our packet up straight from us (the first code of a repeat we heard): its path code (hs = 1
+// or 2 bytes are real; a 1-byte code is shared by many repeaters, so it is a guess), and the best SNR x4 we heard it
+// at directly (-128: only heard further on).
 typedef struct { uint8_t code[2]; int8_t snr4; uint8_t hs; } rx_by_t;
 typedef struct {
     uint32_t id;               // increasing
@@ -96,7 +98,7 @@ typedef struct {
     uint32_t t_ms;
     uint8_t ptype, route;      // MeshCore payload type and route type
     uint8_t hash[8];           // MeshCore packet hash: the key to follow it on the server
-    uint8_t heard, n_by;       // times heard passed on (first 30 s), distinct repeaters (<= RX_BY_MAX)
+    uint8_t heard, n_by;       // repeats heard (first 30 s), distinct repeaters that picked it up (<= RX_BY_MAX)
     rx_by_t by[RX_BY_MAX];
     char what[24];             // "Advert (flood)", "#test", "DM to Bluffs" ... cleaned text
 } rx_sent_t;
