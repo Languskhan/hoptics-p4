@@ -283,7 +283,7 @@ static const rx_follow_t *local_follow(void) {
             int h = hop_index(f, p->path + i * hs, hs); if (h < 0) break;
             r->p[r->np++] = (uint8_t)h;
         }
-        if (p->hops > r->np) f->cut = true;
+        if (f->flood && p->hops > r->np) f->cut = true;   // a direct packet's count is the route still ahead, never listed
     }
     return f;
 }
@@ -739,7 +739,7 @@ static rx_test_in_t test_in(void) {
     in.hs = nh ? f->hop[0].hs : nby ? (T.s.by[0].hs == 1 ? 1 : 2) : 0;
     in.has_km = far >= 0; in.km = far >= 0 ? far : 0;
     in.local = T.heard_here; in.local_hops = T.here_hops; in.local_has_snr = T.heard_here && isfinite(T.here_snr); in.local_snr = T.here_snr;
-    in.server = srv_ok(); in.sf = sf_now();
+    in.server = !T.local_only; in.sf = sf_now();   // the server's observers were asked (not just: one is set now)
     return in;
 }
 static void last_lines(void) {
@@ -926,6 +926,8 @@ static void verdict_draw(void) {
     lv_obj_set_y(t_tiph, 172); lv_obj_set_y(t_tips, 196);
     rx_test_in_t in = test_in(); rx_line_t l = rx_test_line(&in);
     rx_verdict_t vd; rx_test_verdict(&in, &vd);
+    // a server is set but this test didn't ask it (a contact, or no Wi-Fi when it began): not "no server is set"
+    for (int i = 0; i < vd.n && i < 4; i++) if (vd.tip[i] == RX_TIP_NOSERVER && !no_server()) vd.tip[i] = RX_TIP_LOCAL;
     char tips[4 * 300] = "";                      // set once the list below is drawn and the box is sized for it
     lv_color_t tc = vd.tone == RX_TONE_GOOD ? C_GOOD : vd.tone == RX_TONE_WARN ? C_WARN : C_BAD;
     char who[RX_NAME_MAX + 4]; snprintf(who, sizeof who, "%s", T.self ? "THIS CONSOLE" : T.name[0] ? T.name : "NODE");

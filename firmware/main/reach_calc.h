@@ -75,7 +75,8 @@ typedef struct {
     int sf;
 } rx_test_in_t;
 enum { RX_TONE_GOOD = 0, RX_TONE_WARN, RX_TONE_BAD };
-enum { RX_TIP_FREQ = 0, RX_TIP_ANT, RX_TIP_FLOOD, RX_TIP_SERVER, RX_TIP_NOSERVER, RX_TIP_SNR, RX_TIP_BESIDE, RX_TIP_ONE, RX_TIP_HS1 };
+enum { RX_TIP_FREQ = 0, RX_TIP_ANT, RX_TIP_FLOOD, RX_TIP_SERVER, RX_TIP_NOSERVER, RX_TIP_SNR, RX_TIP_BESIDE, RX_TIP_ONE, RX_TIP_HS1,
+       RX_TIP_LOCAL };            // (not Scope's: the page's, for a test the set server wasn't asked about)
 typedef struct { uint8_t tone; const char *title; uint8_t n; uint8_t tip[4]; char snr[176]; } rx_verdict_t;
 static inline const char *rx_tip(const rx_verdict_t *v, int i) {     // the i-th tip's words (i < v->n); safe after a copy
     static const char *const T[] = {
@@ -88,6 +89,7 @@ static inline const char *rx_tip(const rx_verdict_t *v, int i) {     // the i-th
         "Only radios right next to it heard it directly. Test it from where it will live, or raise the antenna.",
         "Only one radio heard it directly. If that one goes down, this node is cut off. A higher or clearer antenna spot usually finds a second.",
         "It uses 1-byte path codes, which many repeaters share, so some names here are guesses. 2-byte codes make its routes clear (on a repeater: set path.hash.mode 1, MeshCore 1.14 or newer), but repeaters older than 1.14 drop them, so check with your local group first.",
+        "The server wasn't asked, so only this console could show up here.",
     };
     if (!v || i < 0 || i >= v->n || i >= 4 || v->tip[i] >= sizeof T / sizeof T[0]) return "";
     return v->tip[i] == RX_TIP_SNR ? v->snr : T[v->tip[i]];

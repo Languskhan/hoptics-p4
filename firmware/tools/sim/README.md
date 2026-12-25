@@ -68,6 +68,9 @@ One command per line, `#` starts a comment. Simulated time only moves when a com
 | `set ota 0..4` | fake OTA state (2 = waiting for Install on the screen, 3 = installing) |
 | `set ft 0..3` | fake field test: 0 idle (set-up), 1 running (default, 25 samples), 2 paused, 3 finished (results) |
 | `set rs N` | repeater stats job (for Placerville RPT) in `repstat.h` state N: 2 waiting for login (default), 4 done, 5 no answer, 6 refused... |
+| `reachpg N`, `reachfollow N` | open Reach on tab N (0..4) / "Follow in Reach" for the N-th newest packet |
+| `set rx N`, `set rxsent N`, `set rxlate MS` | Reach's server side (modes in `src/sim_reach.cpp`), its sent log, and `rxlate`: the server and Wi-Fi known only MS after open, as if only the Region feed task set them (then Wi-Fi follows `set wifi`) |
+| `expect_asks KIND LO HI`, `rxbump` | Reach server asks of an `RX_Q_*` kind since the last check / bump the result's seq with nothing new |
 | `inspect X Y` | print every visible object under X,Y with its size and text (layout debugging) |
 | `expect_page NAME`, `expect_toast TEXT`, `expect_tap click\|noclick`, `expect_backlight PCT`, `expect_clicks N` | checks (PASS/FAIL) |
 | `expect_text TEXT`, `expect_no_text TEXT` | a visible label on the screen or the top layer contains TEXT (or none does) |
