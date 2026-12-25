@@ -149,8 +149,9 @@ static int odd(rx_work_t *w) { snprintf(w->err, sizeof w->err, "The server's rep
 static void step_gap(void) { vTaskDelay(pdMS_TO_TICKS(RX_STEP_MS)); }
 
 // Each returns 1 done, 0 answered "not there" (w->err in plain words), -1 failed (w->err), -2 dropped (page closed
-// or a newer ask came in).
-static int do_packet(const rx_ask_t *a, rx_work_t *w, char *buf, int cap, uint32_t gen) {
+// or a newer ask came in). Kept out of line: inlined, every parser's locals sat in reach_service's frame under the
+// TLS handshake (1.2 KB, -fstack-usage); now only the running step's frame is there (~0.4 KB).
+static __attribute__((noinline)) int do_packet(const rx_ask_t *a, rx_work_t *w, char *buf, int cap, uint32_t gen) {
     char h[17]; rx_hash_hex(a->hash, h);
     rx_follow_t *f = &w->r.pk;
     snprintf(w->u, sizeof w->u, "%s/api/packets?hash=%s&limit=1", w->url, h);
@@ -175,7 +176,7 @@ static int do_packet(const rx_ask_t *a, rx_work_t *w, char *buf, int cap, uint32
     rx_place_reports(f, region_get(&w->snap) ? &w->snap : NULL);
     return 1;
 }
-static int do_links(const rx_ask_t *a, rx_work_t *w, char *buf, int cap, uint32_t gen) {
+static __attribute__((noinline)) int do_links(const rx_ask_t *a, rx_work_t *w, char *buf, int cap, uint32_t gen) {
     static const uint8_t days[2] = {3, 1};             // a busy server can be slow adding up 3 days; 1 will do
     int n = -1; uint8_t d = 3;
     for (int i = 0; i < 2; i++) {
@@ -191,7 +192,7 @@ static int do_links(const rx_ask_t *a, rx_work_t *w, char *buf, int cap, uint32_
     rx_mark_links(&w->r.links, region_get(&w->snap) ? &w->snap : NULL);
     return 1;
 }
-static int do_find(const rx_ask_t *a, rx_work_t *w, char *buf, int cap) {
+static __attribute__((noinline)) int do_find(const rx_ask_t *a, rx_work_t *w, char *buf, int cap) {
     char q[32 * 3 + 1];
     if (!rx_pct(a->q, q, sizeof q)) return odd(w);
     snprintf(w->u, sizeof w->u, "%s/api/nodes/search?q=%s", w->url, q);
@@ -202,7 +203,7 @@ static int do_find(const rx_ask_t *a, rx_work_t *w, char *buf, int cap) {
     w->r.nn = (uint8_t)k;
     return 1;
 }
-static int do_adverts(const rx_ask_t *a, rx_work_t *w, char *buf, int cap) {
+static __attribute__((noinline)) int do_adverts(const rx_ask_t *a, rx_work_t *w, char *buf, int cap) {
     snprintf(w->u, sizeof w->u, "%s/api/packets?node=%s&type=4&limit=%d", w->url, a->key, RX_ADV_MAX);
     int n = get(w, buf, cap);
     if (n < 0) return -1;
@@ -248,8 +249,7 @@ extern "C" void reach_service(char *buf, int cap) {
     char now_url[RG_URL_MAX + 1];
     region_get_cfg(now_url, sizeof now_url, code, sizeof code);
     LOCK();
-    if (rc == -1 || rc == -3) { s_fails++; s_next_us = esp_timer_get_time() + (int64_t)rx_backoff_s(s_fails) * 1000000; }
-    else if (rc != -2) { s_fails = 0; s_next_us = esp_timer_get_time() + RX_GAP_US; }
+    rx_after(rc, &s_fails, esp_timer_get_time(), RX_GAP_US, &s_next_us);
     // publish only to the page that asked, for the ask it made, from the server still set
     if (rc != -2 && s_res && s_gen == gen && !strcmp(url, now_url)) {
         if (!w) {

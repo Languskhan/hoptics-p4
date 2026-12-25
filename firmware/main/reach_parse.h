@@ -494,3 +494,11 @@ static inline uint32_t rx_backoff_s(uint32_t fails) {
     uint32_t s = 10u << (fails > 5 ? 4 : fails - 1);
     return s > 120 ? 120 : s;
 }
+// After an ask ends (rc: 1 / 0 answered, -1 / -3 failed, -2 dropped for a newer ask or a closed page): when the next
+// may start. A dropped ask has already sent requests, so it keeps the gap too (else a run of quick taps would ask
+// the server back to back); it never shortens a back-off.
+static inline void rx_after(int rc, uint32_t *fails, int64_t now_us, int64_t gap_us, int64_t *next_us) {
+    if (rc == -1 || rc == -3) { if (*fails < 1000) (*fails)++; *next_us = now_us + (int64_t)rx_backoff_s(*fails) * 1000000; return; }
+    if (rc != -2) *fails = 0;
+    if (*next_us < now_us + gap_us) *next_us = now_us + gap_us;
+}
