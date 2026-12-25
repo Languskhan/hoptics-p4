@@ -1048,7 +1048,7 @@ static void build_test(lv_obj_t *b) {
 // ================= 3. Who hears you =================
 static lv_obj_t *h_list[2], *h_note[2], *h_comp, *h_foot, *h_ask;
 static uint32_t h_disc_seq = (uint32_t)-1, h_asked_ms;
-static bool h_asked_links;
+static bool h_asked_links, h_links_answered;     // answered: the server replied to our links ask (links or an error)
 static void hrow(lv_obj_t *p, int y, const char *name, const char *sub, const char *val, lv_color_t vc) {
     lv_obj_t *r = row(p, y, 262); lv_obj_set_height(r, 52);
     ctext(r, &hx_f16, C_TEXT, 0, 4, 196, name);
@@ -1120,7 +1120,7 @@ static void hears_draw(void) {
         char nm[RX_NAME_MAX], k8[9]; if (c && c->name[0]) snprintf(nm, sizeof nm, "%s", c->name); else hexs(nm, sizeof nm, d->pre, 4);
         hexs(k8, sizeof k8, d->pre, 4);
         int li = -1;                              // the same repeater in the server's links: one row, both counts
-        for (int j = 0; j < n && li < 0; j++) if ((L->l[j].key[0] && !strncmp(L->l[j].key, k8, 8)) || !strcmp(L->l[j].name, nm)) li = j;
+        for (int j = 0; j < n && li < 0; j++) if (L->l[j].key[0] ? !strncmp(L->l[j].key, k8, 8) : !strcmp(L->l[j].name, nm)) li = j;   // a name alone only when the server gave no key
         if (li >= 0) seen[li] = true;
         float th = d->their4 / 4.0f, us = d->our4 / 4.0f;
         if (li >= 0) snprintf(sub, sizeof sub, "nearby \xC2\xB7 heard you %lux", (unsigned long)L->l[li].they); else snprintf(sub, sizeof sub, "nearby answer (not signed)");
@@ -1184,11 +1184,14 @@ static void ask_nearby_cb(lv_event_t *) {
     if (d.sent && now - d.t_sent_ms < HX_DISC_GAP_MS) { char m[64]; snprintf(m, sizeof m, "Once a minute: ask again in %lu s", (unsigned long)((HX_DISC_GAP_MS - (now - d.t_sent_ms)) / 1000 + 1)); toast(m); return; }
     hx_cmd_discover(); h_asked_ms = now ? now : 1;
 }
-static void hears_show(void);
-// The links are asked once; again only if that ask was replaced by another tab's before it went (never answered, not
-// ours now), or once a server is there when there was none. The one rule for both the tab opening and the 0.5 s tick.
-static bool links_due(void) {
-    return srv_ok() && !P->links_ok && (!h_asked_links || (g_owner != 2 && !(P->res.kind == RX_Q_LINKS && P->res.state == RX_ST_ERROR)));
+static void hears_show(bool opening);
+// The links are asked once, or once a server is there when there was none. Again only when another tab's ask took
+// over: at once if ours was replaced before it was answered, else (it failed) only when the tab is opened again, so a
+// test's polls running meanwhile never make the tick ask again every few seconds (and replace those polls).
+static bool links_due(bool opening) {
+    if (!srv_ok() || P->links_ok) return false;
+    if (!h_asked_links) return true;
+    return g_owner != 2 && (opening || !h_links_answered);
 }
 static void hears_tick(void) {
     hx_disc_res_t d; hx_get_discover(&d);
@@ -1197,13 +1200,13 @@ static void hears_tick(void) {
     else if (h_asked_ms && now - h_asked_ms < 3000) left = HX_DISC_GAP_MS / 1000;
     if (left) snprintf(b, sizeof b, LV_SYMBOL_WIFI " Again in %lu s", (unsigned long)left); else snprintf(b, sizeof b, LV_SYMBOL_WIFI " Ask nearby now");
     btn_text(h_ask, b); enable(h_ask, !left);
-    if (links_due()) { h_disc_seq = d.seq; hears_show(); return; }   // e.g. the server came back after the page opened
+    if (links_due(false)) { h_disc_seq = d.seq; hears_show(false); return; }   // e.g. the server came back after the page opened
     if (d.seq != h_disc_seq) { h_disc_seq = d.seq; hears_draw(); }
 }
-static void hears_show(void) {
-    if (links_due()) {
+static void hears_show(bool opening) {
+    if (links_due(opening)) {
         uint8_t k[32]; my_key(k); hexs(g_ask_key, sizeof g_ask_key, k, 32);
-        h_asked_links = true; ask(2, RX_Q_LINKS);
+        h_asked_links = true; h_links_answered = false; ask(2, RX_Q_LINKS);
     }
     hears_draw();
 }
@@ -1431,7 +1434,7 @@ static void sub_line(void) {
 }
 static void tab_draw(int i) {
     g_dirty[i] = false;
-    switch (i) { case 0: fol_draw(); break; case 1: test_draw(); break; case 2: hears_show(); break; case 3: sent_draw(); break; case 4: tr_route_draw(); break; }
+    switch (i) { case 0: fol_draw(); break; case 1: test_draw(); break; case 2: hears_show(true); break; case 3: sent_draw(); break; case 4: tr_route_draw(); break; }
 }
 static void tab_style(void) {
     for (int i = 0; i < RX_TABS; i++) {
@@ -1473,6 +1476,7 @@ static void poll_cb(lv_timer_t *) {
         if (r->state == RX_ST_DONE && r->kind == RX_Q_PACKET && F.on && !memcmp(r->pk.hash, F.hash, 8)) {
             P->fol = r->pk; drop_me(&P->fol); F.got = true; F.nf = !P->fol.nh && !P->fol.nr; g_dirty[0] = true;
         } else if (g_owner == 0) g_dirty[0] = true;
+        if (g_owner == 2 && !g_want && r->kind == RX_Q_LINKS && (r->state == RX_ST_DONE || r->state == RX_ST_ERROR)) h_links_answered = true;
         if (r->state == RX_ST_DONE && r->kind == RX_Q_LINKS) { P->links = r->links; P->links_ok = true; g_dirty[2] = true; }
         else if (g_owner == 2) g_dirty[2] = true;
         if (g_owner == 1 || r->kind == RX_Q_FIND) g_dirty[1] = true;
@@ -1515,7 +1519,7 @@ static void reachpg_close(void) {
     for (int i = 0; i < 2; i++) lv_obj_clean(h_list[i]);
     lv_obj_clean(s_list); lv_obj_clean(tr_rows); lv_obj_clean(tr_plist);
     lv_obj_add_flag(f_pick, LV_OBJ_FLAG_HIDDEN); lv_obj_add_flag(tr_pick, LV_OBJ_FLAG_HIDDEN);
-    memset(&T, 0, sizeof T); t_other = false; F.got = F.nf = false; g_want = RX_Q_NONE; g_owner = -1; h_asked_links = false; g_ask_q[0] = 0;   // TQ stays: a trace out is followed on when the page opens again
+    memset(&T, 0, sizeof T); t_other = false; F.got = F.nf = false; g_want = RX_Q_NONE; g_owner = -1; h_asked_links = h_links_answered = false; g_ask_q[0] = 0;   // TQ stays: a trace out is followed on when the page opens again
     heap_caps_free(P); P = NULL;
 }
 

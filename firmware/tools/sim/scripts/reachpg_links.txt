@@ -1,0 +1,42 @@
+#@ themes 0
+# Who hears you: the links question is asked once. After the server answers it (here with "doesn't know that node"),
+# another tab's asks (a running test's polls) must not make it ask again every few seconds, or replace those polls.
+set rx 5
+reachpg 2
+wait 3000
+expect_asks 2 1 1
+expect_text Links:
+tap 348 98
+tap 212 340
+tap 660 371
+wait 1500
+tap 561 98
+wait 40000
+expect_asks 2 0 0
+expect_asks 1 2 9
+shot rxl_links_error_test_running
+tap 928 38
+# opening the tab again after another tab's ask: one more try (Scope's retry), then quiet again
+reachpg 2
+wait 3000
+expect_asks 2 1 1
+tap 130 98
+wait 3000
+expect_asks 1 1 1
+tap 561 98
+wait 3000
+expect_asks 2 1 1
+wait 20000
+expect_asks 2 0 0
+tap 928 38
+# a server that answers: asked once, never again while the page stays open
+set rx 0
+reachpg 2
+wait 3000
+expect_asks 2 1 1
+expect_text Links from the last
+tap 348 98
+tap 561 98
+wait 20000
+expect_asks 2 0 0
+tap 928 38

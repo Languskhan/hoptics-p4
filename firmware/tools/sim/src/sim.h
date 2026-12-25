@@ -23,3 +23,4 @@ int sim_contact_find(const char *name_part);
 // 4 error + back-off, 5 empty answers, 6 hostile (longest names, odd characters, every list full and cut).
 // rxsent: sent log 0 normal, 1 empty, 2 full and hostile.
 void sim_reach_advert(bool flood);        // hx_cmd_advert went out: a new sent-log entry
+int sim_reach_asks(int kind);             // server asks of this RX_Q_* kind taken since the last call (then reset)
