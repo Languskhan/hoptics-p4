@@ -52,6 +52,15 @@ static int64_t s_next_us;              // no ask starts before this (gap or back
 static void set_state(uint8_t st) {    // under s_mx, s_res set
     if (s_res->state != st) { s_res->state = st; s_seq++; }
 }
+// The server set and the Wi-Fi as they are now (under s_mx, s_res set). false: nothing can be asked (NOSERVER/NOWIFI).
+static bool set_link(const char *url, bool wifi) {
+    char host[64] = ""; if (url[0]) rg_host(url, host, sizeof host);
+    if (strcmp(host, s_res->host)) { strlcpy(s_res->host, host, sizeof s_res->host); s_seq++; }
+    if (!url[0]) { s_qhave = false; set_state(RX_ST_NOSERVER); return false; }
+    if (!wifi) { set_state(RX_ST_NOWIFI); return false; }   // a waiting ask runs once Wi-Fi is back
+    if (s_res->state == RX_ST_NOSERVER || s_res->state == RX_ST_NOWIFI) set_state(s_qhave ? RX_ST_BUSY : RX_ST_IDLE);
+    return true;
+}
 
 extern "C" void reach_init(void) {
     if (!s_mx) s_mx = xSemaphoreCreateMutex();
@@ -65,10 +74,14 @@ extern "C" void reach_set_open(bool on) {
         if (have) return;
         p = (rx_result_t *)heap_caps_calloc(1, sizeof *p, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
         if (!p) { ESP_LOGW(TAG, "no memory for results"); return; }
+        // the server and Wi-Fi are known from the first copy: the feed task (lower priority than the UI) runs only
+        // after the page has drawn, and a page that first saw no server would never ask about the packet it opened on
+        char url[RG_URL_MAX + 1], code[RG_CODE_MAX + 1];
+        region_get_cfg(url, sizeof url, code, sizeof code);
+        net_status_t ns; net_get_status(&ns);
         LOCK();
-        if (!s_res) { s_res = p; p = NULL; s_res->state = RX_ST_IDLE; s_gen++; s_seq++; }
+        if (!s_res) { s_res = p; p = NULL; s_res->state = RX_ST_IDLE; s_gen++; s_seq++; set_link(url, ns.connected); }
         UNLOCK();
-        region_wake();                 // say at once if no server or no Wi-Fi
     } else {
         LOCK(); p = s_res; s_res = NULL; s_qhave = false; s_gen++; s_seq++; UNLOCK();
     }
@@ -226,12 +239,7 @@ extern "C" void reach_service(char *buf, int cap) {
     int64_t now = esp_timer_get_time();
     LOCK();
     if (!s_res) { UNLOCK(); return; }
-    char host[64] = ""; if (url[0]) rg_host(url, host, sizeof host);
-    if (strcmp(host, s_res->host)) { strlcpy(s_res->host, host, sizeof s_res->host); s_seq++; }
-    if (!url[0]) { s_qhave = false; set_state(RX_ST_NOSERVER); UNLOCK(); return; }
-    if (!ns.connected) { set_state(RX_ST_NOWIFI); UNLOCK(); return; }   // a waiting ask runs once Wi-Fi is back
-    if (s_res->state == RX_ST_NOSERVER || s_res->state == RX_ST_NOWIFI) set_state(s_qhave ? RX_ST_BUSY : RX_ST_IDLE);
-    if (!s_qhave || now < s_next_us) { UNLOCK(); return; }
+    if (!set_link(url, ns.connected) || !s_qhave || now < s_next_us) { UNLOCK(); return; }
     rx_ask_t a = s_q; s_qhave = false; uint32_t gen = s_gen;
     UNLOCK();
 
@@ -254,7 +262,7 @@ extern "C" void reach_service(char *buf, int cap) {
     // publish only to the page that asked, for the ask it made, from the server still set
     if (rc != -2 && s_res && s_gen == gen && !strcmp(url, now_url)) {
         if (!w) {
-            snprintf(s_res->err, sizeof s_res->err, "Not enough memory, will retry");
+            snprintf(s_res->err, sizeof s_res->err, "Not enough memory");
         } else {
             if (a.kind == RX_Q_PACKET) s_res->pk = w->r.pk;
             else if (a.kind == RX_Q_LINKS) s_res->links = w->r.links;

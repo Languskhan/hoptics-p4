@@ -40,3 +40,14 @@ tap 561 98
 wait 20000
 expect_asks 2 0 0
 tap 928 38
+# Follow a packet: its ask failed, then a running test's polls took the server. It never claims to be asking still.
+set rx 5
+reachpg 1
+wait 1000
+tap 212 340
+tap 660 371
+wait 1500
+tap 130 98
+wait 29000
+expect_text Try again to ask
+tap 928 38

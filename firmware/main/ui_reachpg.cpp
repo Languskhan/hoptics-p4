@@ -230,7 +230,7 @@ static void err_txt(char *o, size_t n) {
 }
 
 // ================= 1. Follow a packet =================
-static struct { bool on, mine, has_pk, has_s, got, nf; uint8_t hash[8]; hx_pkt_t pk; rx_sent_t s; } F;
+static struct { bool on, mine, has_pk, has_s, got, nf, asked; uint8_t hash[8]; hx_pkt_t pk; rx_sent_t s; } F;   // asked: the server was asked about it
 static lv_obj_t *f_title, *f_sub, *f_layer, *f_stat, *f_retry, *f_tile[4], *f_list, *f_pick, *f_plist, *f_scale, *f_scalel, *f_note;
 static int g_play_d, g_play_max;
 
@@ -551,13 +551,15 @@ static void fol_status(void) {
         if (w && !g_want) snprintf(m, sizeof m, "%s. Showing what this console heard. Try again in %lu s.", e, (unsigned long)w);
         else snprintf(m, sizeof m, "%s. Showing what this console heard.", e);
         retry = !g_want;
+    } else if (F.asked && !mine_busy(0)) {         // another tab's ask took the server before ours was answered
+        snprintf(m, sizeof m, "Showing what this console heard. Try again to ask %s.", host); retry = true;
     } else snprintf(m, sizeof m, "Asking %s about this packet...", host);
     set_text_if(f_stat, m);
     show_if(f_retry, retry); if (retry) enable(f_retry, !wait_left());
 }
 static void fol_ask(void) {
     if (!F.on || zero8(F.hash) || !srv_ok()) return;
-    memcpy(g_ask_hash, F.hash, 8); ask(0, RX_Q_PACKET);
+    memcpy(g_ask_hash, F.hash, 8); F.asked = true; ask(0, RX_Q_PACKET);
 }
 static void fol_start(void) { F.got = F.nf = false; fol_ask(); fol_draw(); }
 static void fol_from_sent(const rx_sent_t *s) {
@@ -849,7 +851,9 @@ static void olist_draw(void) {
         }
         return;
     }
-    if (asked && mine_busy(1) && !mine_error(1)) { lv_obj_clean(t_olist); set_text_if(t_ohead, "FINDING..."); return; }
+    // the find itself still out (a test's polls share the Test tab's asks)
+    bool finding = g_owner == 1 && (g_want == RX_Q_FIND || (!g_want && P->res.state == RX_ST_BUSY && P->res.kind == RX_Q_FIND));
+    if (asked && finding) { lv_obj_clean(t_olist); set_text_if(t_ohead, "FINDING..."); return; }
     if (asked && P->res.kind == RX_Q_FIND && (P->res.state == RX_ST_DONE || P->res.state == RX_ST_ERROR)) {
         lv_obj_clean(t_olist);
         set_text_if(t_ohead, P->res.state == RX_ST_ERROR ? "THAT DIDN'T WORK" : "NOTHING FOUND");
@@ -1222,6 +1226,7 @@ static void hears_draw(void) {
     else if (mine_error(2)) { char e[120]; err_txt(e, sizeof e); snprintf(f, sizeof f, "Links: %s. %s", e, ASKN); }
     else if (P->links_ok && !P->links.known) snprintf(f, sizeof f, "This console's path code isn't unique on %s, so its links can't be told apart from another node's.", P->res.host);
     else if (P->links_ok) snprintf(f, sizeof f, "Links from the last %u day%s, from the server%s. %s", P->links.days, P->links.days == 1 ? "" : "s", P->links.partial ? " (busy node: a partial count)" : "", ASKN);
+    else if (h_links_answered && !mine_busy(2)) snprintf(f, sizeof f, "Links: tap Who hears you to ask again. %s", ASKN);   // failed, then another tab's ask
     else snprintf(f, sizeof f, "Asking %s for links... %s", P->res.host, ASKN);
     set_text_if(h_foot, f);
 }
@@ -1539,7 +1544,11 @@ static void poll_cb(lv_timer_t *) {
     static uint32_t last_s;
     bool sec = now - last_s >= 1000; if (sec) last_s = now;
     switch (g_cur) {
-    case 0: if (g_dirty[0]) tab_draw(0); else if (sec) fol_status(); break;
+    case 0:
+        // not asked yet because there was no server or Wi-Fi: ask once there is (the status says it will)
+        if (F.on && !F.asked && !zero8(F.hash) && !g_want && P->res.state != RX_ST_BUSY && srv_ok()) { fol_ask(); g_dirty[0] = true; }
+        if (g_dirty[0]) tab_draw(0); else if (sec) fol_status();
+        break;
     case 1:
         if (g_dirty[1]) { g_dirty[1] = false; if (t_other) olist_draw(); verdict_draw(); }
         else if (sec && T.st == T_LISTEN) verdict_draw();
@@ -1567,7 +1576,7 @@ static void reachpg_close(void) {
     lv_obj_clean(s_list); lv_obj_clean(tr_rows); lv_obj_clean(tr_plist);
     lv_obj_add_flag(f_pick, LV_OBJ_FLAG_HIDDEN); lv_obj_add_flag(tr_pick, LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_flag(t_ohint, LV_OBJ_FLAG_HIDDEN);
-    memset(&T, 0, sizeof T); t_other = false; F.got = F.nf = false; g_want = RX_Q_NONE; g_owner = -1; h_asked_links = h_links_answered = false; g_ask_q[0] = 0;   // TQ stays: a trace out is followed on when the page opens again
+    memset(&T, 0, sizeof T); t_other = false; F.got = F.nf = F.asked = false; g_want = RX_Q_NONE; g_owner = -1; h_asked_links = h_links_answered = false; g_ask_q[0] = 0;   // TQ stays: a trace out is followed on when the page opens again
     heap_caps_free(P); P = NULL;
 }
 
