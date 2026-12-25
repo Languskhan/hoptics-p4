@@ -15,3 +15,6 @@ idf_component_register(EMBED_FILES "fonts/emoji20.bin" "terrain/smf_dem.bin"
                                 esp_wifi esp_netif esp_event espressif__esp_hosted espressif__esp_wifi_remote
                                 esp_https_server esp_http_server app_update bootloader_support esp_app_format mbedtls mqtt json lwip esp_http_client fatfs sdmmc esp_driver_sdmmc vfs)
 target_compile_options(${COMPONENT_LIB} PRIVATE -Wno-reorder -Wno-class-memaccess)   # MeshCore headers
+# The Reach page is plain UI code that runs only on a tap or a 0.5 s poll: optimise it for size (about 22 KB less flash
+# than -O2), nothing in it is hot.
+set_source_files_properties(ui_reachpg.cpp PROPERTIES COMPILE_OPTIONS "-Os")
