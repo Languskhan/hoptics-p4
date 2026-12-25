@@ -44,6 +44,10 @@ tap 920 162
 expect_tap click
 wait 600
 expect_text RESULT
+# the advice is never cut mid-sentence: the last of the four tips shows whole, the list below gives way
+expect_text Nobody heard it
+expect_text can show up here.
+shot rxt_nobody_tips
 # a search answered while another tab is shown is not lost
 tap 155 256
 type Folsom

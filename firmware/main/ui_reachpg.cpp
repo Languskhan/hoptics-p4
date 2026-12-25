@@ -914,9 +914,10 @@ static void verdict_draw(void) {
                     "No Wi-Fi: only what this console hears counts for now.");
         return;
     }
-    lv_obj_set_y(t_tiph, 172); lv_obj_set_y(t_tips, 196); lv_obj_set_height(t_tips, 100);
+    lv_obj_set_y(t_tiph, 172); lv_obj_set_y(t_tips, 196);
     rx_test_in_t in = test_in(); rx_line_t l = rx_test_line(&in);
     rx_verdict_t vd; rx_test_verdict(&in, &vd);
+    char tips[4 * 300] = "";                      // set once the list below is drawn and the box is sized for it
     lv_color_t tc = vd.tone == RX_TONE_GOOD ? C_GOOD : vd.tone == RX_TONE_WARN ? C_WARN : C_BAD;
     char who[RX_NAME_MAX + 4]; snprintf(who, sizeof who, "%s", T.self ? "THIS CONSOLE" : T.name[0] ? T.name : "NODE");
     if (run) {
@@ -928,14 +929,12 @@ static void verdict_draw(void) {
                          T.have_hash || T.heard_here ? "Its advert is in. Collecting..." : "Listening for its advert";
         set_text_if(t_vtitle, ti); text_color_if(t_vtitle, C_ACC);
         set_text_if(t_tiph, "SO FAR");
-        char m[220];
         if (!T.self && !T.have_hash && !T.heard_here)
-            snprintf(m, sizeof m, "Send a flood advert from %s now. Nothing is sent from this console.%s", T.name[0] ? T.name : "it",
+            snprintf(tips, sizeof tips, "Send a flood advert from %s now. Nothing is sent from this console.%s", T.name[0] ? T.name : "it",
                      !T.local_only ? "" : srv_ok() ? " Only this console listens for a contact: press Find to have the server's observers count too."
                                                    : " Without a server only this console listens for it.");
-        else snprintf(m, sizeof m, "%s", !T.local_only ? "Reports from the server's observers come in over the next minute or two." :
+        else snprintf(tips, sizeof tips, "%s", !T.local_only ? "Reports from the server's observers come in over the next minute or two." :
                                          T.self ? "Without the server only this console listens, for 30 s." : "Only this console listens for it.");
-        set_text_if(t_tips, m);
     } else {
         hx_status_t st; hx_get_status(&st); char tm[12] = "";
         if (st.clock_set) { time_t tt = st.clock; struct tm t2; localtime_r(&tt, &t2); strftime(tm, sizeof tm, "%H:%M", &t2); }
@@ -943,10 +942,9 @@ static void verdict_draw(void) {
         bg_color_if(t_bar, tc);
         set_text_if(t_vtitle, vd.title); text_color_if(t_vtitle, tc);
         set_text_if(t_tiph, "WHAT TO TRY");
-        char tips[4 * 300] = ""; size_t k = 0;
+        size_t k = 0;
         for (int i = 0; i < vd.n && i < 4 && k < sizeof tips; i++) k += snprintf(tips + k, sizeof tips - k, "%s\xE2\x80\xA2 %s", i ? "\n" : "", rx_tip(&vd, i));
         if (!vd.n) snprintf(tips, sizeof tips, "Nothing to fix. Test again after any change to compare.");
-        set_text_if(t_tips, tips);
     }
     set_text_if(t_vhead, h);
     bool pv = T.has_prev && done;
@@ -983,6 +981,17 @@ static void verdict_draw(void) {
     }
     if (T.heard_here) y = drow(y, "YOU", C_MINE, T.here_hops ? "This console (through repeaters)" : "This console", !T.here_hops, T.here_snr);
     if (!y) text(t_dlist, &hx_f14, C_MUTE, 0, 6, run ? "Nobody yet." : "Nobody we can name heard it directly.");
+    // Long advice (four tips for "Nobody heard it") gets the room it needs; the list below gives way, down to one
+    // whole row that scrolls, so a tip is never cut mid-sentence while the card has empty space.
+    // Measured from our own words: a cut label's text already ends in "...". Sized first, then the text goes in.
+    lv_point_t sz; lv_text_get_size(&sz, tips, &hx_f16, lv_obj_get_style_text_letter_space(t_tips, 0),
+                                    lv_obj_get_style_text_line_space(t_tips, 0), 540, LV_TEXT_FLAG_NONE);
+    int rows = y ? y / 36 : 1; if (rows > 3) rows = 3;
+    int th = sz.y + 10 < 100 ? 100 : sz.y + 10 > 172 ? 172 : sz.y + 10, fit = (236 - 28 - th) / 36;
+    if (rows > fit) rows = fit < 1 ? 1 : fit;
+    lv_obj_set_height(t_tips, th); lv_obj_set_y(t_dh, 196 + th + 4);
+    lv_obj_set_pos(t_dlist, 24, 196 + th + 28); lv_obj_set_height(t_dlist, rows * 36);
+    set_text_if(t_tips, tips);
     set_text_if(t_foot, "Every number is the least it did. ? = a shared code (a guess).");
 }
 static void test_tick(void) {                     // 0.5 s: what the test is waiting for
