@@ -21,6 +21,7 @@
 #include "net.h"
 #include "node.h"
 #include "region.h"
+#include "reach.h"
 
 static const char *TAG = "REGION";
 
@@ -107,7 +108,8 @@ static bool dl_disarm(void) {                     // true if the deadline cut th
 // open() returns), then headers + body within RG_REPLY_US in total.
 // Content-Length over cap is refused before reading; a chunked or lying reply stops at cap and is refused if more
 // follows; a reply that ends before its declared length or final chunk is refused as cut off.
-static int http_get(esp_http_client_handle_t h, const char *url, char *buf, int cap, char *err, size_t en) {
+static int http_get(esp_http_client_handle_t h, const char *url, char *buf, int cap, char *err, size_t en, int *status = NULL) {
+    if (status) *status = 0;
     if (esp_http_client_set_url(h, url) != ESP_OK) { snprintf(err, en, "Bad address"); return -1; }
     esp_err_t e = esp_http_client_open(h, 0);
     if (e != ESP_OK) {                            // the error name goes to the log: it made the status line 4 lines
@@ -117,6 +119,7 @@ static int http_get(esp_http_client_handle_t h, const char *url, char *buf, int 
     dl_arm(esp_http_client_get_socket(h));
     int64_t cl = esp_http_client_fetch_headers(h);
     int st = esp_http_client_get_status_code(h), n = -1;
+    if (status && cl >= 0) *status = st;
     if (cl < 0) snprintf(err, en, "No reply from the server");
     else if (st != 200) snprintf(err, en, st == 429 ? "Server is busy (HTTP 429)" : st == 404 ? "Not a CoreScope server (HTTP 404)" : "Server answered HTTP %d", st);
     else if (cl > cap) snprintf(err, en, "Reply too large (over %d KB)", cap / 1024);
@@ -138,6 +141,22 @@ static int http_get(esp_http_client_handle_t h, const char *url, char *buf, int 
     return n;
 }
 
+// The feed's HTTPS client: CA-checked, no redirects, 8 s network timeout, no keep-alive, plain JSON only.
+static esp_http_client_handle_t client_new(const char *url, const char *ua) {
+    esp_http_client_config_t c = {};
+    c.url = url; c.user_agent = ua; c.timeout_ms = 8000; c.crt_bundle_attach = esp_crt_bundle_attach;
+    c.disable_auto_redirect = true; c.max_redirection_count = 0; c.buffer_size = 4096; c.buffer_size_tx = 1024;
+    c.keep_alive_enable = false;
+    esp_http_client_handle_t h = esp_http_client_init(&c);
+    if (h) {
+        esp_http_client_set_header(h, "Accept", "application/json");
+        esp_http_client_set_header(h, "Accept-Encoding", "identity");
+    }
+    return h;
+}
+// TLS needs internal RAM even with mbedTLS buffers in PSRAM: skip a request rather than starve Wi-Fi
+static bool tls_room(void) { return heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) >= 16 * 1024; }
+
 // ---- one refresh: three requests; a section that fails keeps its previous values ----
 static void cycle(char *buf, bool fresh_source) {
     char url[RG_URL_MAX + 1], code[RG_CODE_MAX + 1];
@@ -151,21 +170,14 @@ static void cycle(char *buf, bool fresh_source) {
 
     char err[72] = "";
     int ok = 0;
-    // TLS needs internal RAM even with mbedTLS buffers in PSRAM: skip this round rather than starve Wi-Fi
-    if (heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) < 16 * 1024) snprintf(err, sizeof err, "Low on memory, will retry");
+    if (!tls_room()) snprintf(err, sizeof err, "Low on memory, will retry");
     else {
         char ua[64]; snprintf(ua, sizeof ua, "HopticsP4/%.20s (region view)", esp_app_get_description()->version);
         char u[RG_URL_MAX + 96];
         snprintf(u, sizeof u, "%s/api/nodes/bulk-health?region=%s&limit=%d", url, code, RG_LIST_LIMIT);
-        esp_http_client_config_t c = {};
-        c.url = u; c.user_agent = ua; c.timeout_ms = 8000; c.crt_bundle_attach = esp_crt_bundle_attach;
-        c.disable_auto_redirect = true; c.max_redirection_count = 0; c.buffer_size = 4096; c.buffer_size_tx = 1024;
-        c.keep_alive_enable = false;
-        esp_http_client_handle_t h = esp_http_client_init(&c);
+        esp_http_client_handle_t h = client_new(u, ua);
         if (!h) snprintf(err, sizeof err, "Could not start HTTPS");
         else {
-            esp_http_client_set_header(h, "Accept", "application/json");
-            esp_http_client_set_header(h, "Accept-Encoding", "identity");
             hx_status_t hs; hx_get_status(&hs);
             int64_t now = hs.clock_set ? (int64_t)hs.clock : 0;      // 0: parsers use the server's newest time
             for (int step = 0; step < 3; step++) {
@@ -210,15 +222,32 @@ static void cycle(char *buf, bool fresh_source) {
 
 // Stack: region_task's own frame (cycle() and the parsers inlined) is about 2.2 KB (objdump, Dec 2026), and below it
 // esp_http_client + esp-tls + the mbedTLS handshake with the certificate-bundle check (TLS 1.2, HW MPI/ECDSA) need
-// about the 8 KB ESP-IDF's HTTPS examples give a whole task. 12 KB keeps ~2 KB spare; the low-water mark is logged.
-#define RG_STACK 12288
+// about the 8 KB ESP-IDF's HTTPS examples give a whole task. 12 KB kept ~2 KB spare; Reach's requests run here too
+// (reach_service, its buffers in PSRAM, about 0.5 KB more frame), so 1 KB more. The low-water mark is logged.
+#define RG_STACK 13312
 
 static char *s_buf;                         // RG_MAX_BODY reply buffer (PSRAM), made before the task starts
+
+// ---- shared with Reach (reach_net.cpp) ----
+// Reach's requests run on this task, between refreshes, so there is only ever one TLS connection. Refused on any
+// other task. Returns the body length in buf, or -1 with err set; *status is the HTTP status (0 = no reply).
+extern "C" int region_fetch(const char *url, const char *ua, char *buf, int cap, int *status, char *err, size_t en) {
+    *status = 0;
+    if (!s_task || xTaskGetCurrentTaskHandle() != s_task) { snprintf(err, en, "Not on the feed task"); return -1; }
+    if (!tls_room()) { snprintf(err, en, "Low on memory, will retry"); return -1; }
+    esp_http_client_handle_t h = client_new(url, ua);
+    if (!h) { snprintf(err, en, "Could not start HTTPS"); return -1; }
+    int n = http_get(h, url, buf, cap, err, en, status);
+    esp_http_client_cleanup(h);
+    return n;
+}
+extern "C" bool region_wake(void) { if (!s_task) return false; xTaskNotifyGive(s_task); return true; }
 
 static void region_task(void *) {
     int64_t last_try = 0, wifi_since = 0;                    // esp_timer us
     for (;;) {
         ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(1000));
+        reach_service(s_buf, RG_MAX_BODY);                   // Reach page's request, if one is waiting (quick when not)
         int64_t now = esp_timer_get_time();
         net_status_t ns; net_get_status(&ns);
         LOCK();
@@ -253,7 +282,8 @@ extern "C" void region_start(void) {
     cJSON_Hooks hk = { js_malloc, js_free };
     cJSON_InitHooks(&hk);
     s_lock = xSemaphoreCreateMutex();
-    if (!s_lock) { ESP_LOGE(TAG, "no memory"); return; }       // every API call then answers "not running"
+    if (!s_lock) { ESP_LOGE(TAG, "no memory"); return; }
+    reach_init();       // every API call then answers "not running"
     // Any later failure leaves the page saying so (an error, not "first refresh in a moment" for ever).
     // The reply buffer is made here, not in the task: a task that ended for lack of memory would leave s_task
     // pointing at a deleted task, and region_refresh() / region_set_visible() would notify freed memory.

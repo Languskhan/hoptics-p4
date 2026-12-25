@@ -34,6 +34,11 @@ uint32_t region_version(void);
 bool region_get(rg_snap_t *out);                           // copy of the newest snapshot; false if none yet
 void region_get_cfg(char *url, size_t un, char *code, size_t cn);
 bool region_set_cfg(const char *url, const char *code, char *err, size_t errn);   // validated, saved, refetches; both "" = off
+// Shared with Reach (reach_net.cpp): its requests run on this feed's task, one TLS connection at a time.
+int  region_fetch(const char *url, const char *ua, char *buf, int cap, int *status, char *err, size_t en);   // feed task only
+bool region_wake(void);                                    // run the feed task's loop now; false: the task never started
+void reach_init(void);                                     // reach_net.cpp: called once by region_start()
+void reach_service(char *buf, int cap);                    // reach_net.cpp: the feed task calls it every loop
 #ifdef __cplusplus
 }
 #endif
