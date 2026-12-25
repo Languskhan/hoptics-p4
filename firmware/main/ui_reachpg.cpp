@@ -155,8 +155,6 @@ static pt_t contact_pt(const hx_contact_t *c) { return c ? mk_pt(c->lat || c->lo
 static double km_pt(pt_t a, pt_t b) { return a.ok && b.ok ? rx_km(a.la, a.lo, b.la, b.lo) : -1; }
 static int sf_now(void) { hx_status_t st; hx_get_status(&st); return st.sf; }
 static int code_hs(const rx_hop_t *h) { return h->hs >= 1 && h->hs <= 3 ? h->hs : 1; }
-// A path code as a person reads it: the contact's name when exactly one contact has it, the most recently heard of
-// several with "?" (a guess), or the code itself. 1-byte codes are always a guess (too many share one).
 // A cleaned name cut to at most maxc characters, with "..." when cut (never silently, so a reader knows).
 static void short_name(char *o, size_t n, const char *s, int maxc) {
     char b[RX_NAME_MAX + 8]; rg_text(b, sizeof b, s ? s : "");
@@ -165,6 +163,8 @@ static void short_name(char *o, size_t n, const char *s, int maxc) {
     if (ch > maxc) { while (cut && b[cut - 1] == ' ') cut--; b[cut] = 0; strlcat(b, "...", sizeof b); }   // (no "%s..." format: -Os warns it may cut)
     snprintf(o, n, "%s", b);
 }
+// A path code as a person reads it: the name of the first contact with it (marked "?" when several share it), or
+// the code itself. 1-byte codes are always a guess (too many share one).
 static void code_name(char *o, size_t n, const uint8_t *c, int hs, bool *guess, int maxc = 18) {
     int users = ui_prefix_users(c, hs);
     const hx_contact_t *hit = NULL;
@@ -485,16 +485,19 @@ static void fol_draw(void) {
     bool server = F.got && !F.nf;
     rx_atleast(t, sizeof t, (unsigned)nh, true); tile_set(0, t);
     if (server) rx_atleast(t, sizeof t, (unsigned)obs_count(f), true); else snprintf(t, sizeof t, "-"); tile_set(1, t);
-    rx_atleast(t, sizeof t, (unsigned)depth, f->cut); tile_set(2, t);
+    rx_atleast(t, sizeof t, (unsigned)depth, true); tile_set(2, t);
     rx_dist(t, sizeof t, far, true, true); tile_set(3, t);
     t[0] = 0;
     if (unplaced || unobs) snprintf(t, sizeof t, "Not on the map (no position): %d repeater%s, %d observer%s", unplaced, unplaced == 1 ? "" : "s", unobs, unobs == 1 ? "" : "s");
     set_text_if(f_note, t);
-    // who heard it: the exact route to each observer
+    // who heard it: each observer once, by its shortest route (this console's own rows each name another repeater)
     int y = 0;
-    for (int k = 0; k < nr; k++, y += 48) {
+    for (int k = 0; k < nr; k++) {
+        bool me_row = !strcmp(f->r[k].key, "ME");
+        if (!me_row && rep_seen(f, k, false)) continue;
         const rx_report_t *r = &f->r[k];
-        lv_obj_t *w = row(f_list, y, 340);
+        for (int j = k + 1; j < nr && !me_row; j++) if (!strcmp(f->r[j].key, r->key) && f->r[j].np < r->np) r = &f->r[j];
+        lv_obj_t *w = row(f_list, y, 340); y += 48;
         ctext(w, &hx_f16, C_TEXT, 0, 2, 250, r->name);
         char rt[RX_RPATH_MAX * 10]; route_txt(rt, sizeof rt, f, r);
         lv_obj_t *l = text(w, &hx_mono12, C_DIM, 0, 24, rt); one_line(l, 330);
@@ -517,7 +520,8 @@ static void fol_status(void) {
         char w[24]; rg_text(w, sizeof w, P->fol.when);
         char *c = strrchr(w, 'T'); if (!c) c = strrchr(w, ' '); if (c && strchr(c, ':')) memmove(w, c + 1, strlen(c));   // the time is enough
         if (strlen(w) > 8) { int k = 8; while (k && ((uint8_t)w[k] & 0xC0) == 0x80) k--; w[k] = 0; }   // never mid-character
-        snprintf(m, sizeof m, "Dashed = likely (shared code). From %s%s%s.", host, w[0] ? ", first seen " : "", w); }
+        if (!P->fol.flood) snprintf(m, sizeof m, "Sent along a set route, so it doesn't list who carried it: only its observers. From %s.", host);
+        else snprintf(m, sizeof m, "Dashed = likely (shared code). From %s%s%s.", host, w[0] ? ", first seen " : "", w); }
     else if (F.got) { snprintf(m, sizeof m, "%s has no reports of it (yet): what this console heard.", host); retry = true; }
     else if (mine_error(0)) {
         char e[120]; err_txt(e, sizeof e); uint32_t w = wait_left();
@@ -577,7 +581,7 @@ static void pick_open_cb(lv_event_t *) {
         lv_obj_t *r = tap_row(f_plist, y, 560, 46, pick_row_cb, i);
         clock_or_ago(w, sizeof w, s->t, s->t_ms); lv_obj_t *a = text(r, &hx_mono14, C_TEXT, 4, 13, w); one_line(a, 100);
         ctext(r, &hx_f16, C_TEXT, 110, 11, 290, s->what);
-        if (s->n_by) snprintf(t, sizeof t, "%u repeater%s heard", s->n_by, s->n_by == 1 ? "" : "s"); else snprintf(t, sizeof t, "no echo heard");
+        if (s->n_by) snprintf(t, sizeof t, "picked up by %u+", s->n_by); else snprintf(t, sizeof t, "no echo heard");
         text(r, &hx_mono12, C_DIM, 410, 15, t);
     }
     if (!P->nps) { text(f_plist, &hx_f14, C_MUTE, 0, y, "Nothing sent yet."); y += 30; }
@@ -898,9 +902,10 @@ static void verdict_draw(void) {
         char m[220];
         if (!T.self && !T.have_hash && !T.heard_here)
             snprintf(m, sizeof m, "Send a flood advert from %s now. Nothing is sent from this console.%s", T.name[0] ? T.name : "it",
-                     T.local_only ? " Without a server only this console listens for it." : "");
-        else snprintf(m, sizeof m, "%s", srv_ok() && !T.local_only ? "Reports from the server's observers come in over the next minute or two."
-                                                                    : "No server: only this console listens (repeats in the first 30 s).");
+                     !T.local_only ? "" : srv_ok() ? " Only this console listens for a contact: press Find to have the server's observers count too."
+                                                   : " Without a server only this console listens for it.");
+        else snprintf(m, sizeof m, "%s", !T.local_only ? "Reports from the server's observers come in over the next minute or two." :
+                                         T.self ? "No server: only this console listens (repeats in the first 30 s)." : "Only this console listens for it.");
         set_text_if(t_tips, m);
     } else {
         hx_status_t st; hx_get_status(&st); char tm[12] = "";
@@ -928,11 +933,14 @@ static void verdict_draw(void) {
     const rx_follow_t *f = T.got ? &P->tf : NULL;
     int nh = f ? (f->nh < RX_HOPS_MAX ? f->nh : RX_HOPS_MAX) : 0, nr = f ? (f->nr < RX_REPORTS_MAX ? f->nr : RX_REPORTS_MAX) : 0;
     bool first[RX_HOPS_MAX] = {false}; first_hops(f, first);
+    pt_t at = test_at();
     for (int i = 0; i < nh; i++) {
         if (!first[i]) continue;
         char cd[12]; hexs(cd, sizeof cd, f->hop[i].code, code_hs(&f->hop[i]));
         bool g = hop_guess(&f->hop[i]); if (g) strcat(cd, "?");
-        char nm[RX_NAME_MAX + 12]; snprintf(nm, sizeof nm, "%s%s", f->hop[i].nc ? f->hop[i].c[0].name : "not known", g && f->hop[i].nc ? " (likely)" : "");
+        int c = choose(&f->hop[i], at); if (c < 0) c = 0;                      // the place test_in() counted
+        const char *cn = f->hop[i].nc ? f->hop[i].c[c].name : "";
+        char nm[RX_NAME_MAX + 12]; snprintf(nm, sizeof nm, "%s%s", cn[0] ? cn : "not known", g && cn[0] ? " (likely)" : "");
         y = drow(y, cd, g ? C_SOFT : C_ACC, nm, false, 0);
     }
     for (int k = 0; k < nr; k++) if (direct_obs(f, first, k)) y = drow(y, "OBS", C_GOOD, f->r[k].name, f->r[k].has_snr, f->r[k].snr);
@@ -1134,7 +1142,7 @@ static void hears_draw(void) {
                 if (!side) for (int d = 0; d < nd2; d++) if (!strncmp(L->d[d].name, l->name, RX_NAME_MAX) && L->d[d].has_snr) {
                     snprintf(val, sizeof val, "%+.1f", L->d[d].snr); vc = snr_color(L->d[d].snr); }
                 hrow(h_list[side], y[side], l->name, sub, val, vc); y[side] += 54;
-                far_add(me, mk_pt(l->placed, l->lat, l->lon));
+                if (!side) far_add(me, mk_pt(l->placed, l->lat, l->lon));   // how far it gets out: those that heard us
             }
         }
         if (L->more) {

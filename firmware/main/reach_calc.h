@@ -81,7 +81,7 @@ static inline const char *rx_tip(const rx_verdict_t *v, int i) {     // the i-th
         "Make sure the antenna is on tight, and is made for your band.",
         "Send a flood advert, not a zero-hop one, then test again.",
         "It may still be getting out: only repeaters, and observers on your chosen server, can show up here.",
-        "No server is set, so only your own repeater could show up here.",
+        "No server is set, so only this console could show up here.",
         "",
         "Only radios right next to it heard it directly. Test it from where it will live, or raise the antenna.",
         "Only one radio heard it directly. If that one goes down, this node is cut off. A higher or clearer antenna spot usually finds a second.",
