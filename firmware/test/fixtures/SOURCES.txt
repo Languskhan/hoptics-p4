@@ -10,3 +10,16 @@ nodes_smf_repeater.json     /api/nodes?region=SMF&role=repeater&lastHeard=24h&li
 rf_smf.json                 /api/analytics/rf?region=SMF   keys, "snr" object, timeSpanHours and the first 3 / last 3
                             packetsPerHour buckets are real; the 30 middle buckets, histograms and scatter points are
                             filler in the documented shape (the full response is about 23 KB).
+
+Reach (reach_test.cpp). No live server reachable when these were made, so they come from the pretend CoreScope in
+Hoptics Scope's tests (tests/fake_corescope.py, seed 7, one advert from the console's key), in the same shapes:
+reach_packet_advert.json    /api/packets?hash=652f408d1b6c27e1&limit=1
+reach_traces.json           /api/traces/652f408d1b6c27e1         53 reports, 41 different path codes
+reach_resolve.json          /api/resolve-hops?hops=...           those 41 codes (FA52 is shared by two repeaters)
+reach_links.json            /api/nodes/<key>/reach?days=3        31 links
+reach_search.json           /api/nodes/search?q=ridge
+reach_adverts.json          /api/packets?node=<key>&type=4&limit=25
+reach_expected.json         what Scope's own parsers (hoptics_scope_reach.py) make of the files above
+reach_traces_truncated.json reach_traces.json cut at 7000 bytes
+reach_traces_hostile.json   bad keys, controls and bidi in names, 200-hop path, nested bomb, wrong types, 400 copies
+reach_deep.json             200 levels of nesting

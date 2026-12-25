@@ -43,6 +43,8 @@ typedef struct {
     char name[RG_NAME_MAX];
     bool online, nf_ok, rx_ok;
     float nf, rx_pct;               // current noise floor (dBm), receive airtime last hour (%)
+    char key[13];                   // observer key: first 12 hex digits, upper case ("" if the id isn't a key)
+    bool pos_ok; float lat, lon;    // only if the server lists a place for it (Reach matches observers by key)
 } rg_obs_t;
 
 typedef struct {
@@ -174,6 +176,22 @@ static inline bool rg_hex32(const char *s, uint8_t out[32]) {   // exactly 64 he
         }
         out[i] = (uint8_t)v;
     }
+    return true;
+}
+// Observer id -> its 12-digit key prefix, upper case. Some servers add a group and region ("<key>@g3909@SMF"); the
+// part before '@' must be 12..64 hex digits. false (out = "") for anything else.
+static inline bool rg_obs_key(const char *s, char out[13]) {
+    out[0] = 0;
+    if (!s) return false;
+    size_t n = 0;
+    while (n <= 64 && s[n] && s[n] != '@') {
+        char c = s[n];
+        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'))) return false;
+        n++;
+    }
+    if (n < 12 || n > 64) return false;
+    for (int i = 0; i < 12; i++) out[i] = (char)(s[i] >= 'a' ? s[i] - 32 : s[i]);
+    out[12] = 0;
     return true;
 }
 static inline uint8_t rg_role(const char *r) {
@@ -379,6 +397,9 @@ static inline bool rg_parse_observers(const char *buf, size_t len, rg_snap_t *s)
         rg_obs_t ob; memset(&ob, 0, sizeof ob);
         const char *nm = rg_str(o, "observer_name", 256);
         rg_text(ob.name, sizeof ob.name, nm && nm[0] ? nm : id);
+        rg_obs_key(id, ob.key);
+        double la, lo;
+        if (rg_num(o, "lat", -90, 90, &la) && rg_num(o, "lon", -180, 180, &lo) && (la != 0 || lo != 0)) { ob.pos_ok = true; ob.lat = (float)la; ob.lon = (float)lo; }
         ob.online = rg_u32(o, "sample_count", 1000000u) > 0;
         double v;
         if (rg_num(o, "current_noise_floor", -160, 0, &v)) { ob.nf_ok = true; ob.nf = (float)v; if (ob.online) { nfsum += v; nfk++; } }
