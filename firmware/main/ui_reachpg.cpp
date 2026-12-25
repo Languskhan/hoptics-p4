@@ -1388,7 +1388,7 @@ static void tr_res_draw(const hx_trace_t *t) {
         if (wk >= 0 && o > 0 && o < (int)sizeof m) {
             step_names(t, wk, ca, cb, sizeof ca);
             double spare = wv - fl; char lim[12], sp[40]; rx_num1(lim, sizeof lim, fl);
-            if (spare < 3) snprintf(sp, sizeof sp, "is little to spare"); else snprintf(sp, sizeof sp, "is %.0f dB to spare", spare);
+            if (spare < 3) snprintf(sp, sizeof sp, "is little to spare"); else snprintf(sp, sizeof sp, "is %d dB to spare", (int)floorf(spare));
             snprintf(m + o, sizeof m - o, " The weakest step is %s to %s (%.1f dB). SF%d stops working near %s dB, so there %s.",
                      wb ? cb : ca, wb ? ca : cb, wv, sf, lim, sp);
         }
