@@ -87,7 +87,9 @@ bool reach_get(rx_result_t *out);                   // copy of the newest state/
 #endif
 
 // ---------------- this console's sent log (node.cpp fills) ----------------
-typedef struct { uint8_t code[2]; int8_t snr4; } rx_by_t;   // a repeater heard passing it on: 2-byte code, SNR x4
+// A repeater heard passing it on: its path code (hs = 1 or 2 bytes are real; a 1-byte code is shared by many repeaters,
+// so it is a guess), and the best SNR x4 we heard it at.
+typedef struct { uint8_t code[2]; int8_t snr4; uint8_t hs; } rx_by_t;
 typedef struct {
     uint32_t id;               // increasing
     uint32_t t;                // unix time (0 = clock unknown), t_ms = our ms clock at send
@@ -103,6 +105,27 @@ extern "C" {
 #endif
 uint32_t hx_sent_version(void);
 int hx_get_sent(rx_sent_t *out, int max);            // newest first
+#ifdef __cplusplus
+}
+#endif
+
+// ---------------- Test a node: the last test of each node, kept across restarts (reach_store.cpp) ----------------
+// One record per node (key prefix), newest first, at most RX_TESTS_MAX (the oldest goes). Saved in NVS as one checked
+// blob ("hxreach"/"tests", reach_calc.h rx_tests_pack). Compare BEFORE saving: a save replaces that node's record.
+#define RX_TESTS_MAX  8
+typedef struct {
+    uint8_t key[6];            // the node's public key prefix
+    char name[RX_NAME_MAX];    // cleaned
+    uint32_t t;                // unix time of the test (0 = clock unknown)
+    uint16_t direct, repeats, observers;     // testLine numbers
+    int32_t km_m;              // farthest, metres; -1 = unknown (no location)
+} rx_test_rec_t;
+#ifdef __cplusplus
+extern "C" {
+#endif
+bool reach_test_last(const uint8_t key6[6], rx_test_rec_t *out);   // false: never tested
+bool reach_test_save(const rx_test_rec_t *r);                       // false: bad record or NVS write failed (kept in RAM)
+int reach_tests(rx_test_rec_t *out, int max);                       // newest first
 #ifdef __cplusplus
 }
 #endif

@@ -75,6 +75,7 @@ static void make_packet(uint32_t k, hx_pkt_t *p) {
     p->snr = p->tx ? 0 : (float)((int)((r >> 4) % 260) - 160) / 10.0f;        // -16 .. +10 dB
     p->rssi = p->tx ? 0 : -120.0f + (p->snr + 16) * 2.2f;
     p->path_len = 0;
+    for (int i = 0; i < 8; i++) p->hash[i] = (uint8_t)(rng(k * 31u + (uint32_t)i) >> 8);   // [RX] stands in for the packet hash
     for (int h = 0; h < p->hops && p->path_len + 2 <= (int)sizeof p->path; h++) {
         const hx_contact_t *c = &s_c[RPT[(r >> (h * 3)) % (sizeof RPT / sizeof RPT[0])]];
         p->path[p->path_len++] = c->pub[0]; p->path[p->path_len++] = c->pub[1];
