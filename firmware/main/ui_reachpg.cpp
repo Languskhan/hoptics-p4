@@ -405,7 +405,7 @@ static void fol_draw(void) {
         int pt = F.has_s ? F.s.ptype : F.has_pk ? F.pk.ptype : f && f->ptype >= 0 ? f->ptype : -1;
         char what[32] = ""; if (F.has_s) rg_text(what, sizeof what, F.s.what);
         if (what[0]) snprintf(t, sizeof t, "%s", what);
-        else snprintf(t, sizeof t, "%s%s", pt >= 0 ? ptype_name((uint8_t)pt) : "PACKET", F.has_pk && !F.mine ? "  heard here" : "");
+        else snprintf(t, sizeof t, "%s%s", pt >= 0 ? ptype_name((uint8_t)pt) : "PACKET", F.has_pk && !F.mine ? " \xC2\xB7 heard here" : "");
         set_text_if(f_title, t);
         char w[24] = "-";
         if (F.has_s) clock_or_ago(w, sizeof w, F.s.t, F.s.t_ms); else if (F.has_pk) clock_or_ago(w, sizeof w, 0, F.pk.t_ms);
