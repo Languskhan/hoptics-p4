@@ -542,7 +542,7 @@ static void fol_status(void) {
         char *c = strrchr(w, 'T'); if (!c) c = strrchr(w, ' '); if (c && strchr(c, ':')) memmove(w, c + 1, strlen(c));   // the time is enough
         if (strlen(w) > 8) { int k = 8; while (k && ((uint8_t)w[k] & 0xC0) == 0x80) k--; w[k] = 0; }   // never mid-character
         if (!P->fol.flood) snprintf(m, sizeof m, "Sent along a set route, so it doesn't list who carried it: only its observers. From %s.", host);
-        else snprintf(m, sizeof m, "Dashed = likely (shared code). From %s%s%s.", host, w[0] ? ", first seen " : "", w); }
+        else snprintf(m, sizeof m, "Dashed = likely (shared code)%s%s. From %s.", w[0] ? ", first seen " : "", w, host); }   // time first: a long host is cut, not it
     else if (F.got) { snprintf(m, sizeof m, "%s has no reports of it (yet): what this console heard.", host); retry = true; }
     else if (mine_error(0)) {
         char e[120]; err_txt(e, sizeof e); uint32_t w = wait_left();

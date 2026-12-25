@@ -477,7 +477,7 @@ void build_region(lv_obj_t *pg) {
     lv_obj_set_style_bg_opa(pc, LV_OPA_COVER, 0); lv_obj_set_style_radius(pc, 10, 0); lv_obj_set_style_pad_all(pc, 18, 0);
     lv_obj_set_style_border_color(pc, C_ACC, 0); lv_obj_set_style_border_opa(pc, LV_OPA_50, 0);
     card_title(pc, 0, 0, "PUBLIC CORESCOPE SERVERS");
-    lv_obj_t *pn = text(pc, &hx_f14, C_DIM, 0, 26, "None is set for you. A pick fills in the address; you type the region code and Save.");
+    lv_obj_t *pn = text(pc, &hx_f14, C_DIM, 0, 26, "None is picked for you. A pick fills in the address; you type the region code and Save.");
     lv_obj_set_width(pn, 640); one_line(pn, 640);
     for (int i = 0; i < RG_SERVERS_N; i++) {
         lv_obj_t *r = plain(pc, 0, 56 + i * 52, 644, 52); pressable(r);
