@@ -760,6 +760,7 @@ static void test_left(void) {
     last_lines();
 }
 static void verdict_draw(void);
+static void load_sent(void);
 static void test_end(void) {
     if (T.st != T_LISTEN) return;
     T.st = T_DONE;
@@ -781,6 +782,7 @@ static void advert_go(void) {                     // the owner said yes in the c
     uint8_t k[32]; my_key(k); memcpy(T.key6, k, 6);
     hx_status_t st; hx_get_status(&st); rg_text(T.name, sizeof T.name, st.name);
     T.has_prev = reach_test_last(T.key6, &T.prev);
+    load_sent();                                  // the poll copies the sent log at most once a second: start from now
     T.sent_id0 = P->ns ? P->sent[0].id : 0;
     T.local_only = !srv_ok();                     // so "SO FAR" says only this console listens, not the server
     if (T.local_only) T.t_end = T.t0 + HX_HEARD_WINDOW_MS + 2000;   // alone: the 30 s our sends are watched for repeats
@@ -989,7 +991,7 @@ static void test_tick(void) {                     // 0.5 s: what the test is wai
     if (!P || T.st != T_LISTEN) return;
     uint32_t now = now_ms();
     if (T.self && !T.have_s) {                    // our advert in the sent log gives its hash and the local repeats
-        for (int i = 0; i < P->ns; i++) if (P->sent[i].id > T.sent_id0 && P->sent[i].ptype == 4) {
+        for (int i = 0; i < P->ns; i++) if (P->sent[i].id > T.sent_id0 && P->sent[i].ptype == 4 && P->sent[i].route <= 1) {   // ours floods (a zero-hop one isn't it)
             T.s = P->sent[i]; T.have_s = true; memcpy(T.hash, T.s.hash, 8); T.have_hash = !zero8(T.hash); break; }
         if (!T.have_s && now - T.t0 > 10000) { T.st = T_FAIL; verdict_draw(); return; }
     } else if (T.self) {

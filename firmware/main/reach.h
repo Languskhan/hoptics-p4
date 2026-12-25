@@ -127,7 +127,6 @@ extern "C" {
 #endif
 bool reach_test_last(const uint8_t key6[6], rx_test_rec_t *out);   // false: never tested
 bool reach_test_save(const rx_test_rec_t *r);                       // false: bad record or NVS write failed (kept in RAM)
-int reach_tests(rx_test_rec_t *out, int max);                       // newest first
 #ifdef __cplusplus
 }
 #endif

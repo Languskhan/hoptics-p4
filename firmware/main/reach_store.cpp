@@ -34,16 +34,6 @@ extern "C" bool reach_test_last(const uint8_t key6[6], rx_test_rec_t *out) {
     return i >= 0;
 }
 
-extern "C" int reach_tests(rx_test_rec_t *out, int max) {
-    if (!out || max <= 0) return 0;
-    xSemaphoreTake(s_mx, portMAX_DELAY);
-    load_locked();
-    int n = s_t.n < max ? s_t.n : max;
-    memcpy(out, s_t.r, (size_t)n * sizeof out[0]);
-    xSemaphoreGive(s_mx);
-    return n;
-}
-
 // Called once per finished test (a button press), never from the mesh task.
 extern "C" bool reach_test_save(const rx_test_rec_t *r) {
     uint8_t b[RX_TESTS_BLOB]; size_t n = 0; nvs_handle_t h;
