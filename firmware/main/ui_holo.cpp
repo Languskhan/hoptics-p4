@@ -1,4 +1,5 @@
-// Holo Terrain: a 3D view of the SMF area (Chico to Galt) on real elevation, at true horizontal scale.
+// Holo Terrain: a 3D view of the SMF area (Chico to Galt), or of the user's own area from a terrain file on the SD
+// card (made on the Hoptics website), on real elevation, at true horizontal scale.
 // Your located contacts stand on it as pillars (repeaters tall, companions short), line-of-sight paths join
 // repeaters within 45 km, and each new received flood packet is traced hop by hop along its real path
 // (path hashes matched to contacts) to you. Opened from the Map page; drag to orbit, pinch to zoom.
@@ -10,6 +11,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <math.h>
+#include <ctype.h>
 #include <time.h>
 #include "esp_heap_caps.h"
 #include "esp_timer.h"
@@ -26,24 +28,72 @@
 #define SW 1024
 #define SH 600
 
-// ---------------- terrain data (main/terrain/smf_dem.bin: "HXD1", u16 w, h, f32 west, east, north, south, u16 metres) ----
+// ---------------- terrain data ----------------
+// Built in: main/terrain/smf_dem.bin (HXD1, the SMF area). Anyone's own area: /sd/files/terrain.hxd (HXD2, made on the
+// Hoptics website and uploaded on the dashboard's SD card list), read once when the 3D view is first opened. A card
+// file that fails any check in dem_fmt.h is ignored (the built-in map is shown, with a note saying why).
+#include <sys/stat.h>
+#include "dem_fmt.h"
+#define DEM_SD "/sd/files/terrain.hxd"
 extern const uint8_t dem_s[] asm("_binary_smf_dem_bin_start");
 extern const uint8_t dem_e[] asm("_binary_smf_dem_bin_end");
 static int GW, GH;
 static float W0, E0, N0, S0, KX, KY;           // bounds and size in km
 static const uint8_t *DEMB;                     // little-endian u16 grid, row 0 = north
+static uint8_t *s_dem_sd;                       // the card file, in PSRAM (kept: DEMB points into it)
+static char s_area[DEM_NAME];                   // "" = built-in SMF map
+static char s_dem_note[160];                    // why a card file wasn't used (toast, once)
+static char s_dem_why[128];                      // the same, kept on the help line while the built-in map shows
+static bool s_dem_skip;                         // the card map didn't fit in memory: use the built-in one
+static struct stat s_dem_st;                    // the card file that was read (to notice a new one)
+// Scale for areas bigger or smaller than SMF, and colours for its height range. The built-in map keeps the exact
+// values it always had, so it looks the same as before.
+static float SC = 1.f, H_LO = 0.f, H_SPAN = 1800.f, SLK = 90.f, RELIEF = 2431.f;
+static bool dem_from_sd(dem_info_t *o) {
+    struct stat st;
+    if (s_dem_skip || !hw_sd_ok() || stat(DEM_SD, &st) != 0) return false;   // no card or no file: built-in, no note
+    s_dem_st = st;
+    if (!S_ISREG(st.st_mode) || st.st_size < DEM_HDR2 || (size_t)st.st_size > DEM_FILE_MAX) {
+        const char *why = S_ISREG(st.st_mode) && st.st_size > DEM_HDR2 ? "too big (make it again on the website)" : "not a terrain file";
+        snprintf(s_dem_note, sizeof s_dem_note, "Can't use terrain.hxd on the SD card: %s. Showing the built-in map.", why);
+        snprintf(s_dem_why, sizeof s_dem_why, "terrain.hxd on the SD card wasn't used: %s.", why); return false;
+    }
+    size_t n = (size_t)st.st_size;
+    uint8_t *b = (uint8_t *)heap_caps_malloc(n, MALLOC_CAP_SPIRAM);
+    if (!b) {
+        snprintf(s_dem_note, sizeof s_dem_note, "Not enough memory to load terrain.hxd. Showing the built-in map. Restart the console to try again.");
+        snprintf(s_dem_why, sizeof s_dem_why, "terrain.hxd on the SD card wasn't used: not enough memory. Restart the console to try again."); return false;
+    }
+    FILE *f = fopen(DEM_SD, "rb"); size_t got = 0;
+    if (f) { got = fread(b, 1, n, f); if (fgetc(f) != EOF) got = 0; fclose(f); }   // exactly n bytes, no more
+    const char *why = got == n ? dem_check(b, n, false, o) : "couldn't be read from the card";
+    if (why) {
+        snprintf(s_dem_note, sizeof s_dem_note, "Can't use terrain.hxd on the SD card: %s. Showing the built-in map.", why);
+        snprintf(s_dem_why, sizeof s_dem_why, "terrain.hxd on the SD card wasn't used: %s.", why);
+        heap_caps_free(b); return false;
+    }
+    s_dem_sd = b;
+    return true;
+}
 static bool dem_init(void) {
     if (GW) return true;
-    size_t n = (size_t)(dem_e - dem_s);
-    if (n < 24 || memcmp(dem_s, "HXD1", 4)) return false;
-    uint16_t w, h; float b[4];
-    memcpy(&w, dem_s + 4, 2); memcpy(&h, dem_s + 6, 2); memcpy(b, dem_s + 8, 16);
-    if (w < 8 || h < 8 || w > 1024 || h > 1024 || n != 24 + (size_t)w * h * 2) return false;
-    if (!(b[1] > b[0] && b[2] > b[3])) return false;
-    W0 = b[0]; E0 = b[1]; N0 = b[2]; S0 = b[3]; DEMB = dem_s + 24;
-    KX = (E0 - W0) * 111.32f * cosf((N0 + S0) * 0.5f * (float)M_PI / 180.f); KY = (N0 - S0) * 110.57f;
-    GW = w; GH = h;
+    dem_info_t o;
+    bool sd = dem_from_sd(&o);
+    if (!sd && dem_check(dem_s, (size_t)(dem_e - dem_s), true, &o)) return false;
+    W0 = o.west; E0 = o.east; N0 = o.north; S0 = o.south; KX = o.kx; KY = o.ky; DEMB = o.grid;
+    if (sd) {
+        snprintf(s_area, sizeof s_area, "%s", o.name);
+        SC = fminf(fmaxf(fmaxf(KX, KY) / 182.4f, .1f), 4.f);                   // 182.4 km: the SMF map's longest side
+        H_LO = o.hmin; RELIEF = (float)(o.hmax - o.hmin); H_SPAN = fmaxf(40.f, RELIEF * .75f);   // flat land still shades
+        SLK = 90.f * fmaxf(KX / (o.w - 1), .01f) / .632f;                       // slope shading per grid cell, as on SMF
+        ESP_LOGI(TAG, "terrain from SD: %s, %dx%d, %.2f..%.2f, %.2f..%.2f", s_area, o.w, o.h, W0, E0, S0, N0);
+    }
+    GW = o.w; GH = o.h;
     return true;
+}
+static void dem_builtin_again(void) {            // drop the card map, back to the built-in one with its own values
+    heap_caps_free(s_dem_sd); s_dem_sd = NULL; s_dem_skip = true; s_area[0] = 0; GW = GH = 0;
+    SC = 1.f; H_LO = 0.f; H_SPAN = 1800.f; SLK = 90.f; RELIEF = 2431.f;
 }
 static inline float hg(int i, int j) { const uint8_t *p = DEMB + 2 * ((size_t)j * GW + i); return (float)(p[0] | p[1] << 8); }
 static float h_at(float lat, float lon) {         // bilinear, clamped to the grid
@@ -60,14 +110,14 @@ static inline void to_km(float lat, float lon, float *x, float *y) {
 
 // ---------------- camera and projection ----------------
 typedef struct { float yaw, pitch, dist, exag, cx, cy; } cam_t;   // cx, cy: the ground point it looks at (km from the middle)
-static const cam_t CAM0 = {0.f, 0.70f, 270.f, 8.f, 0.f, 0.f};
+static cam_t CAM0 = {0.f, 0.70f, 270.f, 8.f, 0.f, 0.f};   // set for the loaded area in build()
 static inline bool proj(const cam_t *c, float x, float y, float z, float *sx, float *sy, float *dp) {
     x -= c->cx; y -= c->cy;
     float cy = cosf(c->yaw), sy_ = sinf(c->yaw);
     float X = x * cy - y * sy_, Y = x * sy_ + y * cy;
     float cp = cosf(c->pitch), sp = sinf(c->pitch), Z = z * c->exag / 1000.f;
     float d = Y * cp - Z * sp + c->dist, up = Y * sp + Z * cp;
-    if (d < 5.f) return false;
+    if (d < 5.f * SC) return false;
     float f = 900.f / d;
     *sx = 512.f + X * f; *sy = 262.f - up * f; *dp = d;
     return true;
@@ -118,6 +168,7 @@ static uint16_t hsl(float h, float s, float l) {
     return rgb((int)((r + m) * 255), (int)((g + m) * 255), (int)((b + m) * 255));
 }
 typedef struct { float x, y, d, h; uint8_t ok; } vtx_t;
+static int s_vcap;                                              // vertices s_v and s_q hold
 typedef struct { float d; uint16_t i, j; } hq_t;
 static vtx_t *s_v; static hq_t *s_q;
 #define STEP_MAX_V ((1024 / 2 + 2) * (1024 / 2 + 2))
@@ -137,7 +188,7 @@ static void render(uint16_t *px, const cam_t *c, int step) {
         px[(size_t)y * SW + x] = mix(px[(size_t)y * SW + x], 0xFFFF, 120 + (int)(s % 120));
     }
     int cols = (GW - 1) / step + 1, rows = (GH - 1) / step + 1;
-    if (cols * rows > STEP_MAX_V) return;
+    if (cols * rows > STEP_MAX_V || cols * rows > s_vcap) return;   // never past the buffers build() made
     for (int r = 0; r < rows; r++) for (int q = 0; q < cols; q++) {
         int i = q * step, j = r * step; float h = hg(i, j);
         float x = i / (float)(GW - 1) * KX - KX / 2, y = (1 - j / (float)(GH - 1)) * KY - KY / 2;
@@ -157,9 +208,9 @@ static void render(uint16_t *px, const cam_t *c, int step) {
         if ((k & 2047) == 2047) vTaskDelay(1);               // let the idle task run during a long frame
         int q = s_q[k].i, r = s_q[k].j;
         vtx_t *a = &s_v[r * cols + q], *b = a + 1, *d = a + cols, *e = d + 1;
-        float h = (a->h + b->h + d->h + e->h) * .25f, t = fminf(1.f, h / 1800.f);
-        float sl = (b->h - a->h) + (a->h - d->h), sh = fmaxf(-1.f, fminf(1.f, sl / 90.f));
-        float fog = fminf(1.f, fmaxf(0.f, (s_q[k].d - 150.f) / 200.f));
+        float h = (a->h + b->h + d->h + e->h) * .25f, t = fminf(1.f, fmaxf(0.f, (h - H_LO) / H_SPAN));
+        float sl = (b->h - a->h) + (a->h - d->h), sh = fmaxf(-1.f, fminf(1.f, sl / SLK));
+        float fog = fminf(1.f, fmaxf(0.f, (s_q[k].d - 150.f * SC) / (200.f * SC)));
         float L = (12 + t * 26 + sh * 14) * (1 - fog * .55f) / 100.f;   // same shading as the web view
         L = fmaxf(L, .04f);
         uint16_t fill = hsl(225 - t * 35, .70f, L);
@@ -238,7 +289,7 @@ static void nodes_build(void) {
         float ha = S[a].g + (S[a].kind ? 15 : 3), hb = S[b].g + (S[b].kind ? 15 : 3);
         int m = (int)(d * 4); bool clear = true;
         for (int q = 1; q < m && clear; q++) {
-            float t = q / (float)m, h = ha + (hb - ha) * t, bulge = (d * t) * (d * (1 - t)) / (2 * 8.5f * 6371.f) * 1000.f;
+            float t = q / (float)m, h = ha + (hb - ha) * t, bulge = (d * t) * (d * (1 - t)) / (2 * 8495.f) * 1000.f;   // 4/3 Earth (radio horizon), metres
             if (h_at(S[a].lat + (S[b].lat - S[a].lat) * t, S[a].lon + (S[b].lon - S[a].lon) * t) + bulge > h) clear = false;
         }
         if (clear) { s_st.lk[ln][0] = (uint8_t)a; s_st.lk[ln][1] = (uint8_t)b; ln++; }
@@ -275,7 +326,7 @@ static void overlay(void) {
         float x, y; to_km(s_nd[i].lat, s_nd[i].lon, &x, &y);
         ok[i] = proj(&s_shown, x, y, s_nd[i].g, &sx[i], &sy[i], &dp[i]) && sx[i] > -40 && sx[i] < SW + 40 && sy[i] > -40 && sy[i] < SH + 40;
         if (!ok[i]) continue;
-        float k = 315.f / dp[i], hp = (s_nd[i].kind == 1 ? 46 : s_nd[i].kind == 0 ? 54 : 22) * k;
+        float k = 315.f * SC / dp[i], hp = (s_nd[i].kind == 1 ? 46 : s_nd[i].kind == 0 ? 54 : 22) * k;
         tx[i] = sx[i]; ty[i] = sy[i] - hp;
     }
     for (int l = 0; l < N_LINK; l++) {
@@ -313,7 +364,7 @@ static void overlay(void) {
     }
     char b[140];
     snprintf(b, sizeof b, "%d on the map · %d line-of-sight paths%s%s", s_nn, s_ln,
-             s_off_area ? " · some outside Chico-Galt" : "", s_no_pos ? " · repeaters without a position aren't shown" : "");
+             s_off_area ? (s_area[0] ? " · some outside this map" : " · some outside Chico-Galt") : "", s_no_pos ? " · repeaters without a position aren't shown" : "");
     if (strcmp(lv_label_get_text(s_status), b)) lv_label_set_text(s_status, b);
 }
 static int nd_by_hash(const uint8_t *h, int hs) {             // a unique located node whose key starts with h
@@ -408,7 +459,7 @@ static void tick_cb(lv_timer_t *) {
 static float s_pinch0, s_ang0; static bool s_pinching;
 static void clamp_cam(void) {
     s_cam.pitch = fminf(fmaxf(s_cam.pitch, .2f), 1.35f);
-    s_cam.dist = fminf(fmaxf(s_cam.dist, 60.f), 420.f);
+    s_cam.dist = fminf(fmaxf(s_cam.dist, 60.f * SC), 420.f * SC);
     s_cam.cx = fminf(fmaxf(s_cam.cx, -KX / 2), KX / 2); s_cam.cy = fminf(fmaxf(s_cam.cy, -KY / 2), KY / 2);
 }
 static void drag_cb(lv_event_t *e) {
@@ -638,13 +689,30 @@ static lv_obj_t *hbtn(lv_obj_t *p, int x, int y, int w, const char *t, lv_event_
 }
 static bool build(void) {
     if (!dem_init()) { ESP_LOGE(TAG, "terrain data missing or damaged"); return false; }
+    CAM0.dist = 270.f; CAM0.exag = 8.f;                     // the built-in map's view
+    if (s_area[0]) {                                        // a card map: start framed on it, height to suit its relief
+        // Start the height at the step that makes hills look as steep as SMF's do at 8x (2431 m over 182 km).
+        float want_x = 8.f * (2431.f / 182.4f) * fmaxf(KX, KY) / fmaxf(RELIEF, 50.f);
+        static const float STEPS[] = {1.f, 4.f, 8.f, 14.f};
+        CAM0.dist = 270.f * SC; CAM0.exag = 1.f;
+        for (float st : STEPS) if (fabsf(logf(st / want_x)) < fabsf(logf(CAM0.exag / want_x))) CAM0.exag = st;
+    }
+    s_cam = s_view = CAM0;
     size_t fb = (size_t)SW * SH * 2;
     s_fb[0] = (uint16_t *)heap_caps_malloc(fb, MALLOC_CAP_SPIRAM); s_fb[1] = (uint16_t *)heap_caps_malloc(fb, MALLOC_CAP_SPIRAM);
-    s_v = (vtx_t *)heap_caps_malloc(sizeof(vtx_t) * ((GW - 1) / 2 + 1) * ((GH - 1) / 2 + 1), MALLOC_CAP_SPIRAM);
-    s_q = (hq_t *)heap_caps_malloc(sizeof(hq_t) * ((GW - 1) / 2 + 1) * ((GH - 1) / 2 + 1), MALLOC_CAP_SPIRAM);
+    s_vcap = ((GW - 1) / 2 + 1) * ((GH - 1) / 2 + 1);       // step 2 (the finest render() uses) needs the most
+    s_v = (vtx_t *)heap_caps_malloc(sizeof(vtx_t) * s_vcap, MALLOC_CAP_SPIRAM);
+    s_q = (hq_t *)heap_caps_malloc(sizeof(hq_t) * s_vcap, MALLOC_CAP_SPIRAM);
     if (!s_fb[0] || !s_fb[1] || !s_v || !s_q) {
         heap_caps_free(s_fb[0]); heap_caps_free(s_fb[1]); heap_caps_free(s_v); heap_caps_free(s_q);
-        s_fb[0] = s_fb[1] = NULL; s_v = NULL; s_q = NULL; return false;
+        s_fb[0] = s_fb[1] = NULL; s_v = NULL; s_q = NULL; s_vcap = 0;
+        if (s_dem_sd) {                                      // the card map didn't fit: try again with the built-in one
+            dem_builtin_again();
+            snprintf(s_dem_note, sizeof s_dem_note, "Not enough memory for terrain.hxd. Showing the built-in map. Restart the console to try again.");
+            snprintf(s_dem_why, sizeof s_dem_why, "terrain.hxd on the SD card wasn't used: not enough memory. Restart the console to try again.");
+            return build();
+        }
+        return false;
     }
     memset(&s_dsc, 0, sizeof s_dsc);
     s_dsc.header.magic = LV_IMAGE_HEADER_MAGIC; s_dsc.header.cf = LV_COLOR_FORMAT_RGB565;
@@ -682,15 +750,23 @@ static bool build(void) {
         lv_obj_set_style_shadow_color(s_pkd[k], C_ACC, 0); lv_obj_set_style_shadow_width(s_pkd[k], 16, 0); lv_obj_set_style_shadow_spread(s_pkd[k], 3, 0);
         lv_obj_remove_flag(s_pkd[k], (lv_obj_flag_t)(LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE)); vis(s_pkd[k], false);
     }
-    lv_obj_t *t = text(s_ov, &hx_f14, lv_color_hex(0x8FB4FF), 20, 14, "HOPTICS · HOLO TERRAIN · CHICO TO GALT");
+    char ttl[80] = "HOPTICS · HOLO TERRAIN · CHICO TO GALT";
+    if (s_area[0]) {
+        int k = snprintf(ttl, sizeof ttl, "HOPTICS · HOLO TERRAIN · ");
+        for (const char *p = s_area; *p && k < (int)sizeof ttl - 1; p++) ttl[k++] = (char)toupper((unsigned char)*p);
+        ttl[k] = 0;
+    }
+    lv_obj_t *t = text(s_ov, &hx_f14, lv_color_hex(0x8FB4FF), 20, 14, ttl);
     lv_obj_set_style_text_letter_space(t, 2, 0);
     s_status = text(s_ov, &hx_f14, lv_color_hex(0xA9BDE6), 20, 36, "");
-    s_help = text(s_ov, &hx_f14, lv_color_hex(0x7D8DB0), 20, 574, "Real elevation, true distances (Height 1x = true scale). Paths: line of sight within 45 km. Drag to move, pinch to zoom, twist to turn.");
+    s_help = s_dem_why[0] ? text(s_ov, &hx_f14, lv_color_hex(0xFFC46B), 20, 574, s_dem_why)
+                          : text(s_ov, &hx_f14, lv_color_hex(0x7D8DB0), 20, 574, "Real elevation, true distances (Height 1x = true scale). Paths: line of sight within 45 km. Drag to move, pinch to zoom, twist to turn.");
     int x = SW - 144;
     hbtn(s_ov, x, 12, 128, LV_SYMBOL_CLOSE "  Close", close_cb, 0);
     hbtn(s_ov, x, 70, 60, LV_SYMBOL_PLUS, zoom_cb, 1);
     hbtn(s_ov, x + 68, 70, 60, LV_SYMBOL_MINUS, zoom_cb, -1);
-    s_hbtn = hbtn(s_ov, x, 128, 128, "Height 8x", exag_cb, 0);
+    char hb[24]; snprintf(hb, sizeof hb, "Height %dx", (int)CAM0.exag);
+    s_hbtn = hbtn(s_ov, x, 128, 128, hb, exag_cb, 0);
     s_lbtn = hbtn(s_ov, x, 186, 128, "Paths", links_cb, 0); lv_obj_set_style_border_color(s_lbtn, C_ACC, 0);
     hbtn(s_ov, x, 244, 60, LV_SYMBOL_LEFT, turn_cb, 1);           // turn
     hbtn(s_ov, x + 68, 244, 60, LV_SYMBOL_RIGHT, turn_cb, 2);
@@ -707,6 +783,14 @@ static bool build(void) {
 }
 extern "C" void holo_open(void) {
     if (!s_ov && !build()) { toast("Not enough memory for the 3D view right now"); return; }
+    if (s_dem_note[0]) { toast(s_dem_note); s_dem_note[0] = 0; }   // a card map was refused: say why, once
+    else {                                                  // a new or removed card map: it loads at the next restart
+        struct stat st; bool now = hw_sd_ok() && stat(DEM_SD, &st) == 0;
+        bool had = s_dem_st.st_mtime || s_dem_st.st_size;
+        if (now != had || (now && (st.st_mtime != s_dem_st.st_mtime || st.st_size != s_dem_st.st_size))) {
+            static bool told; if (!told) { told = true; toast("The terrain file on the SD card changed. Restart the console to load it."); }
+        }
+    }
     vis(s_ov, true); lv_obj_move_foreground(s_ov);
     lv_timer_resume(s_tm);
     static hx_pkt_t p1; if (hx_get_packets(&p1, 1) == 1) s_pk_last = p1.t_ms;   // trace only packets from now on
