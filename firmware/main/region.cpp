@@ -223,7 +223,8 @@ static void cycle(char *buf, bool fresh_source) {
 // Stack: region_task's own frame (cycle() and the parsers inlined) is about 2.2 KB (objdump, Dec 2026), and below it
 // esp_http_client + esp-tls + the mbedTLS handshake with the certificate-bundle check (TLS 1.2, HW MPI/ECDSA) need
 // about the 8 KB ESP-IDF's HTTPS examples give a whole task. 12 KB kept ~2 KB spare; Reach's requests run here too
-// (reach_service, its buffers in PSRAM, about 0.5 KB more frame), so 1 KB more. The low-water mark is logged.
+// (reach_service + one request step + region_fetch, buffers in PSRAM: about 1.1 KB more frame under the handshake,
+// -fstack-usage), so 1 KB more. The low-water mark is logged.
 #define RG_STACK 13312
 
 static char *s_buf;                         // RG_MAX_BODY reply buffer (PSRAM), made before the task starts

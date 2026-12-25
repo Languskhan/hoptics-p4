@@ -87,6 +87,16 @@ int main() {
     CHECK(rx_pct("a b&c=d/é#", pct, sizeof pct) && !strcmp(pct, "a%20b%26c%3Dd%2F%C3%A9%23"), "percent: %s", pct);
     CHECK(!rx_pct("abcdef", pct, 4), "percent: no room");
     CHECK(rx_backoff_s(0) == 0 && rx_backoff_s(1) == 10 && rx_backoff_s(2) == 20 && rx_backoff_s(4) == 80 && rx_backoff_s(5) == 120 && rx_backoff_s(1000) == 120, "back-off");
+    {   // the gap holds after a dropped ask too (it already asked the server), and a drop never shortens a back-off
+        uint32_t fl = 0; int64_t nx = 0, G = 2000000;
+        rx_after(1, &fl, 100, G, &nx);   CHECK(fl == 0 && nx == 100 + G, "gap after done");
+        rx_after(-2, &fl, 500, G, &nx);  CHECK(fl == 0 && nx == 500 + G, "gap after dropped");
+        rx_after(-1, &fl, 600, G, &nx);  CHECK(fl == 1 && nx == 600 + 10000000, "back-off after fail");
+        rx_after(-2, &fl, 700, G, &nx);  CHECK(fl == 1 && nx == 600 + 10000000, "drop keeps back-off");
+        rx_after(-3, &fl, 800, G, &nx);  CHECK(fl == 2 && nx == 800 + 20000000, "no memory counts as a fail");
+        rx_after(0, &fl, 900, G, &nx);   CHECK(fl == 0 && nx == 800 + 20000000, "answer resets fails, keeps the later time");
+        fl = 1000; rx_after(-1, &fl, 0, G, &nx); CHECK(fl == 1000 && nx == 120000000, "fail count capped");
+    }
     {   // text: controls, runs of spaces, bidi overrides, zero-width, invalid UTF-8, numbers, overlong
         cJSON *v = cJSON_CreateString("  Hill\x07\t <b>\xE2\x80\xAE" "evil\xE2\x80\x8B\xEF\xBB\xBF \xE2\x81\xA6x\xC2\xA0\xC2\xA0y\xFF ");
         rx_text(tx, sizeof tx, v); CHECK(!strcmp(tx, "Hill <b>evil x y?"), "text clean '%s'", tx); cJSON_Delete(v);
