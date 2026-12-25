@@ -885,7 +885,7 @@ static void verdict_draw(void) {
                     "\xE2\x80\xA2 Who heard it directly, with signal.\n"
                     "\xE2\x80\xA2 Better or worse: change the antenna or the spot, test again, and see the difference.");
         set_text_if(t_foot, srv_ok() ? "Every number is the least it did. ? = a shared code (a guess)." :
-                    "No server set: only what this console hears counts. A server shows everyone who heard it.");
+                    "No server set: only what this console hears counts. A server adds more.");
         return;
     }
     lv_obj_set_y(t_tiph, 172); lv_obj_set_y(t_tips, 196); lv_obj_set_height(t_tips, 100);
