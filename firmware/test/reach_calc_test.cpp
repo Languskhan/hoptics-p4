@@ -110,21 +110,6 @@ static void store(void) {
     CHECK(!rx_hex_key6("a1b2c3d4e5f", kk) && !rx_hex_key6("a1b2c3d4e5fg", kk) && !rx_hex_key6(NULL, kk), "bad hex");
 }
 
-static void compare(void) {
-    rx_test_rec_t p = rec(1, "N", 3);                                // direct 3, repeats 4, observers 5, 4.5 km
-    rx_line_t c = {3, 6, 4, true, 4.6}; char b[64];
-    rx_vs(b, sizeof b, &p, &c, RX_VS_DIRECT, true); CHECK(!strcmp(b, " (same as last time)"), "%s", b);
-    rx_vs(b, sizeof b, &p, &c, RX_VS_REPEATS, true); CHECK(!strcmp(b, " (2 more than last time)"), "%s", b);
-    rx_vs(b, sizeof b, &p, &c, RX_VS_OBSERVERS, true); CHECK(!strcmp(b, " (1 less than last time)"), "%s", b);
-    rx_vs(b, sizeof b, &p, &c, RX_VS_KM, true); CHECK(!strcmp(b, " (same as last time)"), "%s", b);
-    c.km = 6.5; rx_vs(b, sizeof b, &p, &c, RX_VS_KM, true); CHECK(!strcmp(b, " (1.2 mi more than last time)"), "%s", b);
-    c.km = 1; rx_vs(b, sizeof b, &p, &c, RX_VS_KM, false); CHECK(!strcmp(b, " (3.5 km less than last time)"), "%s", b);
-    c.has_km = false; rx_vs(b, sizeof b, &p, &c, RX_VS_KM, true); CHECK(!b[0], "no km now");
-    c.has_km = true; p.km_m = -1; rx_vs(b, sizeof b, &p, &c, RX_VS_KM, true); CHECK(!b[0], "no km then");
-    rx_vs(b, sizeof b, NULL, &c, RX_VS_DIRECT, true); CHECK(!b[0], "no last test");
-    rx_vs(b, 8, &p, &c, RX_VS_REPEATS, true); CHECK(strlen(b) == 7, "cut");
-}
-
 static void sent(void) {
     static rx_sent_ring_t r; memset(&r, 0, sizeof r);
     rx_sent_t out[RX_SENT_MAX + 4];
@@ -165,7 +150,7 @@ static void sent(void) {
 }
 
 int main() {
-    verdicts(); distances(); store(); compare(); sent();
+    verdicts(); distances(); store(); sent();
     if (fails) { printf("reach_test: %d failure(s)\n", fails); return 1; }
     printf("reach_test: all passed\n"); return 0;
 }

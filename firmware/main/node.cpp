@@ -705,7 +705,8 @@ public:
     // ---- [RX] Reach sent log (mesh task only; the ring itself is under s_lock) ----
     // Every packet we transmit gets an entry when it really goes out (logTx). Our own chat sends leave a label first
     // (rx_label_put) so the entry can say "#test" or "DM to Bluffs"; anything else is named by its type. Floods are
-    // watched for HX_HEARD_WINDOW_MS: each repeat we hear names the repeater that passed it on (its path code, our SNR).
+    // watched for HX_HEARD_WINDOW_MS: each repeat we hear names the repeater that picked it up from us (the first
+    // path code; our SNR when we heard that one directly).
     rx_label_t lab[RX_LABELS] = {};
     struct SentTrk { uint32_t id, t_ms; uint8_t hash[8]; };
     SentTrk strk[HX_HEARD_TRACK] = {};
@@ -751,10 +752,11 @@ public:
             if (!r.id || now - r.t_ms >= HX_HEARD_WINDOW_MS || memcmp(r.hash, h, 8)) continue;
             int hs = pkt->getPathHashSize(), hops = pkt->getPathHashCount();
             if (hops < 1 || hs < 1 || hs > 3 || hops * hs > MAX_PATH_SIZE) return;    // not a relay
-            const uint8_t *last = pkt->path + (hops - 1) * hs;                       // the repeater we just heard
+            // the first code is the repeater that heard us directly; our SNR is its signal only when we heard it
+            // straight from that one (a 1-hop copy), else the signal of a repeater further on, so it isn't kept
             xSemaphoreTake(s_lock, portMAX_DELAY);
             rx_sent_t *e = rx_sent_find(&s_sent, r.id);
-            if (e) rx_sent_heard(e, last, hs, rx_snr4(pkt->getSNR()));
+            if (e) rx_sent_heard(e, pkt->path, hs, hops == 1 ? rx_snr4(pkt->getSNR()) : (int8_t)-128);
             xSemaphoreGive(s_lock);
             if (e) bump_sent(); else r.id = 0;                                       // dropped from the ring: stop
             return;

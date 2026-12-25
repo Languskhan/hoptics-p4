@@ -237,28 +237,6 @@ static inline bool rx_hex_key6(const char *hex, uint8_t out[6]) {
     }
     return true;
 }
-// "Compared with last time" text after a line item (Scope's vs()): "" without a usable last test,
-// " (same as last time)" within 1 (0.2 km for distance), else " (2 more than last time)" / " (1.2 mi less than last time)".
-enum { RX_VS_DIRECT = 0, RX_VS_REPEATS, RX_VS_OBSERVERS, RX_VS_KM };
-static inline void rx_vs(char *out, size_t n, const rx_test_rec_t *prev, const rx_line_t *cur, int which, bool miles) {
-    if (!out || !n) return;
-    out[0] = 0;
-    if (!prev || !cur) return;
-    double d, a;
-    if (which == RX_VS_KM) {
-        if (prev->km_m < 0 || !cur->has_km) return;
-        d = cur->km - prev->km_m / 1000.0;
-    } else {
-        unsigned p = which == RX_VS_DIRECT ? prev->direct : which == RX_VS_REPEATS ? prev->repeats : prev->observers;
-        unsigned c = which == RX_VS_DIRECT ? cur->direct : which == RX_VS_REPEATS ? cur->repeats : cur->observers;
-        d = (double)c - (double)p;
-    }
-    a = fabs(d);
-    if (a < (which == RX_VS_KM ? 0.2 : 1)) { snprintf(out, n, " (same as last time)"); return; }
-    char t[24];
-    if (which == RX_VS_KM) rx_dist(t, sizeof t, a, miles, false); else snprintf(t, sizeof t, "%.0f", a);
-    snprintf(out, n, " (%s %s than last time)", t, d > 0 ? "more" : "less");
-}
 
 // ---- the sent log (node.cpp keeps one ring under its lock; mesh task writes, the UI copies) ----
 typedef struct { rx_sent_t e[RX_SENT_MAX]; uint8_t head, count; uint32_t next_id; } rx_sent_ring_t;
@@ -284,7 +262,7 @@ static inline int rx_sent_copy(const rx_sent_ring_t *r, rx_sent_t *out, int max)
     return n;
 }
 // One repeat heard: 'heard' counts every one; a repeater not seen yet is added (up to RX_BY_MAX), else its best SNR kept.
-// code = the last path code (the repeater we heard), hs its size; hs 3 is kept as its first 2 bytes.
+// code = the first path code (the repeater that heard us directly), hs its size; hs 3 is kept as its first 2 bytes.
 static inline void rx_sent_heard(rx_sent_t *e, const uint8_t *code, int hs, int8_t snr4) {
     if (!e) return;
     if (e->heard < 255) e->heard++;

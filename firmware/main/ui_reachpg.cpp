@@ -240,6 +240,23 @@ static const rx_follow_t *cur_follow(void) {
     if (F.has_s || F.has_pk) return local_follow();
     return NULL;
 }
+// This console may upload what it hears to the same server: its own report isn't someone the packet reached.
+static void drop_me(rx_follow_t *f) {
+    uint8_t k[32]; my_key(k); char me[13]; hexs(me, sizeof me, k, 6);
+    int n = 0, nr = f->nr < RX_REPORTS_MAX ? f->nr : RX_REPORTS_MAX;
+    for (int i = 0; i < nr; i++) if (strcmp(f->r[i].key, me)) f->r[n++] = f->r[i];
+    f->nr = (uint8_t)n;
+}
+// One observer can report a packet more than once (heard over several routes): it counts once. direct: among the
+// reports that heard it with no repeater between.
+static bool rep_seen(const rx_follow_t *f, int k, bool direct) {
+    for (int j = 0; j < k; j++) if ((!direct || !f->r[j].np) && !strcmp(f->r[j].key, f->r[k].key)) return true;
+    return false;
+}
+static int obs_count(const rx_follow_t *f) {
+    int n = 0; for (int k = 0; k < f->nr && k < RX_REPORTS_MAX; k++) n += !rep_seen(f, k, false) && strcmp(f->r[k].key, "ME");
+    return n;
+}
 static bool place_of(const rx_follow_t *f, int h, pt_t *o) {
     if (h < 0 || h >= f->nh || h >= RX_HOPS_MAX) return false;
     int s = P->sel[h]; if (s < 0 || s >= RX_CAND_MAX) return false;
@@ -411,7 +428,7 @@ static void fol_draw(void) {
     for (int i = 0; i < nh; i++) { pt_t q; if (!hop_guess(&f->hop[i]) && place_of(f, i, &q)) far = fmax(far, km_pt(ref, q)); }
     bool server = F.got && !F.nf;
     rx_atleast(t, sizeof t, (unsigned)nh, true); tile_set(0, t);
-    if (server) rx_atleast(t, sizeof t, (unsigned)nr, true); else snprintf(t, sizeof t, "-"); tile_set(1, t);
+    if (server) rx_atleast(t, sizeof t, (unsigned)obs_count(f), true); else snprintf(t, sizeof t, "-"); tile_set(1, t);
     rx_atleast(t, sizeof t, (unsigned)depth, f->cut); tile_set(2, t);
     rx_dist(t, sizeof t, far, true, true); tile_set(3, t);
     t[0] = 0;
@@ -570,42 +587,66 @@ static bool t_other;                              // left card shows "Another no
 static lv_obj_t *t_mode[2], *t_selfp, *t_othp, *t_send, *t_wait, *t_last1, *t_last2, *t_field, *t_olist, *t_ohead;
 static lv_obj_t *t_bar, *t_vhead, *t_vtitle, *t_k[4], *t_kv[4], *t_kw[4], *t_tiph, *t_tips, *t_dh, *t_dlist, *t_stop, *t_foot;
 
-// The verdict's input from what came back: the server's packet (first repeaters + observers that heard it with no
-// repeater between) and this console's own side (repeaters heard passing our advert on heard it directly too).
+// The verdict's input from what came back, as Scope's follow() counts it: the first repeaters, plus the observers
+// that heard it with no repeater between (each once, and not when it is one of those first repeaters), plus the
+// repeaters this console heard pick our own advert up. Hearers within ~250 m of the node are its own neighbours.
+static void first_hops(const rx_follow_t *f, bool *first) {
+    for (int k = 0; f && k < f->nr && k < RX_REPORTS_MAX; k++) if (f->r[k].np && f->r[k].p[0] < f->nh && f->r[k].p[0] < RX_HOPS_MAX) first[f->r[k].p[0]] = true;
+}
+static bool direct_obs(const rx_follow_t *f, const bool *first, int k) {
+    const rx_report_t *r = &f->r[k];
+    if (r->np || rep_seen(f, k, true)) return false;
+    for (int h = 0; h < f->nh && h < RX_HOPS_MAX; h++) {
+        if (!first[h]) continue;
+        char cd[8]; hexs(cd, sizeof cd, f->hop[h].code, code_hs(&f->hop[h]));
+        if (!strncmp(r->key, cd, strlen(cd))) return false;      // the observer is that repeater: one radio
+    }
+    return true;
+}
+static void beside_add(rx_test_in_t *in, pt_t at, pt_t q) { double d = km_pt(at, q); if (d >= 0 && d < 0.25) in->beside++; }
+static pt_t test_at(void) {
+    const rx_follow_t *f = T.got ? &P->tf : NULL;
+    return T.self ? my_pos() : f && f->has_origin ? mk_pt(f->origin.placed, f->origin.lat, f->origin.lon) : contact_pt(contact_by6(T.key6));
+}
 static rx_test_in_t test_in(void) {
     rx_test_in_t in; memset(&in, 0, sizeof in);
     const rx_follow_t *f = T.got ? &P->tf : NULL;
-    pt_t at = T.self ? my_pos() : f && f->has_origin ? mk_pt(f->origin.placed, f->origin.lat, f->origin.lon) : contact_pt(contact_by6(T.key6));
-    bool first[RX_HOPS_MAX] = {false};
+    pt_t at = test_at();
+    bool first[RX_HOPS_MAX] = {false}; first_hops(f, first);
     int nh = f ? (f->nh < RX_HOPS_MAX ? f->nh : RX_HOPS_MAX) : 0, nr = f ? (f->nr < RX_REPORTS_MAX ? f->nr : RX_REPORTS_MAX) : 0;
     double far = -1;
     for (int k = 0; k < nr; k++) {
         const rx_report_t *r = &f->r[k];
-        if (r->np && r->p[0] < nh) first[r->p[0]] = true;
-        if (!r->np) { in.direct++; if (r->has_snr && isfinite(r->snr) && (!in.has_best || r->snr > in.best)) { in.best = r->snr; in.has_best = true; } }
-        far = fmax(far, km_pt(at, mk_pt(r->placed, r->lat, r->lon)));
+        if (!rep_seen(f, k, false)) in.observers++;
+        pt_t q = mk_pt(r->placed, r->lat, r->lon);
+        far = fmax(far, km_pt(at, q));
+        if (!direct_obs(f, first, k)) continue;
+        in.direct++; beside_add(&in, at, q);
+        if (r->has_snr && isfinite(r->snr) && (!in.has_best || r->snr > in.best)) { in.best = r->snr; in.has_best = true; }
     }
     for (int h = 0; h < nh; h++) {
-        if (first[h]) in.direct++;
         const rx_hop_t *hp = &f->hop[h];
-        if (!hop_guess(hp)) far = fmax(far, km_pt(at, mk_pt(hp->c[0].placed, hp->c[0].lat, hp->c[0].lon)));
+        int c = choose(hp, at);
+        pt_t q = c >= 0 ? mk_pt(hp->c[c].placed, hp->c[c].lat, hp->c[c].lon) : mk_pt(false, 0, 0);
+        if (first[h]) { in.direct++; beside_add(&in, at, q); }
+        if (!hop_guess(hp)) far = fmax(far, km_pt(at, q));
     }
-    int nby = T.have_s ? (T.s.n_by < RX_BY_MAX ? T.s.n_by : RX_BY_MAX) : 0;
+    int nby = T.have_s ? (T.s.n_by < RX_BY_MAX ? T.s.n_by : RX_BY_MAX) : 0, extra = 0;
     for (int i = 0; i < nby; i++) {
         const rx_by_t *b = &T.s.by[i]; int hs = b->hs == 1 ? 1 : 2;
         bool dup = false;
         for (int h = 0; h < nh && !dup; h++) if (first[h] && f->hop[h].hs >= hs && !memcmp(f->hop[h].code, b->code, hs)) dup = true;
-        if (!dup) in.direct++;
+        pt_t q = mk_pt(false, 0, 0);
         if (hs == 2 && ui_prefix_users(b->code, 2) == 1) for (int c = 0; c < s_oc_n; c++)
-            if (!memcmp(s_oc[c].pub, b->code, 2)) { far = fmax(far, km_pt(at, contact_pt(&s_oc[c]))); break; }
+            if (!memcmp(s_oc[c].pub, b->code, 2)) { q = contact_pt(&s_oc[c]); far = fmax(far, km_pt(at, q)); break; }
+        if (!dup) { in.direct++; extra++; beside_add(&in, at, q); }
     }
     in.have = T.got || nby > 0;
-    in.repeats = nh > nby ? nh : nby;
-    in.observers = nr;
+    in.repeats = nh + extra;                      // the server's repeaters plus the ones only this console heard
     in.hs = nh ? f->hop[0].hs : nby ? (T.s.by[0].hs == 1 ? 1 : 2) : 0;
     in.has_km = far >= 0; in.km = far >= 0 ? far : 0;
-    in.local = T.heard_here; in.local_hops = T.here_hops; in.local_has_snr = T.heard_here; in.local_snr = T.here_snr;
-    in.server = srv_ok(); in.beside = 0; in.sf = sf_now();
+    in.local = T.heard_here; in.local_hops = T.here_hops; in.local_has_snr = T.heard_here && isfinite(T.here_snr); in.local_snr = T.here_snr;
+    in.server = srv_ok(); in.sf = sf_now();
     return in;
 }
 static void last_lines(void) {
@@ -615,7 +656,7 @@ static void last_lines(void) {
         clock_or_ago(a, sizeof a, L.t, 0);
         snprintf(b, sizeof b, "Last test %s", L.t ? a : "(time unknown)"); set_text_if(t_last1, b);
         rx_dist(d, sizeof d, L.km_m >= 0 ? L.km_m / 1000.0 : -1, true, true);
-        snprintf(b, sizeof b, "%u direct \xC2\xB7 %u repeats \xC2\xB7 %u observers \xC2\xB7 %s", L.direct, L.repeats, L.observers, d);
+        snprintf(b, sizeof b, "%u+ direct \xC2\xB7 %u+ repeaters \xC2\xB7 %u+ observers \xC2\xB7 %s", L.direct, L.repeats, L.observers, d);
         set_text_if(t_last2, b);
     } else { set_text_if(t_last1, "No test of this console yet"); set_text_if(t_last2, ""); }
 }
@@ -809,8 +850,9 @@ static void verdict_draw(void) {
     }
     set_text_if(t_vhead, h);
     bool pv = T.has_prev && done;
-    snprintf(v, sizeof v, "%u", l.direct); kpi(0, "HEARD DIRECTLY", v, T.prev.direct, l.direct, pv, "");
-    rx_atleast(v, sizeof v, (unsigned)in.repeats, true); kpi(1, "REPEATS", v, T.prev.repeats, in.repeats, pv, "");
+    rx_atleast(v, sizeof v, l.direct, true); kpi(0, "HEARD DIRECTLY", v, T.prev.direct, l.direct, pv, "");
+    if (in.beside && !pv) { snprintf(h, sizeof h, "+%d right next to it", in.beside); set_text_if(t_kw[0], h); }
+    rx_atleast(v, sizeof v, l.repeats, true); kpi(1, "REPEATERS", v, T.prev.repeats, l.repeats, pv, "");
     if (srv_ok() && !T.local_only) rx_atleast(v, sizeof v, l.observers, true); else snprintf(v, sizeof v, "-");
     kpi(2, "OBSERVERS", v, T.prev.observers, l.observers, pv && srv_ok() && !T.local_only, "");
     rx_dist(v, sizeof v, l.has_km ? l.km : -1, true, true);
@@ -819,8 +861,7 @@ static void verdict_draw(void) {
     int y = 0;
     const rx_follow_t *f = T.got ? &P->tf : NULL;
     int nh = f ? (f->nh < RX_HOPS_MAX ? f->nh : RX_HOPS_MAX) : 0, nr = f ? (f->nr < RX_REPORTS_MAX ? f->nr : RX_REPORTS_MAX) : 0;
-    bool first[RX_HOPS_MAX] = {false};
-    for (int k = 0; k < nr; k++) if (f->r[k].np && f->r[k].p[0] < nh) first[f->r[k].p[0]] = true;
+    bool first[RX_HOPS_MAX] = {false}; first_hops(f, first);
     for (int i = 0; i < nh; i++) {
         if (!first[i]) continue;
         char cd[12]; hexs(cd, sizeof cd, f->hop[i].code, code_hs(&f->hop[i]));
@@ -828,16 +869,16 @@ static void verdict_draw(void) {
         char nm[RX_NAME_MAX + 12]; snprintf(nm, sizeof nm, "%s%s", f->hop[i].nc ? f->hop[i].c[0].name : "not known", g && f->hop[i].nc ? " (likely)" : "");
         y = drow(y, cd, g ? C_SOFT : C_ACC, nm, false, 0);
     }
-    for (int k = 0; k < nr; k++) if (!f->r[k].np) y = drow(y, "OBS", C_GOOD, f->r[k].name, f->r[k].has_snr, f->r[k].snr);
+    for (int k = 0; k < nr; k++) if (direct_obs(f, first, k)) y = drow(y, "OBS", C_GOOD, f->r[k].name, f->r[k].has_snr, f->r[k].snr);
     int nby = T.have_s ? (T.s.n_by < RX_BY_MAX ? T.s.n_by : RX_BY_MAX) : 0;
     for (int i = 0; i < nby; i++) {
         int hs = T.s.by[i].hs == 1 ? 1 : 2; bool g;
         char cd[8], nm[48]; hexs(cd, sizeof cd, T.s.by[i].code, hs);
         code_name(nm, sizeof nm, T.s.by[i].code, hs, &g); if (g) strcat(cd, "?");
-        strncat(nm, " (repeat heard here)", sizeof nm - strlen(nm) - 1);
+        strncat(nm, " (picked it up)", sizeof nm - strlen(nm) - 1);
         y = drow(y, cd, g ? C_SOFT : C_ACC, nm, T.s.by[i].snr4 != -128, T.s.by[i].snr4 / 4.0f);
     }
-    if (T.heard_here) y = drow(y, "YOU", C_MINE, T.here_hops ? "This console (through repeaters)" : "This console", true, T.here_snr);
+    if (T.heard_here) y = drow(y, "YOU", C_MINE, T.here_hops ? "This console (through repeaters)" : "This console", !T.here_hops, T.here_snr);
     if (!y) text(t_dlist, &hx_f14, C_MUTE, 0, 6, run ? "Nobody yet." : "Nobody we can name heard it directly.");
     set_text_if(t_foot, "Every number is the least it did. ? = a short code more than one repeater uses.");
 }
@@ -854,7 +895,7 @@ static void test_tick(void) {                     // 0.5 s: what the test is wai
     if (!T.self && !T.heard_here) {               // its advert heard here too (a contact's last-heard moves on an advert)
         const hx_contact_t *c = contact_by6(T.key6);
         if (c && T.heard0 && c->last_heard > T.heard0) {
-            T.heard_here = true; T.here_snr = 0; T.here_hops = 1;
+            T.heard_here = true; T.here_snr = NAN; T.here_hops = 1;
             P->npk = hx_get_packets(P->pk, HX_PKT_HIST);
             for (int i = 0; i < P->npk; i++) if (!P->pk[i].tx && P->pk[i].ptype == 4 && now - P->pk[i].t_ms < 20000) { T.here_snr = P->pk[i].snr; T.here_hops = P->pk[i].hops; break; }
             if (T.local_only) T.t_end = now + 5000;
@@ -882,8 +923,8 @@ static void test_result(void) {                   // a server answer for the Tes
         }
     }
     if (r->kind == RX_Q_PACKET && T.have_hash && !memcmp(r->pk.hash, T.hash, 8)) {
-        P->tf = r->pk; T.got = true;
-        if ((r->pk.nr || r->pk.nh) && !T.t_first) { T.t_first = now_ms(); T.t_end = T.t_first + TEST_AFTER_MS; }
+        P->tf = r->pk; drop_me(&P->tf); T.got = true;
+        if ((P->tf.nr || P->tf.nh) && !T.t_first) { T.t_first = now_ms(); T.t_end = T.t_first + TEST_AFTER_MS; }
     }
 }
 static void test_draw(void) { test_left(); if (t_other) olist_draw(); verdict_draw(); }
@@ -1004,7 +1045,7 @@ static void hears_draw(void) {
         int n = L->n < RX_LINKS_MAX ? L->n : RX_LINKS_MAX, nd2 = L->nd < 8 ? L->nd : 8;
         uint8_t ix[RX_LINKS_MAX];
         for (int side = 0; side < 2; side++) {
-            int k = 0; for (int i = 0; i < n; i++) if (side ? L->l[i].we > 0 : (L->l[i].they > 0 || L->l[i].obs)) ix[k++] = (uint8_t)i;
+            int k = 0; for (int i = 0; i < n; i++) if (side ? L->l[i].we > 0 : L->l[i].they > 0) ix[k++] = (uint8_t)i;
             idx_cmp_side = side; qsort(ix, k, 1, link_cmp);
             for (int j = 0; j < k; j++) {
                 const rx_link_t *l = &L->l[ix[j]];
@@ -1042,7 +1083,8 @@ static void hears_draw(void) {
     if (no_server()) snprintf(f, sizeof f, "No server set: these lists come from this console only. %s", ASKN);
     else if (no_wifi()) snprintf(f, sizeof f, "No Wi-Fi: only this console's own answers for now. %s", ASKN);
     else if (mine_error(2)) { char e[120]; err_txt(e, sizeof e); snprintf(f, sizeof f, "Links: %s. %s", e, ASKN); }
-    else if (P->links_ok) snprintf(f, sizeof f, "Links from the last %u day%s, from %s%s. %s", P->links.days, P->links.days == 1 ? "" : "s", P->res.host, P->links.partial ? " (partial)" : "", ASKN);
+    else if (P->links_ok && !P->links.known) snprintf(f, sizeof f, "This console's path code isn't unique on %s, so its links can't be told apart from another node's.", P->res.host);
+    else if (P->links_ok) snprintf(f, sizeof f, "Links from the last %u day%s, from %s%s. %s", P->links.days, P->links.days == 1 ? "" : "s", P->res.host, P->links.partial ? " (busy node: a partial count)" : "", ASKN);
     else snprintf(f, sizeof f, "Asking %s for links... %s", P->res.host, ASKN);
     set_text_if(h_foot, f);
 }
@@ -1101,7 +1143,7 @@ static void sent_draw(void) {
             char nm[40], cut[20]; bool g; code_name(nm, sizeof nm, s->by[j].code, hs, &g); rg_text(cut, sizeof cut, nm);
             float sn = s->by[j].snr4 / 4.0f;
             if (s->by[j].snr4 != -128) snprintf(t, sizeof t, "%s  %+.1f", cut, sn); else snprintf(t, sizeof t, "%s", cut);
-            lv_obj_t *ch = chip(r, x, 12, t, snr_color(sn), g);
+            lv_obj_t *ch = chip(r, x, 12, t, s->by[j].snr4 != -128 ? snr_color(sn) : C_LINE, g);   // no SNR: only heard further on
             x += width_of(ch) + 8;
         }
         text(r, &hx_f20, C_MUTE, 922, 12, LV_SYMBOL_RIGHT);
@@ -1110,9 +1152,9 @@ static void sent_draw(void) {
 }
 static void build_sent(lv_obj_t *b) {
     lv_obj_t *c = hud_card(b, 20, 0, 984, 458, NULL, true);
-    wrap(c, &hx_f14, C_SOFT, 4, 0, 950, "What this console sent, and the repeaters it heard pass each one on in the first "
-         "30 s. It is a companion and never repeats, so only its own packets are listed. Tap a row to follow it.");
-    static const char *const hd[] = { "TIME", "WHAT", "HEARD PASSED ON BY" };
+    wrap(c, &hx_f14, C_SOFT, 4, 0, 950, "What this console sent, and the repeaters it heard pick each one up from it in the "
+         "first 30 s. It is a companion and never repeats, so only its own packets are listed. Tap a row to follow it.");
+    static const char *const hd[] = { "TIME", "WHAT", "PICKED UP BY" };
     static const int hx[] = { 4, 100, 320 };
     for (int i = 0; i < 3; i++) text(c, &hx_mono12, C_DIM, hx[i], 54, hd[i]);
     s_list = vlist(c, 4, 76, 960, 360);
@@ -1184,14 +1226,14 @@ static void tr_res_draw(const hx_trace_t *t) {
     lv_obj_clean(tr_rows);
     int N = t->n, n = (N + 1) / 2; float wv = 1e9f; int wk = -1;
     if (t->hs != 2 || N < 1 || N > HX_TRACE_MAX) return;
-    float out[HX_TRACE_MAX], back[HX_TRACE_MAX]; bool ho[HX_TRACE_MAX], hb[HX_TRACE_MAX];
+    float out[HX_TRACE_MAX], back[HX_TRACE_MAX]; bool ho[HX_TRACE_MAX], hb[HX_TRACE_MAX], wb = false;
     for (int k = 0; k < n; k++) {                  // step k: node k-1 (you at -1) to node k; back: index 2n-1-k
         int bi = 2 * n - 1 - k;
         ho[k] = t->state == HX_TR_DONE && k < t->snr_n && k <= N;
         hb[k] = t->state == HX_TR_DONE && bi < t->snr_n && bi <= N;
         out[k] = ho[k] ? t->snr4[k] / 4.0f : 0; back[k] = hb[k] ? t->snr4[bi] / 4.0f : 0;
-        if (ho[k] && out[k] < wv) { wv = out[k]; wk = k; }
-        if (hb[k] && back[k] < wv) { wv = back[k]; wk = k; }
+        if (ho[k] && out[k] < wv) { wv = out[k]; wk = k; wb = false; }
+        if (hb[k] && back[k] < wv) { wv = back[k]; wk = k; wb = true; }
     }
     char ca[24], cb[24], l[64], v[16];
     for (int k = 0; k < n; k++) {
@@ -1211,9 +1253,10 @@ static void tr_res_draw(const hx_trace_t *t) {
         int o = snprintf(m, sizeof m, "Answered in %.1f s.", t->rtt_ms / 1000.0);
         if (wk >= 0 && o > 0 && o < (int)sizeof m) {
             step_names(t, wk, ca, cb, sizeof ca);
-            double spare = wv - fl;
-            snprintf(m + o, sizeof m - o, " The weakest step is %s to %s (%.1f dB). SF%d stops working near %.1f dB, so there %s.",
-                     ca, cb, wv, sf, fl, spare < 3 ? "is little to spare" : "is room to spare");
+            double spare = wv - fl; char lim[12], sp[40]; rx_num1(lim, sizeof lim, fl);
+            if (spare < 3) snprintf(sp, sizeof sp, "is little to spare"); else snprintf(sp, sizeof sp, "is %.0f dB to spare", spare);
+            snprintf(m + o, sizeof m - o, " The weakest step is %s to %s (%.1f dB). SF%d stops working near %s dB, so there %s.",
+                     wb ? cb : ca, wb ? ca : cb, wv, sf, lim, sp);
         }
         break;
     }
@@ -1314,7 +1357,7 @@ static void poll_cb(lv_timer_t *) {
         rx_result_t *r = &P->res;
         sub_line();
         if (r->state == RX_ST_DONE && r->kind == RX_Q_PACKET && F.on && !memcmp(r->pk.hash, F.hash, 8)) {
-            P->fol = r->pk; F.got = true; F.nf = !r->pk.nh && !r->pk.nr; g_dirty[0] = true;
+            P->fol = r->pk; drop_me(&P->fol); F.got = true; F.nf = !P->fol.nh && !P->fol.nr; g_dirty[0] = true;
         } else if (g_owner == 0) g_dirty[0] = true;
         if (r->state == RX_ST_DONE && r->kind == RX_Q_LINKS) { P->links = r->links; P->links_ok = true; g_dirty[2] = true; }
         else if (g_owner == 2) g_dirty[2] = true;

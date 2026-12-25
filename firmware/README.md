@@ -130,16 +130,16 @@ A native ESP-IDF MeshCore companion for the CrowPanel Advanced 10.1" (ESP32-P4 r
 
 ## How to use Reach
 
-Open **Reach** from the **Map** page, the **Radio** page, or the details of a message or packet (**Packet details** on a message, or a row in Radio's packet log). It has five tabs. The line under the title says where the answers come from.
+Open **Reach** from the **Map** page (**Reach** button), the **Radio** page (**Reach** above the packet log), or **Follow in Reach** in the details of a message or packet (**Packet details** on a message, or a row in Radio's packet log). It has five tabs. The line under the title says where the answers come from.
 
 **First, pick a server (optional).** Reach asks a public CoreScope server for the reports its observers uploaded. None is set for you. On the **Region** page press **Change source**, then **Public servers**, and tap your area: Australia, Belgium, Czechia, Germany (Rhineland), the United Kingdom, Chicago or Northern California. That fills in the address only. Type the region code its observers use (the list shows it when it is known; otherwise ask that server's group) and press **Save**. Or type your own server's address (it must start with `https://`). Clear both boxes to turn it off. Without a server, Reach still shows what this Console hears itself, and says so.
 
 | Tab | What to do | What you get |
 | --- | --- | --- |
-| **Follow a packet** | Press **Pick packet** and tap one, or open Reach from a message's or packet's details to start on that packet. Press play to replay it. | A replay on the map, with how many repeaters carried it, how many observers heard it, how many hops and how far it got. **Who heard it** shows the route to each observer and the signal there. Without a server it shows what this Console heard of it. |
-| **Test a node** | **This console:** press **Send one advert and listen**. The Console asks before it sends. **Another node:** type its name exactly as it is set (or the start of its key), start listening, then send a flood advert from it. | A plain answer (Working well, Getting out, Getting out barely, Nobody heard it), who heard it directly, what to try next, and how it compares with your last test of the same node. |
-| **Who hears you** | Opens on this Console; type a name to check another node. The link list needs a server. **Ask nearby now** asks the repeaters in direct range how well they hear you (no server needed). | The last 3 days of links in both directions (who you hear, who hears you, with the signal at each end) and how far the signal gets out each way. |
-| **Sent log** | Tap a row to follow that packet. | Every packet this Console sent, and the repeaters it heard pass each one on in the first 30 s. No server needed. The Console never repeats, so only its own packets are listed. |
+| **Follow a packet** | Press **Pick packet** and tap one, or press **Follow in Reach** in a message's or packet's details to start on that packet. Press play to replay it. | A replay on the map, with how many repeaters carried it, how many observers heard it, how many hops and how far it got. **Who heard it** shows the route to each observer and the signal there. Without a server it shows what this Console heard of it. |
+| **Test a node** | **This console:** press **Send one advert and listen**. The Console asks before it sends. **Another node:** type its name exactly as it is set (or the start of its key) and press **Find** (needs a server), or pick one of your contacts. Listening starts at once: then send a flood advert from that node. | A plain answer (Working well, Getting out, Getting out, barely, Nobody heard it), who heard it directly, what to try next, and how it compares with your last test of the same node. |
+| **Who hears you** | Shows this Console. The link list needs a server. **Ask nearby now** asks the repeaters in direct range how well they hear you (no server needed). | The last 3 days of links in both directions (1 day if the server is slow): who hears you, who you hear, with the signal or times heard, and how far the signal gets out each way. |
+| **Sent log** | Tap a row to follow that packet. | Every packet this Console sent, and the repeaters it heard pick each one up from it in the first 30 s. No server needed. The Console never repeats, so only its own packets are listed. |
 | **Trace** | Press **Add repeater** for each repeater in order (**Clear** to start again), then **Send one trace**. | One small packet goes along that exact route and back, and you see the signal at every step, both ways, with the weakest one marked. No server needed. |
 
 **Trying a new antenna or spot?** Test the node, change one thing, then test it again. The second answer says how much better or worse it did.
@@ -155,7 +155,7 @@ Open **Reach** from the **Map** page, the **Radio** page, or the details of a me
 - A **?** after a code, a hollow dot or a dashed line is a likely guess: a repeater is named in a packet by the first 1 to 3 bytes of its key, and short codes can be shared by several repeaters.
 - *No echo heard* in the Sent log is normal for a direct message or a quiet moment and doesn't mean the packet was lost.
 - **Listening only** in Who hears you marks an observer that wasn't seen repeating anything in that time, so there is nothing to hear back from it.
-- Signal colours are judged for your spreading factor: green is well above the weakest signal it can read, amber is close, red is at the edge.
+- Signal colours: green is 0 dB or better, amber down to -7 dB, red below that. The Test and Trace answers say how close the signal is to the weakest your spreading factor can read.
 - Distances need a location on both nodes.
 - A packet sent along a set route (direct) doesn't list who carried it, so only its observers are shown.
 

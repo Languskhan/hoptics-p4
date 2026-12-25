@@ -7,13 +7,14 @@
 //   /api/packets?hash=<16 hex>&limit=1     {"packets":[{hash, route_type, payload_type, first_seen, decoded_json}]}
 //   /api/traces/<hash>                     {"traces":[{observer, observer_name, snr, path_json}]}
 //   /api/resolve-hops?hops=AA,BBCC,...     {"resolved":{"BBCC":{confidence, candidates:[{name, pubkey, lat, lon}]}}}
-//   /api/nodes/<key>/reach?days=3          {"links":[{name, pubkey, lat, lon, we_hear, they_hear}], direct_observers, window}
+//   /api/nodes/<key>/reach?days=3          {"links":[{name, pubkey, lat, lon, we_hear, they_hear}], direct_observers, window, reliable_tokens}
 //   /api/nodes/search?q=...                {"nodes":[{public_key | pubkey, name, role, lat, lon, last_seen}]}
 //   /api/packets?node=<key>&type=4&limit=25   adverts: {"packets":[{hash, decoded_json:{pubKey}}]}
 #pragma once
 #include <stdlib.h>
 #include "region_parse.h"
 #include "reach.h"
+#include "reach_calc.h"   // rx_placed
 
 #define RX_JSON_MAX   8192     // decoded_json / path_json strings longer than this aren't looked into
 #define RX_PATH_IN    64       // a route with more hops than this isn't a MeshCore route: the report is dropped
@@ -59,9 +60,7 @@ static inline bool rx_spot(const cJSON *o, float *lat, float *lon) {
     if (!rx_numk(o, "lat", -85, 85, &la) || !rx_numk(o, "lon", -180, 180, &lo) || (fabs(la) < 0.01 && fabs(lo) < 0.01)) { *lat = *lon = 0; return false; }
     *lat = (float)la; *lon = (float)lo; return true;
 }
-static inline bool rx_spot_ok(float lat, float lon) {
-    return isfinite(lat) && isfinite(lon) && fabsf(lat) <= 85 && fabsf(lon) <= 180 && !(fabsf(lat) < 0.01f && fabsf(lon) < 0.01f);
-}
+static inline bool rx_spot_ok(float lat, float lon) { return rx_placed(lat, lon); }
 // Display text: a string (or a number, as Scope's str() would show it) cleaned by rg_text, then without invisible
 // format characters (bidi controls, zero-width, soft hyphen, tags) and with every run of spaces made one space.
 static inline void rx_text(char *out, size_t n, const cJSON *v) {
@@ -398,6 +397,8 @@ static inline bool rx_parse_links(const char *buf, size_t len, uint8_t days, rx_
     }
     const cJSON *w = cJSON_GetObjectItemCaseSensitive(root, "window");
     o->partial = cJSON_IsObject(w) && cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(w, "truncated"));
+    const cJSON *rt = cJSON_GetObjectItemCaseSensitive(root, "reliable_tokens");
+    o->known = cJSON_IsArray(rt) && cJSON_GetArraySize(rt) > 0;   // else its links can't be told from another node's
     cJSON_Delete(root);
     return true;
 }

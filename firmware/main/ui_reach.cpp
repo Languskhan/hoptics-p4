@@ -499,8 +499,8 @@ static void trace_btn_for(const hx_pkt_t *p, bool ok) {
     s_cur_ok = ok && !p->tx && p->len && p->route <= 1 && p->ptype != 9 && (hs == 1 || hs == 2) && p->hops >= 1 &&
                p->path_len == p->hops * hs && p->path_len <= sizeof p->path && 2 * p->hops - 1 <= HX_TRACE_MAX;
     if (s_cur_ok) lv_obj_remove_flag(r_trbtn, LV_OBJ_FLAG_HIDDEN); else lv_obj_add_flag(r_trbtn, LV_OBJ_FLAG_HIDDEN);
-    bool hash = false; for (int i = 0; i < 8; i++) hash |= p->hash[i] != 0;   // a real packet with a hash can be followed
-    if (hash && p->len) lv_obj_remove_flag(r_fobtn, LV_OBJ_FLAG_HIDDEN); else lv_obj_add_flag(r_fobtn, LV_OBJ_FLAG_HIDDEN);
+    bool hash = false; for (int i = 0; i < 8; i++) hash |= p->hash[i] != 0;   // a packet with a hash can be followed
+    if (hash) lv_obj_remove_flag(r_fobtn, LV_OBJ_FLAG_HIDDEN); else lv_obj_add_flag(r_fobtn, LV_OBJ_FLAG_HIDDEN);
 }
 static void follow_cb(lv_event_t *) { hx_pkt_t p = s_cur; hide(); reachpg_follow_pkt(&p); }
 void ui_reach_open_pkt(const hx_pkt_t *pin) {
