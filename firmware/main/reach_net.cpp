@@ -140,6 +140,8 @@ static int get(rx_work_t *w, char *buf, int cap) {
     char ua[64]; snprintf(ua, sizeof ua, "HopticsP4/%.20s (reach)", esp_app_get_description()->version);
     int st = 0;
     int n = region_fetch(w->u, ua, buf, cap, &st, w->err, sizeof w->err);
+    // the feed retries by itself after "Low on memory, will retry"; a Reach ask doesn't, the page says when to try
+    char *r = strstr(w->err, ", will retry"); if (r) *r = 0;
     if (st == 404) return 0;
     // (Scope adds "Try again in a few seconds": here the page shows the real back-off, 10 s to 2 min)
     if (st == 429 || st == 503) { snprintf(w->err, sizeof w->err, "The server is busy."); return -1; }
@@ -254,7 +256,7 @@ extern "C" void reach_service(char *buf, int cap) {
     // publish only to the page that asked, for the ask it made, from the server still set
     if (rc != -2 && s_res && s_gen == gen && !strcmp(url, now_url)) {
         if (!w) {
-            snprintf(s_res->err, sizeof s_res->err, "Not enough memory, will retry");
+            snprintf(s_res->err, sizeof s_res->err, "Not enough memory");
         } else {
             if (a.kind == RX_Q_PACKET) s_res->pk = w->r.pk;
             else if (a.kind == RX_Q_LINKS) s_res->links = w->r.links;
