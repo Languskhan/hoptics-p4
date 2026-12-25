@@ -235,7 +235,7 @@ static char *s_buf;                         // RG_MAX_BODY reply buffer (PSRAM),
 extern "C" int region_fetch(const char *url, const char *ua, char *buf, int cap, int *status, char *err, size_t en) {
     *status = 0;
     if (!s_task || xTaskGetCurrentTaskHandle() != s_task) { snprintf(err, en, "Not on the feed task"); return -1; }
-    if (!tls_room()) { snprintf(err, en, "Low on memory, will retry"); return -1; }
+    if (!tls_room()) { snprintf(err, en, "Low on memory"); return -1; }   // Reach retries on a tap or its next poll
     esp_http_client_handle_t h = client_new(url, ua);
     if (!h) { snprintf(err, en, "Could not start HTTPS"); return -1; }
     int n = http_get(h, url, buf, cap, err, en, status);
