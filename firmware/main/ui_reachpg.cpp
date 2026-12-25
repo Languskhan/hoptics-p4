@@ -900,7 +900,8 @@ static void verdict_draw(void) {
     if (!kp) {
         bg_color_if(t_bar, T.st == T_FAIL ? C_WARN : C_LINE);
         set_text_if(t_vhead, "RESULT");
-        set_text_if(t_vtitle, T.st == T_FAIL ? "The advert didn't go out" : "No test yet"); text_color_if(t_vtitle, T.st == T_FAIL ? C_WARN : C_TEXT);
+        // "Ready", not "No test yet": after a reopen the last test is still listed right beside it
+        set_text_if(t_vtitle, T.st == T_FAIL ? "The advert didn't go out" : "Ready to test"); text_color_if(t_vtitle, T.st == T_FAIL ? C_WARN : C_TEXT);
         lv_obj_set_y(t_tiph, 92); lv_obj_set_y(t_tips, 116); lv_obj_set_height(t_tips, 300);
         set_text_if(t_tiph, T.st == T_FAIL ? "WHAT TO TRY" : "WHAT YOU GET");
         set_text_if(t_tips, T.st == T_FAIL ? "The radio may have been busy. Wait a moment and try again." :
@@ -932,7 +933,7 @@ static void verdict_draw(void) {
                      !T.local_only ? "" : srv_ok() ? " Only this console listens for a contact: press Find to have the server's observers count too."
                                                    : " Without a server only this console listens for it.");
         else snprintf(m, sizeof m, "%s", !T.local_only ? "Reports from the server's observers come in over the next minute or two." :
-                                         T.self ? "Without the server only this console listens (repeats in the first 30 s)." : "Only this console listens for it.");
+                                         T.self ? "Without the server only this console listens, for 30 s." : "Only this console listens for it.");
         set_text_if(t_tips, m);
     } else {
         hx_status_t st; hx_get_status(&st); char tm[12] = "";
