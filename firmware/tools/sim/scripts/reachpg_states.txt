@@ -179,6 +179,7 @@ set rx 0
 set rxsent 0
 set gps 1
 reach 0
+shot rxs_details
 tap 802 446
 expect_tap click
 wait 2500

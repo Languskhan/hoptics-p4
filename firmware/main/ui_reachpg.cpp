@@ -76,11 +76,40 @@ static lv_obj_t *dot(lv_obj_t *p, int cx, int cy, int d, lv_color_t c, bool holl
     else { lv_obj_set_style_bg_color(o, c, 0); lv_obj_set_style_bg_opa(o, LV_OPA_COVER, 0); }
     return o;
 }
-static lv_obj_t *seg(lv_obj_t *p, lv_point_precise_t *pt, lv_color_t c, int w, bool dashed) {
+// LVGL's software renderer dashes only level and upright lines, so a slanted guess would come out solid. A dashed
+// segment has line width 0 (LVGL draws nothing) and draws its own dashes here: a few short lines, only when redrawn.
+static void dash_cb(lv_event_t *e) {
+    lv_obj_t *o = lv_event_get_target_obj(e);
+    int w = (int)((intptr_t)lv_event_get_user_data(e) >> 8);
+    if (lv_event_get_code(e) == LV_EVENT_REFR_EXT_DRAW_SIZE) { lv_event_set_ext_draw_size(e, w); return; }
+    const lv_point_precise_t *p = lv_line_get_points(o);
+    if (!p || lv_line_get_point_count(o) < 2) return;
+    lv_area_t a; lv_obj_get_coords(o, &a);
+    float x1 = a.x1 + (float)p[0].x, y1 = a.y1 + (float)p[0].y, dx = (float)p[1].x - (float)p[0].x, dy = (float)p[1].y - (float)p[0].y;
+    float len = sqrtf(dx * dx + dy * dy);
+    if (len < 1) return;
+    lv_draw_line_dsc_t d; lv_draw_line_dsc_init(&d);
+    d.base.layer = lv_event_get_layer(e); d.base.obj = o;
+    d.color = lv_obj_get_style_line_color(o, 0); d.width = w; d.opa = (lv_opa_t)((intptr_t)lv_event_get_user_data(e) & 0xFF);
+    d.round_start = d.round_end = 1;
+    float step = fmaxf(11.0f, len / 60);                  // 6 on, 5 off; never more than 60 dashes
+    for (float s = 0; s < len; s += step) {
+        float t0 = s / len, t1 = fminf(s + step * 6 / 11, len) / len;
+        d.p1.x = (lv_value_precise_t)lroundf(x1 + dx * t0); d.p1.y = (lv_value_precise_t)lroundf(y1 + dy * t0);
+        d.p2.x = (lv_value_precise_t)lroundf(x1 + dx * t1); d.p2.y = (lv_value_precise_t)lroundf(y1 + dy * t1);
+        lv_draw_line(d.base.layer, &d);
+    }
+}
+static lv_obj_t *seg(lv_obj_t *p, lv_point_precise_t *pt, lv_color_t c, int w, bool dashed, lv_opa_t opa = LV_OPA_COVER) {
     lv_obj_t *l = lv_line_create(p);
     lv_line_set_points(l, pt, 2); no_click(l);
-    lv_obj_set_style_line_color(l, c, 0); lv_obj_set_style_line_width(l, w, 0); lv_obj_set_style_line_rounded(l, true, 0);
-    if (dashed) { lv_obj_set_style_line_dash_width(l, 6, 0); lv_obj_set_style_line_dash_gap(l, 5, 0); }
+    lv_obj_set_style_line_color(l, c, 0); lv_obj_set_style_line_width(l, dashed ? 0 : w, 0); lv_obj_set_style_line_rounded(l, true, 0);
+    lv_obj_set_style_line_opa(l, opa, 0);
+    if (dashed) {
+        lv_obj_add_event_cb(l, dash_cb, LV_EVENT_DRAW_MAIN, (void *)(intptr_t)(w << 8 | opa));
+        lv_obj_add_event_cb(l, dash_cb, LV_EVENT_REFR_EXT_DRAW_SIZE, (void *)(intptr_t)(w << 8 | opa));
+        lv_obj_refresh_ext_draw_size(l);
+    }
     return l;
 }
 static lv_obj_t *wrap(lv_obj_t *p, const lv_font_t *f, lv_color_t c, int x, int y, int w, const char *t) {
@@ -128,11 +157,19 @@ static int sf_now(void) { hx_status_t st; hx_get_status(&st); return st.sf; }
 static int code_hs(const rx_hop_t *h) { return h->hs >= 1 && h->hs <= 3 ? h->hs : 1; }
 // A path code as a person reads it: the contact's name when exactly one contact has it, the most recently heard of
 // several with "?" (a guess), or the code itself. 1-byte codes are always a guess (too many share one).
-static void code_name(char *o, size_t n, const uint8_t *c, int hs, bool *guess) {
+// A cleaned name cut to at most maxc characters, with "..." when cut (never silently, so a reader knows).
+static void short_name(char *o, size_t n, const char *s, int maxc) {
+    char b[RX_NAME_MAX + 8]; rg_text(b, sizeof b, s ? s : "");
+    int ch = 0; size_t i = 0, cut = 0;
+    for (; b[i]; i++) if (((unsigned char)b[i] & 0xC0) != 0x80) { if (ch == maxc - 1) cut = i; if (++ch > maxc) break; }
+    if (ch > maxc) { while (cut && b[cut - 1] == ' ') cut--; b[cut] = 0; snprintf(o, n, "%s...", b); }
+    else snprintf(o, n, "%s", b);
+}
+static void code_name(char *o, size_t n, const uint8_t *c, int hs, bool *guess, int maxc = 18) {
     int users = ui_prefix_users(c, hs);
     const hx_contact_t *hit = NULL;
     for (int i = 0; i < s_oc_n && !hit; i++) if (!memcmp(s_oc[i].pub, c, hs)) hit = &s_oc[i];
-    char nm[24] = ""; if (hit) rg_text(nm, sizeof nm, hit->name);
+    char nm[RX_NAME_MAX + 8] = ""; if (hit) short_name(nm, sizeof nm, hit->name, maxc);
     char cd[8]; hexs(cd, sizeof cd, c, hs);
     bool g = users != 1 || hs < 2;
     if (guess) *guess = g;
@@ -344,7 +381,12 @@ static void fol_draw(void) {
         set_text_if(f_sub, t);
     }
     fol_status();
-    if (!f) { for (int i = 0; i < 4; i++) tile_set(i, "-"); set_text_if(f_note, ""); show_if(f_scale, false); show_if(f_scalel, false); return; }
+    if (!f) {
+        for (int i = 0; i < 4; i++) tile_set(i, "-");
+        set_text_if(f_note, ""); show_if(f_scale, false); show_if(f_scalel, false);
+        text(f_list, &hx_f14, C_MUTE, 0, 6, F.on ? "Nothing heard yet." : "Pick a packet to see who heard it.");
+        return;
+    }
     pt_t me = my_pos(), org = F.mine ? me : f->has_origin ? mk_pt(f->origin.placed, f->origin.lat, f->origin.lon) : mk_pt(false, 0, 0);
     int depth = resolve(f, org);
     int nh = f->nh < RX_HOPS_MAX ? f->nh : RX_HOPS_MAX, nr = f->nr < RX_REPORTS_MAX ? f->nr : RX_REPORTS_MAX;
@@ -380,7 +422,7 @@ static void fol_draw(void) {
         if (!oka || !b.ok || last >= nh) continue;
         int x1, y1, x2, y2; proj(&pj, a.la, a.lo, &x1, &y1); proj(&pj, b.la, b.lo, &x2, &y2);
         line_pts(ns, x1, y1, x2, y2);
-        lv_obj_t *l = seg(f_layer, P->seg[ns++], C_GOOD, 1, true); lv_obj_set_style_line_opa(l, LV_OPA_60, 0);
+        lv_obj_t *l = seg(f_layer, P->seg[ns++], C_GOOD, 1, false, LV_OPA_60);   // solid: dashed means a guess
         lv_obj_set_user_data(l, (void *)(intptr_t)(np + 1));
     }
     g_play_max = depth + 1;
@@ -390,15 +432,23 @@ static void fol_draw(void) {
         int x, y; proj(&pj, b.la, b.lo, &x, &y);
         lv_obj_t *d = dot(f_layer, x, y, 10, C_GOOD, false); lv_obj_set_style_radius(d, 2, 0);
     }
+    // code labels: one is left out where it would sit on a label already placed (YOU and FROM go first)
+    lv_area_t lab[24]; int nlab = 0;
+    if (me.ok) { int x, y; proj(&pj, me.la, me.lo, &x, &y); lab[nlab++] = { x + 12, y - 8, x + 42, y + 8 }; }
+    if (org.ok && !F.mine && nlab < 24) { int x, y; proj(&pj, org.la, org.lo, &x, &y); lab[nlab++] = { x + 12, y - 8, x + 50, y + 8 }; }
     for (int i = 0; i < nh; i++) {
         pt_t q; if (!place_of(f, i, &q)) { unplaced++; continue; }
         int x, y; proj(&pj, q.la, q.lo, &x, &y);
         bool g = hop_guess(&f->hop[i]);
         dot(f_layer, x, y, 14, C_ACC, g);
-        if (i < 20) {
-            char cd[12]; hexs(cd, sizeof cd, f->hop[i].code, code_hs(&f->hop[i])); if (g) strcat(cd, "?");
-            text(f_layer, &hx_mono12, g ? C_SOFT : C_TEXT, x + 10, y - 20, cd);
-        }
+        char cd[12]; hexs(cd, sizeof cd, f->hop[i].code, code_hs(&f->hop[i])); if (g) strcat(cd, "?");
+        lv_area_t r = { x + 8, y - 21, x + 10 + 8 * (int)strlen(cd), y - 5 };
+        bool clash = nlab >= 24;
+        for (int k = 0; k < nlab && !clash; k++) clash = r.x1 <= lab[k].x2 && r.x2 >= lab[k].x1 && r.y1 <= lab[k].y2 && r.y2 >= lab[k].y1;
+        if (clash) continue;
+        lab[nlab++] = r;
+        lv_obj_t *t = text(f_layer, &hx_mono12, g ? C_SOFT : C_TEXT, x + 10, y - 20, cd);
+        lv_obj_set_style_bg_color(t, C_CARD, 0); lv_obj_set_style_bg_opa(t, LV_OPA_70, 0);   // readable over lines
     }
     if (org.ok && !F.mine) { int x, y; proj(&pj, org.la, org.lo, &x, &y); dot(f_layer, x, y, 18, C_MINE, true); text(f_layer, &hx_mono12, C_TEXT, x + 14, y - 6, "FROM"); }
     if (me.ok) { int x, y; proj(&pj, me.la, me.lo, &x, &y); dot(f_layer, x, y, 18, C_TEXT, false); text(f_layer, &hx_mono12, C_TEXT, x + 14, y - 6, "YOU"); }
@@ -719,7 +769,7 @@ static void olist_draw(void) {
         return;
     }
     if (asked && mine_busy(1) && !mine_error(1)) { lv_obj_clean(t_olist); set_text_if(t_ohead, "FINDING..."); return; }
-    if (asked && g_owner == 1 && P->res.kind == RX_Q_FIND && (P->res.state == RX_ST_DONE || P->res.state == RX_ST_ERROR)) {
+    if (asked && P->res.kind == RX_Q_FIND && (P->res.state == RX_ST_DONE || P->res.state == RX_ST_ERROR)) {
         lv_obj_clean(t_olist);
         set_text_if(t_ohead, P->res.state == RX_ST_ERROR ? "THAT DIDN'T WORK" : "NOTHING FOUND");
         char e[80]; rg_text(e, sizeof e, P->res.err);
@@ -756,11 +806,11 @@ static void kpi(int i, const char *cap, const char *val, long was, long now, boo
     set_text_if(t_kw[i], w); text_color_if(t_kw[i], c);
 }
 static int drow(int y, const char *code, lv_color_t cc, const char *name, bool has_snr, float snr) {
-    lv_obj_t *r = row(t_dlist, y, 540); lv_obj_set_height(r, 40);
-    text(r, &hx_mono14, cc, 0, 10, code);
-    ctext(r, &hx_f16, C_TEXT, 70, 8, 370, name);
-    if (has_snr && isfinite(snr)) { char s[12]; snprintf(s, sizeof s, "%+.1f", snr); text(r, &hx_mono14, snr_color(snr), 450, 10, s); text(r, &hx_mono12, C_MUTE, 506, 12, "dB"); }
-    return y + 40;
+    lv_obj_t *r = row(t_dlist, y, 540); lv_obj_set_height(r, 36);      // 36 px: three whole rows in the list
+    text(r, &hx_mono14, cc, 0, 9, code);
+    ctext(r, &hx_f16, C_TEXT, 70, 7, 370, name);
+    if (has_snr && isfinite(snr)) { char s[12]; snprintf(s, sizeof s, "%+.1f", snr); text(r, &hx_mono14, snr_color(snr), 450, 9, s); text(r, &hx_mono12, C_MUTE, 506, 11, "dB"); }
+    return y + 36;
 }
 static void verdict_draw(void) {
     if (!P) return;
@@ -775,7 +825,7 @@ static void verdict_draw(void) {
         bg_color_if(t_bar, T.st == T_FAIL ? C_WARN : C_LINE);
         set_text_if(t_vhead, "RESULT");
         set_text_if(t_vtitle, T.st == T_FAIL ? "The advert didn't go out" : "No test yet"); text_color_if(t_vtitle, T.st == T_FAIL ? C_WARN : C_TEXT);
-        lv_obj_set_y(t_tiph, 92); lv_obj_set_y(t_tips, 116);
+        lv_obj_set_y(t_tiph, 92); lv_obj_set_y(t_tips, 116); lv_obj_set_height(t_tips, 300);
         set_text_if(t_tiph, T.st == T_FAIL ? "WHAT TO TRY" : "WHAT YOU GET");
         set_text_if(t_tips, T.st == T_FAIL ? "The radio may have been busy. Wait a moment and try again." :
                     "\xE2\x80\xA2 A plain answer: working well, getting out, barely getting out, or nobody heard it, and what to try next.\n"
@@ -785,7 +835,7 @@ static void verdict_draw(void) {
                     "No server set: only what this console hears counts. A server shows everyone who heard it.");
         return;
     }
-    lv_obj_set_y(t_tiph, 172); lv_obj_set_y(t_tips, 196);
+    lv_obj_set_y(t_tiph, 172); lv_obj_set_y(t_tips, 196); lv_obj_set_height(t_tips, 100);
     rx_test_in_t in = test_in(); rx_line_t l = rx_test_line(&in);
     rx_verdict_t vd; rx_test_verdict(&in, &vd);
     lv_color_t tc = vd.tone == RX_TONE_GOOD ? C_GOOD : vd.tone == RX_TONE_WARN ? C_WARN : C_BAD;
@@ -843,7 +893,7 @@ static void verdict_draw(void) {
     int nby = T.have_s ? (T.s.n_by < RX_BY_MAX ? T.s.n_by : RX_BY_MAX) : 0;
     for (int i = 0; i < nby; i++) {
         int hs = T.s.by[i].hs == 1 ? 1 : 2; bool g;
-        char cd[8], nm[48]; hexs(cd, sizeof cd, T.s.by[i].code, hs);
+        char cd[8], nm[64]; hexs(cd, sizeof cd, T.s.by[i].code, hs);
         code_name(nm, sizeof nm, T.s.by[i].code, hs, &g); if (g) strcat(cd, "?");
         strncat(nm, " (repeat heard here)", sizeof nm - strlen(nm) - 1);
         y = drow(y, cd, g ? C_SOFT : C_ACC, nm, T.s.by[i].snr4 != -128, T.s.by[i].snr4 / 4.0f);
@@ -871,7 +921,8 @@ static void test_tick(void) {                     // 0.5 s: what the test is wai
             if (T.local_only) T.t_end = now + 5000;
         }
     }
-    if (!T.local_only && srv_ok() && now >= T.t_next && !mine_busy(1)) {
+    // poll only when the server is free and no other tab's ask waits: a test poll must never replace that ask
+    if (!T.local_only && srv_ok() && now >= T.t_next && !g_want && P->res.state != RX_ST_BUSY) {
         T.t_next = now + TEST_POLL_MS;
         if (T.have_hash) { memcpy(g_ask_hash, T.hash, 8); ask(1, RX_Q_PACKET); }
         else if (!T.self) { snprintf(g_ask_key, sizeof g_ask_key, "%s", T.key); ask(1, RX_Q_ADVERTS); }
@@ -880,7 +931,7 @@ static void test_tick(void) {                     // 0.5 s: what the test is wai
 }
 static void test_result(void) {                   // a server answer for the Test tab arrived
     rx_result_t *r = &P->res;
-    if (g_owner == 1 && r->kind == RX_Q_FIND && r->state == RX_ST_DONE) {
+    if (g_ask_q[0] && r->kind == RX_Q_FIND && r->state == RX_ST_DONE) {   // kept even if another tab is shown now
         P->nn = r->nn < RX_FIND_MAX ? r->nn : RX_FIND_MAX; memcpy(P->nodes, r->nodes, sizeof P->nodes);
     }
     if (r->state != RX_ST_DONE || T.st != T_LISTEN) return;
@@ -932,9 +983,9 @@ static void build_test(lv_obj_t *b) {
     }
     t_tiph = hud_label(v, 24, 172, "WHAT TO TRY");
     t_tips = wrap(v, &hx_f16, C_TEXT, 24, 196, 540, ""); lv_obj_set_height(t_tips, 100); lv_label_set_long_mode(t_tips, LV_LABEL_LONG_MODE_DOTS);
-    t_dh = hud_label(v, 24, 302, "HEARD IT DIRECTLY");
-    t_dlist = vlist(v, 24, 326, 548, 92);
-    t_foot = text(v, &hx_mono12, C_MUTE, 24, 428, ""); one_line(t_foot, 548);
+    t_dh = hud_label(v, 24, 300, "HEARD IT DIRECTLY");
+    t_dlist = vlist(v, 24, 324, 548, 108);         // exactly three rows: a fourth scrolls, never shows half
+    t_foot = text(v, &hx_mono12, C_MUTE, 24, 436, ""); one_line(t_foot, 548);
 }
 
 // ================= 3. Who hears you =================
@@ -989,6 +1040,7 @@ static void compass_draw(pt_t me) {
     char t[48]; rx_dist(t, sizeof t, h_far[best] / 0.621371, true, true);
     double a = best * M_PI / 4, r = h_far[best] * R / top;
     int lx = (int)(CX + r * sin(a)) + (sin(a) < -0.1 ? -70 : 8), ly = (int)(CY - r * cos(a)) - 18;
+    if (ly < CY - R - 6 && lx < CX + 24 && lx > CX - 80) lx = sin(a) < -0.1 ? CX - 86 : CX + 24;   // clear of the N
     lv_obj_t *l = text(h_comp, &hx_mono12, C_SOFT, lx < 0 ? 0 : lx > 290 ? 290 : lx, ly < 0 ? 0 : ly, t); (void)l;
     if (top >= 30) snprintf(t, sizeof t, "rings %.0f / %.0f / %.0f mi", top / 3, top * 2 / 3, top);   // %g turns 2000 into 2e+03
     else snprintf(t, sizeof t, "rings %.3g / %.3g / %.3g mi", top / 3, top * 2 / 3, top);
@@ -1076,7 +1128,8 @@ static void hears_tick(void) {
     if (d.seq != h_disc_seq) { h_disc_seq = d.seq; hears_draw(); }
 }
 static void hears_show(void) {
-    if (!h_asked_links && srv_ok()) {
+    // ask once; again only if that ask was replaced by another tab's before it went (never answered, not ours now)
+    if (srv_ok() && !P->links_ok && (!h_asked_links || (g_owner != 2 && !(P->res.kind == RX_Q_LINKS && P->res.state == RX_ST_ERROR)))) {
         uint8_t k[32]; my_key(k); hexs(g_ask_key, sizeof g_ask_key, k, 32);
         h_asked_links = true; ask(2, RX_Q_LINKS);
     }
@@ -1112,9 +1165,9 @@ static void sent_draw(void) {
         for (int j = 0; j < n; j++) {
             if (x > 760) { snprintf(t, sizeof t, "+%d more", n - j); chip(r, x, 12, t, C_LINE, false); break; }
             int hs = s->by[j].hs == 1 ? 1 : 2;
-            char nm[40], cut[20]; bool g; code_name(nm, sizeof nm, s->by[j].code, hs, &g); rg_text(cut, sizeof cut, nm);
+            char nm[48]; bool g; code_name(nm, sizeof nm, s->by[j].code, hs, &g, 16);
             float sn = s->by[j].snr4 / 4.0f;
-            if (s->by[j].snr4 != -128) snprintf(t, sizeof t, "%s  %+.1f", cut, sn); else snprintf(t, sizeof t, "%s", cut);
+            if (s->by[j].snr4 != -128) snprintf(t, sizeof t, "%s  %+.1f", nm, sn); else snprintf(t, sizeof t, "%s", nm);
             lv_obj_t *ch = chip(r, x, 12, t, snr_color(sn), g);
             x += width_of(ch) + 8;
         }
@@ -1138,20 +1191,24 @@ static void build_sent(lv_obj_t *b) {
 static uint8_t tr_code[TRACE_ROUTE_MAX][2]; static int tr_n;
 static struct { bool posted, have0; uint8_t path[HX_TRACE_MAX * 2]; int n; uint32_t seq0, t_post, start0, seen; } TQ;
 static lv_obj_t *tr_chips, *tr_send, *tr_rows, *tr_sum, *tr_pick, *tr_plist, *tr_add;
+static void trace_tick(void);
 static void tr_route_draw(void) {
     lv_obj_clean(tr_chips);
-    int x = 0; char nm[40], t[56];
+    int x = 0; char nm[48], t[64];
+    int maxc = tr_n <= 3 ? 16 : tr_n == 4 ? 8 : 0;     // a long route shows shorter names (codes alone from 5) so it fits
     lv_obj_t *c = chip(tr_chips, x, 0, "YOU", C_MINE, false); x += width_of(c) + 8;
     for (int i = 0; i < tr_n; i++) {
         text(tr_chips, &hx_f16, C_DIM, x, 4, LV_SYMBOL_RIGHT); x += 22;
-        bool g; code_name(nm, sizeof nm, tr_code[i], 2, &g);
-        char cd[8], cut[20]; hexs(cd, sizeof cd, tr_code[i], 2); rg_text(cut, sizeof cut, nm);
-        snprintf(t, sizeof t, "%s %s", cd, cut);
+        char cd[8]; hexs(cd, sizeof cd, tr_code[i], 2);
+        bool g; code_name(nm, sizeof nm, tr_code[i], 2, &g, maxc ? maxc : 1);
+        if (maxc) snprintf(t, sizeof t, "%s %s", cd, nm); else snprintf(t, sizeof t, "%s%s", cd, g ? "?" : "");
         c = chip(tr_chips, x, 0, t, C_ACC, g); x += width_of(c) + 8;
     }
     if (tr_n) { text(tr_chips, &hx_f16, C_DIM, x, 4, LV_SYMBOL_RIGHT); x += 22; chip(tr_chips, x, 0, "back to YOU", C_MINE, false); }
     else text(tr_chips, &hx_f14, C_MUTE, x, 6, "Add the repeaters in order, nearest first.");
+    lv_obj_update_layout(tr_chips); lv_obj_scroll_to_x(tr_chips, LV_COORD_MAX, LV_ANIM_OFF);   // the newest end in view
     enable(tr_add, tr_n < TRACE_ROUTE_MAX);
+    if (P) trace_tick();                           // Send's state follows the route at once, not on the next poll
 }
 static void tr_pick_close(void) { lv_obj_clean(tr_plist); lv_obj_add_flag(tr_pick, LV_OBJ_FLAG_HIDDEN); }
 static void tr_pick_cb(lv_event_t *e) {
@@ -1192,10 +1249,8 @@ static void tr_send_cb(lv_event_t *) {
     set_text_if(tr_sum, "Sending the trace...");
 }
 static void step_names(const hx_trace_t *t, int k, char *ca, char *cb, size_t n) {
-    char a[40], b[40];
-    if (k) code_name(a, sizeof a, t->path + 2 * (k - 1), 2, NULL); else snprintf(a, sizeof a, "You");
-    code_name(b, sizeof b, t->path + 2 * k, 2, NULL);
-    rg_text(ca, n, a); rg_text(cb, n, b);
+    if (k) code_name(ca, n, t->path + 2 * (k - 1), 2, NULL, 24); else snprintf(ca, n, "You");
+    code_name(cb, n, t->path + 2 * k, 2, NULL, 24);
 }
 static void tr_res_draw(const hx_trace_t *t) {
     lv_obj_clean(tr_rows);
@@ -1210,7 +1265,7 @@ static void tr_res_draw(const hx_trace_t *t) {
         if (ho[k] && out[k] < wv) { wv = out[k]; wk = k; }
         if (hb[k] && back[k] < wv) { wv = back[k]; wk = k; }
     }
-    char ca[24], cb[24], l[64], v[16];
+    char ca[48], cb[48], l[100], v[16];
     for (int k = 0; k < n; k++) {
         lv_obj_t *w = row(tr_rows, k * 48, 950); lv_obj_set_height(w, 46);
         step_names(t, k, ca, cb, sizeof ca);
@@ -1335,7 +1390,7 @@ static void poll_cb(lv_timer_t *) {
         } else if (g_owner == 0) g_dirty[0] = true;
         if (r->state == RX_ST_DONE && r->kind == RX_Q_LINKS) { P->links = r->links; P->links_ok = true; g_dirty[2] = true; }
         else if (g_owner == 2) g_dirty[2] = true;
-        if (g_owner == 1) g_dirty[1] = true;
+        if (g_owner == 1 || r->kind == RX_Q_FIND) g_dirty[1] = true;
         test_result();
     }
     if (g_want && now - g_try_ms >= 2000) {
