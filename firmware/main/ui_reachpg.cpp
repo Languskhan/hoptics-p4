@@ -221,8 +221,10 @@ static void ask(int tab, int kind) {
 static bool mine_busy(int tab) { return g_owner == tab && P && (g_want || P->res.state == RX_ST_BUSY); }
 static bool mine_error(int tab) { return g_owner == tab && P && P->res.state == RX_ST_ERROR; }
 // The server's error in plain words, with the back-off when a retry waits for it ("Try again in N s" is the page's).
+// The server side's words are whole sentences ("...seen that packet."): the full stop goes, the page adds its own.
 static void err_txt(char *o, size_t n) {
     char e[72]; rg_text(e, sizeof e, P->res.err); uint32_t w = wait_left();
+    size_t L = strlen(e); while (L && e[L - 1] == '.') e[--L] = 0;
     if (g_want && w) snprintf(o, n, "%s. Trying again in %lu s", e[0] ? e : "That didn't work", (unsigned long)w);
     else snprintf(o, n, "%s", e[0] ? e : "That didn't work");
 }

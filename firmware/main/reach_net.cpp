@@ -141,7 +141,8 @@ static int get(rx_work_t *w, char *buf, int cap) {
     int st = 0;
     int n = region_fetch(w->u, ua, buf, cap, &st, w->err, sizeof w->err);
     if (st == 404) return 0;
-    if (st == 429 || st == 503) { snprintf(w->err, sizeof w->err, "The server is busy. Try again in a few seconds."); return -1; }
+    // (Scope adds "Try again in a few seconds": here the page shows the real back-off, 10 s to 2 min)
+    if (st == 429 || st == 503) { snprintf(w->err, sizeof w->err, "The server is busy."); return -1; }
     if (st && st != 200) { snprintf(w->err, sizeof w->err, "The server answered with an error (%d).", st); return -1; }
     return n;
 }

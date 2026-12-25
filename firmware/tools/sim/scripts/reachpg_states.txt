@@ -68,7 +68,9 @@ tap 928 38
 set rx 4
 reachpg 0
 wait 4000
-expect_text HTTP 503
+expect_text The server is busy
+# the server side's sentence keeps one full stop when the page adds its own
+expect_no_text busy..
 shot rxs_error_follow
 tap 490 228
 expect_tap noclick
@@ -85,7 +87,7 @@ tap 928 38
 set rx 5
 reachpg 0
 wait 4000
-expect_text hasn't seen that packet
+expect_text hasn't seen that packet. Showing what this console heard
 shot rxs_empty_follow
 tap 561 98
 wait 4000

@@ -137,10 +137,10 @@ static void make_find(void) {
 }
 static void finish(void) {
     if (R.state != RX_ST_BUSY || mode() == 3 || now32() - s_ask_ms < 1200) return;
-    if (mode() == 4) { R.state = RX_ST_ERROR; snprintf(R.err, sizeof R.err, "Server answered HTTP 503"); R.wait_s = 30; s_err_until = now32() + 30000; bump(); return; }
+    if (mode() == 4) { R.state = RX_ST_ERROR; snprintf(R.err, sizeof R.err, "The server is busy."); R.wait_s = 30; s_err_until = now32() + 30000; bump(); return; }
     R.wait_s = 0; R.err[0] = 0;
     if (mode() == 5 && (R.kind == RX_Q_PACKET || R.kind == RX_Q_LINKS)) {
-        R.state = RX_ST_ERROR; snprintf(R.err, sizeof R.err, R.kind == RX_Q_PACKET ? "This server hasn't seen that packet" : "This server doesn't know that node yet");
+        R.state = RX_ST_ERROR; snprintf(R.err, sizeof R.err, R.kind == RX_Q_PACKET ? "This server hasn't seen that packet." : "This server doesn't know that node yet.");
         bump(); return;
     }
     switch (R.kind) {
