@@ -900,6 +900,7 @@ static void verdict_draw(void) {
     bool kp = run || done;
     for (int i = 0; i < 4; i++) { show_if(t_k[i], kp); show_if(t_kv[i], kp); show_if(t_kw[i], kp); }
     show_if(t_dh, kp); show_if(t_dlist, kp);
+    if (!done && lv_obj_get_style_text_font(t_vtitle, 0) != &hx_ox32) lv_obj_set_style_text_font(t_vtitle, &hx_ox32, 0);   // only a verdict can step down
     if (!kp) {
         bg_color_if(t_bar, T.st == T_FAIL ? C_WARN : C_LINE);
         set_text_if(t_vhead, "RESULT");
@@ -943,6 +944,9 @@ static void verdict_draw(void) {
         snprintf(h, sizeof h, "RESULT \xC2\xB7 %s \xC2\xB7 %s", tm[0] ? tm : "NOW", who);
         bg_color_if(t_bar, tc);
         set_text_if(t_vtitle, vd.title); text_color_if(t_vtitle, tc);
+        // the longest verdict ("Heard, but not directly by anyone we can name") steps down a size rather than lose its end
+        bool big = lv_text_get_width(vd.title, (uint32_t)strlen(vd.title), &hx_ox32, 0) <= 540;
+        if (lv_obj_get_style_text_font(t_vtitle, 0) != (big ? &hx_ox32 : &hx_ox24)) lv_obj_set_style_text_font(t_vtitle, big ? &hx_ox32 : &hx_ox24, 0);
         set_text_if(t_tiph, "WHAT TO TRY");
         size_t k = 0;
         for (int i = 0; i < vd.n && i < 4 && k < sizeof tips; i++) k += snprintf(tips + k, sizeof tips - k, "%s\xE2\x80\xA2 %s", i ? "\n" : "", rx_tip(&vd, i));
