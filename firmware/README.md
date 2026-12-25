@@ -4,6 +4,10 @@ A native ESP-IDF MeshCore companion for the CrowPanel Advanced 10.1" (ESP32-P4 r
 
 **Status: beta.** Runs on boards V1.2 and V1.3 (ESP32-P4 chip revision v1.x).
 
+### Coming next
+- **3D Holo Terrain for anywhere.** Make a terrain file for your own area on the Hoptics website (Holo Terrain maker), upload `terrain.hxd` on the dashboard's SD card list (it lands in `/sd/files/`) and restart: Map > 3D then shows your area, named at the top, framed and with the height set to suit it. A file that fails any check (format, size, corners, heights, checksum) is ignored with a note saying why, and the built-in Chico-to-Galt map is shown. Delete the file to go back to it. Format: `main/dem_fmt.h`.
+- **3D line-of-sight paths now allow for the Earth's curve correctly** (4/3 Earth radius, the usual radio horizon). The old figure made the bulge about 6 times too small, so the built-in map now shows fewer paths: the ones it drops were really blocked.
+
 ### New in 0.5.3
 - **Region page: no source set to begin with.** Nothing is fetched until you enter your region's CoreScope server and region code (Region > **Set the source**; **Use SacMesh** fills in Sacramento's). A source you saved before is kept. If you were on the built-in SacMesh one and never saved it, set it once. Clear both boxes to turn the feed off.
 
