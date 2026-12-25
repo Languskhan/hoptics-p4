@@ -201,13 +201,17 @@ static uint32_t wait_left(void) {                 // back-off seconds still to r
     return P && P->res.wait_s > el ? P->res.wait_s - el : 0;
 }
 static bool ask_now(int kind) {
+    bool ok = true;
     switch (kind) {
-    case RX_Q_PACKET: return reach_ask_packet(g_ask_hash);
-    case RX_Q_LINKS: return reach_ask_links(g_ask_key);
-    case RX_Q_FIND: if (!reach_ask_find(g_ask_q)) return false; g_find_seq = reach_seq(); return true;
-    case RX_Q_ADVERTS: if (!reach_ask_adverts(g_ask_key)) return false; g_adv_seq = reach_seq(); return true;
+    case RX_Q_PACKET: ok = reach_ask_packet(g_ask_hash); break;
+    case RX_Q_LINKS: ok = reach_ask_links(g_ask_key); break;
+    case RX_Q_FIND: ok = reach_ask_find(g_ask_q); if (ok) g_find_seq = reach_seq(); break;
+    case RX_Q_ADVERTS: ok = reach_ask_adverts(g_ask_key); if (ok) g_adv_seq = reach_seq(); break;
     }
-    return true;
+    // taken: the server side is busy with it now. Say so in our copy too, so until the next poll copies it the tab
+    // never shows the previous answer or error ("Nothing found" from the last search) as this ask's
+    if (ok && P) { P->res.state = RX_ST_BUSY; P->res.kind = (uint8_t)kind; P->res.err[0] = 0; }
+    return ok;
 }
 static void ask(int tab, int kind) {
     g_owner = tab; g_want = kind; g_try_ms = now_ms();
