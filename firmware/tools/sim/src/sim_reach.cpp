@@ -32,7 +32,7 @@ static void hop(rx_follow_t *f, int ci, int ci2, bool known) {   // ci2 >= 0: a 
 }
 static void report(rx_follow_t *f, const char *name, double dla, double dlo, bool placed, float snr, bool has, int np, const int *p) {
     rx_report_t *r = &f->r[f->nr++];
-    snprintf(r->name, sizeof r->name, "%s", name); snprintf(r->key, sizeof r->key, "%02X%02X%02X%02X%02X%02X", f->nr, 0x0B, 0x5E, 0xAA, f->nr * 3, 0x10);
+    snprintf(r->name, sizeof r->name, "%s", name); snprintf(r->key, sizeof r->key, "%02X0B5EAA%02X10", (unsigned)(f->nr & 0xFF), (unsigned)((f->nr * 3) & 0xFF));
     r->placed = placed; r->lat = (float)(38.5816 + dla); r->lon = (float)(-121.4944 + dlo);
     r->snr = snr; r->has_snr = has; r->np = (uint8_t)np; for (int i = 0; i < np; i++) r->p[i] = (uint8_t)p[i];
 }

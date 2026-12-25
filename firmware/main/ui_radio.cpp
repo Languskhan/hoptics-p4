@@ -182,9 +182,10 @@ void build_radio(lv_obj_t *pg) {
 
     // row 3: packet log, fixed rows updated in place; tap a row for its details
     lv_obj_t *lc = hud_card(pg, 10, 308, 908, 232, "PACKET LOG", true);
-    // Reach: where your packets go (the rail is full, so it opens from here and the Map page); 30 px tall + 7 px touch margin
-    lv_obj_t *rb = button(lc, 908 - 22 - 120, -6, 120, 30, LV_SYMBOL_GPS " Reach", [](lv_event_t *) { reachpg_open(0); }, NULL, false);
-    lv_obj_set_style_text_font(lv_obj_get_child(rb, 0), &hx_f14, 0); lv_obj_set_ext_click_area(rb, 7);
+    // Reach: where your packets go (the rail is full, so it opens from here and the Map page); 26 px tall above the column
+    // headings, + 9 px touch margin all round (44 px)
+    lv_obj_t *rb = button(lc, 908 - 22 - 120, -9, 120, 26, LV_SYMBOL_GPS " Reach", [](lv_event_t *) { reachpg_open(0); }, NULL, false);
+    lv_obj_set_style_text_font(lv_obj_get_child(rb, 0), &hx_f14, 0); lv_obj_set_ext_click_area(rb, 9);
     lv_obj_t *hint = text(lc, &hx_mono12, C_MUTE, 0, 1, "tap a row for its path");
     lv_obj_align_to(hint, rb, LV_ALIGN_OUT_LEFT_MID, -12, 0);
     static const char *hd[10] = {"TIME", "DIR", "TYPE", "ROUTE", "HOPS", "VIA", "RSSI", "SNR", "SIGNAL", "BYTES"};

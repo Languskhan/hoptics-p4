@@ -97,6 +97,18 @@ expect_tap click
 tap 928 38
 expect_page home
 reachpg 2
-wait 2500
+wait 5000
 shot rx_hears_again
+tap 928 38
+# entry points: the Radio page's Reach button and the Map page's Reach button
+page radio
+tap 944 375
+expect_tap click
+expect_text Where your packets go
+tap 928 38
+page map
+tap 684 412
+expect_tap click
+expect_text Where your packets go
+tap 928 38
 close

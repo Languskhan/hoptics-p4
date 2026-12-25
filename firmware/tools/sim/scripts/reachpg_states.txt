@@ -111,7 +111,7 @@ drag 800 520 800 300
 shot rxs_hostile_follow_scrolled
 tap 530 160
 shot rxs_hostile_pick
-tap 578 160
+tap 553 222
 tap 348 98
 tap 212 340
 tap 660 371
@@ -168,7 +168,7 @@ expect_text Pick a packet
 shot rxs_empty_follow_pick
 tap 530 160
 shot rxs_empty_pick
-tap 578 160
+tap 553 222
 tap 561 98
 shot rxs_nogps_hears
 tap 348 98

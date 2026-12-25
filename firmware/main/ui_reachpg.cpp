@@ -168,7 +168,13 @@ static void ask(int tab, int kind) {
     if (ask_now(kind)) g_want = RX_Q_NONE;
 }
 static bool mine_busy(int tab) { return g_owner == tab && P && (g_want || P->res.state == RX_ST_BUSY); }
-static bool mine_error(int tab) { return g_owner == tab && P && !g_want && P->res.state == RX_ST_ERROR; }
+static bool mine_error(int tab) { return g_owner == tab && P && P->res.state == RX_ST_ERROR; }
+// The server's error in plain words, with the back-off when a retry waits for it ("Try again in N s" is the page's).
+static void err_txt(char *o, size_t n) {
+    char e[72]; rg_text(e, sizeof e, P->res.err); uint32_t w = wait_left();
+    if (g_want && w) snprintf(o, n, "%s. Trying again in %lu s", e[0] ? e : "That didn't work", (unsigned long)w);
+    else snprintf(o, n, "%s", e[0] ? e : "That didn't work");
+}
 
 // ================= 1. Follow a packet =================
 static struct { bool on, mine, has_pk, has_s, got, nf; uint8_t hash[8]; hx_pkt_t pk; rx_sent_t s; } F;
@@ -441,10 +447,10 @@ static void fol_status(void) {
         snprintf(m, sizeof m, "From %s%s%s. Dashed = likely (shared code).", host, w[0] ? ", first seen " : "", w); }
     else if (F.got) { snprintf(m, sizeof m, "%s has no reports of it (yet): what this console heard.", host); retry = true; }
     else if (mine_error(0)) {
-        char e[72]; rg_text(e, sizeof e, P->res.err); uint32_t w = wait_left();
-        if (w) snprintf(m, sizeof m, "%s. Showing what this console heard. Try again in %lu s.", e[0] ? e : "That didn't work", (unsigned long)w);
-        else snprintf(m, sizeof m, "%s. Showing what this console heard.", e[0] ? e : "That didn't work");
-        retry = true;
+        char e[120]; err_txt(e, sizeof e); uint32_t w = wait_left();
+        if (w && !g_want) snprintf(m, sizeof m, "%s. Showing what this console heard. Try again in %lu s.", e, (unsigned long)w);
+        else snprintf(m, sizeof m, "%s. Showing what this console heard.", e);
+        retry = !g_want;
     } else snprintf(m, sizeof m, "Asking %s about this packet...", host);
     set_text_if(f_stat, m);
     show_if(f_retry, retry); if (retry) enable(f_retry, !wait_left());
@@ -703,7 +709,7 @@ static void olist_draw(void) {
         }
         return;
     }
-    if (asked && mine_busy(1)) { lv_obj_clean(t_olist); set_text_if(t_ohead, "FINDING..."); return; }
+    if (asked && mine_busy(1) && !mine_error(1)) { lv_obj_clean(t_olist); set_text_if(t_ohead, "FINDING..."); return; }
     if (asked && g_owner == 1 && P->res.kind == RX_Q_FIND && (P->res.state == RX_ST_DONE || P->res.state == RX_ST_ERROR)) {
         lv_obj_clean(t_olist);
         set_text_if(t_ohead, P->res.state == RX_ST_ERROR ? "THAT DIDN'T WORK" : "NOTHING FOUND");
@@ -1035,7 +1041,7 @@ static void hears_draw(void) {
     static const char ASKN[] = "Ask nearby asks the repeaters in direct range how well they hear you: once a minute at most, and their answers aren't signed.";
     if (no_server()) snprintf(f, sizeof f, "No server set: these lists come from this console only. %s", ASKN);
     else if (no_wifi()) snprintf(f, sizeof f, "No Wi-Fi: only this console's own answers for now. %s", ASKN);
-    else if (mine_error(2)) { char e[72]; rg_text(e, sizeof e, P->res.err); snprintf(f, sizeof f, "Links: %s. %s", e, ASKN); }
+    else if (mine_error(2)) { char e[120]; err_txt(e, sizeof e); snprintf(f, sizeof f, "Links: %s. %s", e, ASKN); }
     else if (P->links_ok) snprintf(f, sizeof f, "Links from the last %u day%s, from %s%s. %s", P->links.days, P->links.days == 1 ? "" : "s", P->res.host, P->links.partial ? " (partial)" : "", ASKN);
     else snprintf(f, sizeof f, "Asking %s for links... %s", P->res.host, ASKN);
     set_text_if(h_foot, f);
@@ -1352,7 +1358,7 @@ static void reachpg_close(void) {
     for (int i = 0; i < 2; i++) lv_obj_clean(h_list[i]);
     lv_obj_clean(s_list); lv_obj_clean(tr_rows); lv_obj_clean(tr_plist);
     lv_obj_add_flag(f_pick, LV_OBJ_FLAG_HIDDEN); lv_obj_add_flag(tr_pick, LV_OBJ_FLAG_HIDDEN);
-    memset(&T, 0, sizeof T); F.got = F.nf = false; g_want = RX_Q_NONE; g_owner = -1; h_asked_links = false; g_ask_q[0] = 0; TQ.posted = false;
+    memset(&T, 0, sizeof T); t_other = false; F.got = F.nf = false; g_want = RX_Q_NONE; g_owner = -1; h_asked_links = false; g_ask_q[0] = 0; TQ.posted = false;
     heap_caps_free(P); P = NULL;
 }
 
