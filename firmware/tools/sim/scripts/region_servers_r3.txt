@@ -1,0 +1,35 @@
+#@ themes 0
+# Region page public server list: every row fills its own address and nothing else; the list closes on each pick.
+page region
+tap 865 555
+tap 416 294
+tap 500 136
+expect_text https://core.eastmesh.au
+expect_no_text PUBLIC CORESCOPE
+tap 416 294
+tap 500 188
+expect_text https://analyzer.on8ar.eu
+tap 416 294
+tap 500 240
+expect_text https://analyzer.meshcore.cz
+tap 416 294
+tap 500 292
+expect_text https://corescope.meshrheinland.de
+tap 416 294
+tap 500 344
+expect_text https://corescope.nemesh.uk
+tap 416 294
+tap 500 396
+expect_text https://corescope.chicagolandmesh.org
+tap 416 294
+tap 500 448
+expect_text https://scope.sacmesh.org
+expect_text Its observers use SMF
+shot rs3_last
+tap 416 294
+tap 260 514
+expect_no_text PUBLIC CORESCOPE
+tap 260 294
+expect_page region
+shot rs3_cancel
+close

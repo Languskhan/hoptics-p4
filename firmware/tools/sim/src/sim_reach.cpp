@@ -2,7 +2,8 @@
 // "set rx N": 0 a server that answers after 1.2 s (default), 1 no server set, 2 no Wi-Fi, 3 loading forever,
 // 4 errors with a 30 s back-off, 5 empty answers / "not seen" errors, 6 hostile: longest names, odd characters,
 // every list full and cut, 7 odd places: every repeater on one spot, observers across 180 degrees, near a pole, and
-// "placed" ones with NaN / infinite / out-of-range coordinates the page must leave off the map. Asks are refused like the real one: page closed, no server, busy, back-off, within 2 s.
+// "placed" ones with NaN / infinite / out-of-range coordinates the page must leave off the map, 8 as 0 but the observer
+// that hears directly stands right next to this console. Asks are refused like the real one: page closed, no server, busy, back-off, within 2 s.
 #include <string.h>
 #include <stdio.h>
 #include "sim.h"
@@ -92,7 +93,7 @@ static void make_packet(rx_follow_t *f) {
     report(f, "Yuba City Obs", 0.55, -0.12, true, -8.1f, true, 2, d);
     report(f, "Grass Valley Obs", 0.63, 0.45, false, -11.0f, true, 3, e);
     report(f, "Lodi Obs (no position)", -0.45, 0.1, false, 0, false, 1, g);
-    report(f, "Folsom Obs", 0.08, 0.36, true, 7.5f, true, 0, NULL);
+    report(f, "Folsom Obs", mode() == 8 ? 0.0005 : 0.08, mode() == 8 ? 0.0005 : 0.36, true, 7.5f, true, 0, NULL);
 }
 static void make_links(rx_links_t *L) {
     memset(L, 0, sizeof *L); L->days = 3; L->known = true;
