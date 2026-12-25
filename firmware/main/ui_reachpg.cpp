@@ -763,7 +763,7 @@ static void advert_go(void) {                     // the owner said yes in the c
     hx_status_t st; hx_get_status(&st); rg_text(T.name, sizeof T.name, st.name);
     T.has_prev = reach_test_last(T.key6, &T.prev);
     T.sent_id0 = P->ns ? P->sent[0].id : 0;
-    T.local_only = !srv_ok();
+    T.local_only = !srv_ok();                     // so "SO FAR" says only this console listens, not the server
     if (T.local_only) T.t_end = T.t0 + HX_HEARD_WINDOW_MS + 2000;   // alone: the 30 s our sends are watched for repeats
     hx_cmd_advert(true);
     verdict_draw();
