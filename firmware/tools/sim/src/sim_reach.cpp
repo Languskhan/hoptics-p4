@@ -1,7 +1,8 @@
 // Stand-ins for reach_net.cpp (UI simulator only): the server side of Reach, shaped like reach_net's answers.
 // "set rx N": 0 a server that answers after 1.2 s (default), 1 no server set, 2 no Wi-Fi, 3 loading forever,
 // 4 errors with a 30 s back-off, 5 empty answers / "not seen" errors, 6 hostile: longest names, odd characters,
-// every list full and cut. Asks are refused like the real one: page closed, no server, busy, back-off, within 2 s.
+// every list full and cut, 7 odd places: every repeater on one spot, observers across 180 degrees, near a pole, and
+// "placed" ones with NaN / infinite / out-of-range coordinates the page must leave off the map. Asks are refused like the real one: page closed, no server, busy, back-off, within 2 s.
 #include <string.h>
 #include <stdio.h>
 #include "sim.h"
@@ -59,6 +60,25 @@ static void make_packet(rx_follow_t *f) {
         f->cut = true;
         return;
     }
+    if (mode() == 7) {
+        const double inf = 1.0 / 0.0, nan = 0.0 / 0.0;
+        for (int i = 0; i < 4; i++) {              // four codes, all at the same spot
+            rx_hop_t *h = &f->hop[f->nh++]; h->code[0] = (uint8_t)(0x40 + i); h->code[1] = 0x11; h->hs = 2; h->nc = 1; h->sure = true;
+            snprintf(h->c[0].name, sizeof h->c[0].name, "Same Spot %d", i); h->c[0].placed = true; h->c[0].lat = -16.5f; h->c[0].lon = 179.95f;
+        }
+        rx_hop_t *h = &f->hop[f->nh++]; h->code[0] = 0x77; h->code[1] = 0x22; h->hs = 2; h->nc = 1; h->sure = true;   // NaN, said to be placed
+        snprintf(h->c[0].name, sizeof h->c[0].name, "NaN Spot"); h->c[0].placed = true; h->c[0].lat = (float)nan; h->c[0].lon = (float)nan;
+        static const int a[] = {0, 1, 2, 3, 4}, b[] = {0};
+        static const struct { const char *n; double la, lo; } O[] = {
+            {"Across 180", -16.6, -179.9}, {"Near the pole", 84.99, 179.99}, {"Inf obs", inf, 10}, {"NaN obs", nan, nan},
+            {"Off the globe", 123, 500}, {"Same spot obs", -16.5, 179.95},
+        };
+        for (int k = 0; k < 6; k++) {
+            report(f, O[k].n, 0, 0, true, -3.0f, true, k ? 1 : 5, k ? b : a);
+            f->r[f->nr - 1].lat = (float)O[k].la; f->r[f->nr - 1].lon = (float)O[k].lo;
+        }
+        return;
+    }
     hop(f, 1, -1, true);   // 0 Folsom Lake RPT
     hop(f, 3, 11, true);   // 1 Placerville / Woodland: the same 2-byte code
     hop(f, 2, -1, true);   // 2 Auburn Ridge RPT
@@ -84,6 +104,11 @@ static void make_links(rx_links_t *L) {
             l->placed = i % 2 == 0; l->lat = (float)(38.58 + (i % 6 - 3) * 0.3); l->lon = (float)(-121.49 + (i % 5 - 2) * 0.4);
         }
         L->nd = 8; for (int i = 0; i < 8; i++) { snprintf(L->d[i].name, sizeof L->d[i].name, "%s", HOSTILE[i]); L->d[i].snr = -20 + i * 4.5f; L->d[i].has_snr = true; L->d[i].n = 3; }
+        return;
+    }
+    if (mode() == 7) {                             // same spot as the console, across 180, NaN said to be placed
+        static const struct { const char *n; float la, lo; } Y[] = { {"Here", 38.5816f, -121.4944f}, {"Across 180", -16.6f, -179.9f}, {"NaN", 0.0f / 0.0f, 1}, {"Pole", 89.9f, 0} };
+        for (int i = 0; i < 4; i++) { rx_link_t *l = &L->l[L->n++]; snprintf(l->name, sizeof l->name, "%s", Y[i].n); l->we = l->they = 1; l->placed = true; l->lat = Y[i].la; l->lon = Y[i].lo; }
         return;
     }
     static const struct { int ci; uint32_t we, they; bool obs; } X[] = { {1, 41, 22, false}, {0, 9, 14, false}, {2, 18, 6, false}, {5, 0, 3, true}, {4, 5, 0, false}, {12, 2, 1, false}, {6, 0, 7, true} };

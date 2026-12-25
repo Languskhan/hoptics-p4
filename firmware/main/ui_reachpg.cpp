@@ -35,6 +35,12 @@ typedef struct {
     rx_sent_t sent[RX_SENT_MAX]; int ns;
     hx_pkt_t pk[HX_PKT_HIST]; int npk;
     hx_disc_res_t disc;
+    // The pickers' rows, copied when a picker is drawn: the sent log, the packet list and the contacts snapshot are
+    // refreshed (and re-sorted, newest first) under an open list, so a row's index into them would name another one.
+    rx_sent_t psent[RX_SENT_MAX]; int nps;
+    hx_pkt_t ppk[20]; int nppk;
+    hx_contact_t poc[30]; int npoc;                // Test > Another node: contacts
+    hx_contact_t proc[40]; int nproc;              // Trace > Add repeater
     int8_t sel[RX_HOPS_MAX], up[RX_HOPS_MAX];     // follow map: chosen place, hop it came from
     uint8_t edge[SEG_MAX][2]; int nedge;
     double pla[PTS_MAX], plo[PTS_MAX];
@@ -443,7 +449,7 @@ static void fol_status(void) {
     else if (F.got && !F.nf) {
         char w[24]; rg_text(w, sizeof w, P->fol.when);
         char *c = strrchr(w, 'T'); if (!c) c = strrchr(w, ' '); if (c && strchr(c, ':')) memmove(w, c + 1, strlen(c));   // the time is enough
-        if (strlen(w) > 8) w[8] = 0;
+        if (strlen(w) > 8) { int k = 8; while (k && ((uint8_t)w[k] & 0xC0) == 0x80) k--; w[k] = 0; }   // never mid-character
         snprintf(m, sizeof m, "From %s%s%s. Dashed = likely (shared code).", host, w[0] ? ", first seen " : "", w); }
     else if (F.got) { snprintf(m, sizeof m, "%s has no reports of it (yet): what this console heard.", host); retry = true; }
     else if (mine_error(0)) {
@@ -487,30 +493,33 @@ static void pick_close(void) { lv_obj_clean(f_plist); lv_obj_add_flag(f_pick, LV
 static void pick_row_cb(lv_event_t *e) {
     intptr_t i = (intptr_t)lv_event_get_user_data(e);
     if (!P) return;
-    if (i < 1000) { if (i >= 0 && i < P->ns) fol_from_sent(&P->sent[i]); }
-    else if (i - 1000 < P->npk) fol_from_pkt(&P->pk[i - 1000]);
+    if (i < 1000) { if (i >= 0 && i < P->nps) fol_from_sent(&P->psent[i]); }
+    else if (i - 1000 < P->nppk) fol_from_pkt(&P->ppk[i - 1000]);
     pick_close(); fol_start();
 }
 static void pick_open_cb(lv_event_t *) {
     if (!P) return;
     P->npk = hx_get_packets(P->pk, HX_PKT_HIST);
     if (P->npk < 0) P->npk = 0;
+    P->nps = P->ns; memcpy(P->psent, P->sent, sizeof P->psent); P->nppk = 0;
     lv_obj_clean(f_plist);
     int y = 0; char t[96], w[24];
     hud_label(f_plist, 0, y, "SENT BY THIS CONSOLE"); y += 28;
-    for (int i = 0; i < P->ns; i++, y += 48) {
+    for (int i = 0; i < P->nps; i++, y += 48) {
+        const rx_sent_t *s = &P->psent[i];
         lv_obj_t *r = tap_row(f_plist, y, 560, 46, pick_row_cb, i);
-        clock_or_ago(w, sizeof w, P->sent[i].t, P->sent[i].t_ms); lv_obj_t *a = text(r, &hx_mono14, C_TEXT, 4, 13, w); one_line(a, 100);
-        ctext(r, &hx_f16, C_TEXT, 110, 11, 290, P->sent[i].what);
-        snprintf(t, sizeof t, P->sent[i].n_by ? "%u repeater%s heard" : "no echo heard", P->sent[i].n_by, P->sent[i].n_by == 1 ? "" : "s");
+        clock_or_ago(w, sizeof w, s->t, s->t_ms); lv_obj_t *a = text(r, &hx_mono14, C_TEXT, 4, 13, w); one_line(a, 100);
+        ctext(r, &hx_f16, C_TEXT, 110, 11, 290, s->what);
+        if (s->n_by) snprintf(t, sizeof t, "%u repeater%s heard", s->n_by, s->n_by == 1 ? "" : "s"); else snprintf(t, sizeof t, "no echo heard");
         text(r, &hx_mono12, C_DIM, 410, 15, t);
     }
-    if (!P->ns) { text(f_plist, &hx_f14, C_MUTE, 0, y, "Nothing sent yet."); y += 30; }
+    if (!P->nps) { text(f_plist, &hx_f14, C_MUTE, 0, y, "Nothing sent yet."); y += 30; }
     hud_label(f_plist, 0, y + 6, "HEARD RECENTLY"); y += 34;
     int shown = 0;
     for (int i = 0; i < P->npk && shown < 20; i++) {
-        const hx_pkt_t *p = &P->pk[i]; if (p->tx) continue;
-        lv_obj_t *r = tap_row(f_plist, y, 560, 46, pick_row_cb, 1000 + i); y += 48; shown++;
+        if (P->pk[i].tx) continue;
+        const hx_pkt_t *p = &P->ppk[shown]; P->ppk[shown] = P->pk[i]; P->nppk = shown + 1;
+        lv_obj_t *r = tap_row(f_plist, y, 560, 46, pick_row_cb, 1000 + shown); y += 48; shown++;
         clock_or_ago(w, sizeof w, 0, p->t_ms); lv_obj_t *a = text(r, &hx_mono14, C_TEXT, 4, 13, w); one_line(a, 100);
         text(r, &hx_f16, C_TEXT, 110, 11, ptype_name(p->ptype));
         snprintf(t, sizeof t, "%s \xC2\xB7 %u hop%s%s", p->route <= 1 ? "flood" : "direct", p->hops, p->hops == 1 ? "" : "s", zero8(p->hash) ? " \xC2\xB7 no hash" : "");
@@ -682,7 +691,7 @@ static void node_pick_cb(lv_event_t *e) {
     intptr_t i = (intptr_t)lv_event_get_user_data(e);
     if (!P) return;
     if (i < 100) { if (i >= 0 && i < P->nn) other_start(P->nodes[i].key, P->nodes[i].name, NULL); }
-    else if (i - 100 < s_oc_n) other_start(NULL, s_oc[i - 100].name, s_oc[i - 100].pub);
+    else if (i - 100 < P->npoc) { hx_contact_t c = P->poc[i - 100]; other_start(NULL, c.name, c.pub); }
 }
 static void olist_draw(void);
 static void find_cb(lv_event_t *) {
@@ -721,15 +730,17 @@ static void olist_draw(void) {
     olist_contacts();
 }
 static void olist_contacts(void) {
+    if (!P) return;
     lv_obj_clean(t_olist);
     set_text_if(t_ohead, "OR PICK ONE OF YOUR CONTACTS");
     hx_status_t st; hx_get_status(&st);
-    int n = 0;
+    int n = 0; P->npoc = 0;
     for (int i = 0; i < s_oc_n && n < 30; i++, n++) {
-        lv_obj_t *r = tap_row(t_olist, n * 50, 360, 48, node_pick_cb, 100 + i);
-        ctext(r, &hx_f16, C_TEXT, 4, 4, 250, s_oc[i].name);
-        char a[12], m[48]; ago(a, sizeof a, st.clock, s_oc[i].last_heard);
-        snprintf(m, sizeof m, "%s \xC2\xB7 heard %s ago", type_name(s_oc[i].type), a);
+        const hx_contact_t *c = &P->poc[n]; P->poc[n] = s_oc[i]; P->npoc = n + 1;
+        lv_obj_t *r = tap_row(t_olist, n * 50, 360, 48, node_pick_cb, 100 + n);
+        ctext(r, &hx_f16, C_TEXT, 4, 4, 250, c->name);
+        char a[12], m[48]; ago(a, sizeof a, st.clock, c->last_heard);
+        snprintf(m, sizeof m, "%s \xC2\xB7 heard %s ago", type_name(c->type), a);
         lv_obj_t *l = text(r, &hx_mono12, C_DIM, 4, 28, m); one_line(l, 340);
     }
     if (!n) text(t_olist, &hx_f14, C_MUTE, 0, 0, "No contacts yet.");
@@ -979,7 +990,8 @@ static void compass_draw(pt_t me) {
     double a = best * M_PI / 4, r = h_far[best] * R / top;
     int lx = (int)(CX + r * sin(a)) + (sin(a) < -0.1 ? -70 : 8), ly = (int)(CY - r * cos(a)) - 18;
     lv_obj_t *l = text(h_comp, &hx_mono12, C_SOFT, lx < 0 ? 0 : lx > 290 ? 290 : lx, ly < 0 ? 0 : ly, t); (void)l;
-    snprintf(t, sizeof t, "rings %.3g / %.3g / %.3g mi", top / 3, top * 2 / 3, top);
+    if (top >= 30) snprintf(t, sizeof t, "rings %.0f / %.0f / %.0f mi", top / 3, top * 2 / 3, top);   // %g turns 2000 into 2e+03
+    else snprintf(t, sizeof t, "rings %.3g / %.3g / %.3g mi", top / 3, top * 2 / 3, top);
     text(h_comp, &hx_mono12, C_MUTE, 0, 350, t);
 }
 static void hears_draw(void) {
@@ -1052,6 +1064,7 @@ static void ask_nearby_cb(lv_event_t *) {
     if (d.sent && now - d.t_sent_ms < HX_DISC_GAP_MS) { char m[64]; snprintf(m, sizeof m, "Once a minute: ask again in %lu s", (unsigned long)((HX_DISC_GAP_MS - (now - d.t_sent_ms)) / 1000 + 1)); toast(m); return; }
     hx_cmd_discover(); h_asked_ms = now ? now : 1;
 }
+static void hears_show(void);
 static void hears_tick(void) {
     hx_disc_res_t d; hx_get_discover(&d);
     uint32_t now = now_ms(), left = 0; char b[48];
@@ -1059,6 +1072,7 @@ static void hears_tick(void) {
     else if (h_asked_ms && now - h_asked_ms < 3000) left = HX_DISC_GAP_MS / 1000;
     if (left) snprintf(b, sizeof b, LV_SYMBOL_WIFI " Again in %lu s", (unsigned long)left); else snprintf(b, sizeof b, LV_SYMBOL_WIFI " Ask nearby now");
     btn_text(h_ask, b); enable(h_ask, !left);
+    if (!h_asked_links && srv_ok()) { h_disc_seq = d.seq; hears_show(); return; }   // the server came back after the page opened
     if (d.seq != h_disc_seq) { h_disc_seq = d.seq; hears_draw(); }
 }
 static void hears_show(void) {
@@ -1142,19 +1156,22 @@ static void tr_route_draw(void) {
 static void tr_pick_close(void) { lv_obj_clean(tr_plist); lv_obj_add_flag(tr_pick, LV_OBJ_FLAG_HIDDEN); }
 static void tr_pick_cb(lv_event_t *e) {
     intptr_t i = (intptr_t)lv_event_get_user_data(e);
-    if (i >= 0 && i < s_oc_n && tr_n < TRACE_ROUTE_MAX) memcpy(tr_code[tr_n++], s_oc[i].pub, 2);
+    if (P && i >= 0 && i < P->nproc && tr_n < TRACE_ROUTE_MAX) memcpy(tr_code[tr_n++], P->proc[i].pub, 2);
     tr_pick_close(); tr_route_draw();
 }
 static void tr_add_cb(lv_event_t *) {
+    if (!P) return;
     lv_obj_clean(tr_plist);
     int y = 0, n = 0; hx_status_t st; hx_get_status(&st);
+    P->nproc = 0;
     for (int i = 0; i < s_oc_n && n < 40; i++) {
         if (s_oc[i].type != 2) continue;          // repeaters only: they answer a trace
-        lv_obj_t *r = tap_row(tr_plist, y, 950, 48, tr_pick_cb, i); y += 50; n++;
-        char cd[8], a[12], m[64]; hexs(cd, sizeof cd, s_oc[i].pub, 2); ago(a, sizeof a, st.clock, s_oc[i].last_heard);
+        const hx_contact_t *c = &P->proc[n]; P->proc[n] = s_oc[i]; P->nproc = n + 1;
+        lv_obj_t *r = tap_row(tr_plist, y, 950, 48, tr_pick_cb, n); y += 50; n++;
+        char cd[8], a[12], m[64]; hexs(cd, sizeof cd, c->pub, 2); ago(a, sizeof a, st.clock, c->last_heard);
         text(r, &hx_mono14, C_ACC, 4, 14, cd);
-        ctext(r, &hx_f16, C_TEXT, 70, 12, 420, s_oc[i].name);
-        bool sh = ui_prefix_users(s_oc[i].pub, 2) >= 2;
+        ctext(r, &hx_f16, C_TEXT, 70, 12, 420, c->name);
+        bool sh = ui_prefix_users(c->pub, 2) >= 2;
         snprintf(m, sizeof m, "heard %s ago%s", a, sh ? " \xC2\xB7 code shared: could be either" : "");
         lv_obj_t *l = text(r, &hx_mono12, sh ? C_WARN : C_DIM, 510, 16, m); one_line(l, 430);
     }
