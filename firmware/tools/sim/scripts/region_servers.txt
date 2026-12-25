@@ -8,7 +8,7 @@ shot rs_source
 expect_no_text SacMesh
 tap 416 294
 expect_tap click
-expect_text None is set for you
+expect_text None is picked for you
 shot rs_list
 # tap outside the list: back to the source card, nothing changed
 tap 60 300
