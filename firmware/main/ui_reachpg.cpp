@@ -763,7 +763,8 @@ static void advert_go(void) {                     // the owner said yes in the c
     hx_status_t st; hx_get_status(&st); rg_text(T.name, sizeof T.name, st.name);
     T.has_prev = reach_test_last(T.key6, &T.prev);
     T.sent_id0 = P->ns ? P->sent[0].id : 0;
-    if (!srv_ok()) T.t_end = T.t0 + HX_HEARD_WINDOW_MS + 2000;   // alone: the 30 s our sends are watched for repeats
+    T.local_only = !srv_ok();
+    if (T.local_only) T.t_end = T.t0 + HX_HEARD_WINDOW_MS + 2000;   // alone: the 30 s our sends are watched for repeats
     hx_cmd_advert(true);
     verdict_draw();
 }
@@ -884,8 +885,9 @@ static void verdict_draw(void) {
                     "\xE2\x80\xA2 A plain answer: working well, getting out, barely getting out, or nobody heard it, and what to try next.\n"
                     "\xE2\x80\xA2 Who heard it directly, with signal.\n"
                     "\xE2\x80\xA2 Better or worse: change the antenna or the spot, test again, and see the difference.");
-        set_text_if(t_foot, srv_ok() ? "Every number is the least it did. ? = a shared code (a guess)." :
-                    "No server set: only what this console hears counts. A server adds more.");
+        set_text_if(t_foot, srv_ok() ? "Every number is the least it did. ? = a shared code (a guess)." : no_server() ?
+                    "No server set: only what this console hears counts. A server adds more." :
+                    "No Wi-Fi: only what this console hears counts for now.");
         return;
     }
     lv_obj_set_y(t_tiph, 172); lv_obj_set_y(t_tips, 196); lv_obj_set_height(t_tips, 100);
@@ -908,7 +910,7 @@ static void verdict_draw(void) {
                      !T.local_only ? "" : srv_ok() ? " Only this console listens for a contact: press Find to have the server's observers count too."
                                                    : " Without a server only this console listens for it.");
         else snprintf(m, sizeof m, "%s", !T.local_only ? "Reports from the server's observers come in over the next minute or two." :
-                                         T.self ? "No server: only this console listens (repeats in the first 30 s)." : "Only this console listens for it.");
+                                         T.self ? "Without the server only this console listens (repeats in the first 30 s)." : "Only this console listens for it.");
         set_text_if(t_tips, m);
     } else {
         hx_status_t st; hx_get_status(&st); char tm[12] = "";
@@ -1445,7 +1447,7 @@ static void tab_style(void) {
         show_if(g_body[i], on);
     }
 }
-static bool g_follow_next;                         // reachpg_follow*: a new packet is about to be set, don't ask about the old
+static bool g_follow_next;                         // reachpg_follow_pkt: a new packet is about to be set, don't ask about the old
 static void tab_show(int i) {                    // the server is asked about the followed packet only once it is looked at
     g_cur = i; tab_style();
     if (i == 0 && !g_follow_next && F.on && !F.got && !mine_busy(0) && !mine_error(0)) fol_ask();
@@ -1568,23 +1570,10 @@ void reachpg_open(int tab) {
     tab_show(tab);
     lv_obj_remove_flag(g_ov, LV_OBJ_FLAG_HIDDEN); lv_obj_move_to_index(g_ov, -1);
 }
-// From a packet's details: follow this packet. One we sent is matched to the sent log by its hash.
+// From a packet's details: follow this packet. One we sent is matched to the sent log by its hash (fol_from_pkt).
 void reachpg_follow_pkt(const hx_pkt_t *p) {
     if (!p) return;
     hx_pkt_t c = *p;                               // the caller's copy may be reused by the time we're open
     g_follow_next = true; reachpg_open(0); g_follow_next = false; if (!P) return;
     fol_from_pkt(&c); fol_start();
-}
-void reachpg_follow(const uint8_t hash[8]) {
-    if (!hash) return;
-    uint8_t h[8]; memcpy(h, hash, 8);
-    g_follow_next = true; reachpg_open(0); g_follow_next = false; if (!P) return;
-    bool found = false;
-    for (int i = 0; i < P->ns && !found; i++) if (!memcmp(P->sent[i].hash, h, 8)) { fol_from_sent(&P->sent[i]); found = true; }
-    if (!found) {
-        int n = hx_get_packets(P->pk, HX_PKT_HIST); P->npk = n < 0 ? 0 : n;
-        for (int i = 0; i < P->npk && !found; i++) if (!memcmp(P->pk[i].hash, h, 8)) { fol_from_pkt(&P->pk[i]); found = true; }
-    }
-    if (!found) { memset(&F, 0, sizeof F); F.on = true; memcpy(F.hash, h, 8); }
-    fol_start();
 }
