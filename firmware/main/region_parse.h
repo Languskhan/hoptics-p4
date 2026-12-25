@@ -259,6 +259,22 @@ static inline bool rg_code_ok(const char *in, char *out, size_t n) {
     out[L] = 0;
     return true;
 }
+// Public CoreScope servers the owner can pick from on the Region page. None is ever set for you: picking one only
+// fills the address box; the owner types the region code and presses Save. Each shares its packets publicly (checked
+// 24 Dec 2026). code: the region code its observers use when that server's own public info makes it plain, else ""
+// (the owner asks that server's group). Same order as the list people see.
+typedef struct { const char *area, *name, *url, *code; } rg_server_t;
+static const rg_server_t RG_SERVERS[] = {
+    { "Australia",            "EastMesh",         "https://core.eastmesh.au",              "" },
+    { "Belgium",              "ON8AR",            "https://analyzer.on8ar.eu",             "" },
+    { "Czechia",              "MeshCore CZ",      "https://analyzer.meshcore.cz",          "" },
+    { "Germany (Rhineland)",  "Mesh Rheinland",   "https://corescope.meshrheinland.de",    "" },
+    { "United Kingdom",       "NE Mesh",          "https://corescope.nemesh.uk",           "" },
+    { "USA: Chicago",         "Chicagoland Mesh", "https://corescope.chicagolandmesh.org", "" },
+    { "USA: Northern California", "SacMesh",      "https://scope.sacmesh.org",             "SMF" },
+};
+#define RG_SERVERS_N ((int)(sizeof RG_SERVERS / sizeof RG_SERVERS[0]))
+
 // Saved source (NVS blob "cfg"): both strings in one record, so a failed write never pairs one server's address
 // with another's region code. A blob of the wrong size or version, or with a field that fails the checks above,
 // is refused as a whole (the caller then uses the defaults).

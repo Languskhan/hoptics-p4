@@ -38,7 +38,7 @@ static lv_obj_t *g_dot, *g_stat, *g_bars, *g_peak, *g_snr, *g_srcl, *g_ref, *g_r
 static lv_obj_t *g_ov, *g_card, *g_title, *g_sub, *g_node, *g_obs, *g_cap[8], *g_val[8], *g_note, *g_fleet, *g_trace, *g_notin;
 static orow_t g_orows[RG_OBS_MAX];
 static rg_node_t g_cur;                   // node shown in the detail card (a copy: the snapshot may change under it)
-static lv_obj_t *g_cfg, *g_cfg_url, *g_cfg_code, *g_cfg_err, *g_cfg_hint;
+static lv_obj_t *g_cfg, *g_cfg_url, *g_cfg_code, *g_cfg_err, *g_cfg_hint, *g_pk;
 
 // ---------------- helpers ----------------
 static lv_obj_t *plain(lv_obj_t *p, int x, int y, int w, int h) {
@@ -204,7 +204,7 @@ static void cfg_err(const char *e) {                   // the error takes the hi
 }
 static void cfg_close(void) {                         // only touches the keyboard when this card is the one open
     if (!g_cfg || lv_obj_has_flag(g_cfg, LV_OBJ_FLAG_HIDDEN)) return;
-    kb_hide(); lv_obj_add_flag(g_cfg, LV_OBJ_FLAG_HIDDEN);
+    kb_hide(); lv_obj_add_flag(g_cfg, LV_OBJ_FLAG_HIDDEN); lv_obj_add_flag(g_pk, LV_OBJ_FLAG_HIDDEN);
 }
 static void cfg_open(lv_event_t *) {
     char u[RG_URL_MAX + 1], c[RG_CODE_MAX + 1];
@@ -212,15 +212,31 @@ static void cfg_open(lv_event_t *) {
     kb_hide();
     lv_textarea_set_text(g_cfg_url, u); lv_textarea_set_text(g_cfg_code, c);
     lv_obj_remove_state(g_cfg_url, LV_STATE_FOCUSED); lv_obj_remove_state(g_cfg_code, LV_STATE_FOCUSED);
-    cfg_err("");
+    set_text_if(g_cfg_hint, "Region code, like an airport code"); cfg_err("");
     lv_obj_remove_flag(g_cfg, LV_OBJ_FLAG_HIDDEN); lv_obj_move_to_index(g_cfg, -1);
 }
 static void cfg_cancel(lv_event_t *) { cfg_close(); }
 static void cfg_bg_cb(lv_event_t *e) { if (lv_event_get_target(e) == g_cfg) cfg_close(); }   // tap outside the card
-static void cfg_sacmesh(lv_event_t *) { lv_textarea_set_text(g_cfg_url, RG_SACMESH_URL); lv_textarea_set_text(g_cfg_code, RG_SACMESH_CODE); cfg_err(""); }
 static void cfg_next(lv_event_t *) {                  // Enter in the address field: type the region code next
     lv_obj_remove_state(g_cfg_url, LV_STATE_FOCUSED); lv_obj_add_state(g_cfg_code, LV_STATE_FOCUSED);
     lv_obj_send_event(g_cfg_code, LV_EVENT_FOCUSED, NULL);
+}
+// Public servers: a list on top of the source card. A pick fills the address only; the code and Save stay the owner's.
+static void pk_close(lv_event_t *) { lv_obj_add_flag(g_pk, LV_OBJ_FLAG_HIDDEN); }
+static void pk_bg_cb(lv_event_t *e) { if (lv_event_get_target(e) == g_pk) pk_close(NULL); }
+static void pk_open(lv_event_t *) { kb_hide(); lv_obj_remove_flag(g_pk, LV_OBJ_FLAG_HIDDEN); lv_obj_move_to_index(g_pk, -1); }
+static void pk_pick(lv_event_t *e) {
+    int i = (int)(intptr_t)lv_event_get_user_data(e);
+    if (i < 0 || i >= RG_SERVERS_N) return;
+    pk_close(NULL);
+    // a code typed for another server would pair this address with the wrong region: start the code empty then
+    if (strcmp(lv_textarea_get_text(g_cfg_url), RG_SERVERS[i].url)) lv_textarea_set_text(g_cfg_code, "");
+    lv_textarea_set_text(g_cfg_url, RG_SERVERS[i].url);
+    char h[64];
+    if (RG_SERVERS[i].code[0]) snprintf(h, sizeof h, "Its observers use %s. Type it, then Save", RG_SERVERS[i].code);
+    else snprintf(h, sizeof h, "Type its region code, then Save");
+    set_text_if(g_cfg_hint, h); cfg_err("");
+    cfg_next(NULL);                                    // the keyboard comes up on the code box; nothing is saved
 }
 static void cfg_save(lv_event_t *) {
     char err[96], u0[RG_URL_MAX + 1], c0[RG_CODE_MAX + 1], u1[RG_URL_MAX + 1], c1[RG_CODE_MAX + 1];
@@ -441,13 +457,45 @@ void build_region(lv_obj_t *pg) {
     g_cfg_code = field(cc, 0, 128, 180, "Code", RG_CODE_MAX);
     lv_textarea_set_accepted_chars(g_cfg_code, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789");
     lv_obj_add_event_cb(g_cfg_code, cfg_save, LV_EVENT_READY, NULL);          // Enter: save
-    g_cfg_hint = text(cc, &hx_f14, C_MUTE, 196, 143, "Region code, like SMF");
+    g_cfg_hint = text(cc, &hx_f14, C_MUTE, 196, 143, "Region code, like an airport code");
     g_cfg_err = text(cc, &hx_f14, C_BAD, 196, 128, ""); lv_obj_set_size(g_cfg_err, 444, 48); lv_label_set_long_mode(g_cfg_err, LV_LABEL_LONG_MODE_WRAP);
     lv_obj_add_flag(g_cfg_err, LV_OBJ_FLAG_HIDDEN);
     button(cc, 0, 190, 140, 48, "Cancel", cfg_cancel, NULL, false);
-    button(cc, 156, 190, 170, 48, "Use SacMesh", cfg_sacmesh, NULL, false);
+    button(cc, 156, 190, 200, 48, LV_SYMBOL_LIST "  Public servers", pk_open, NULL, false);
     button(cc, 640 - 160, 190, 160, 48, "Save", cfg_save, NULL, true);
     lv_obj_add_flag(g_cfg, LV_OBJ_FLAG_HIDDEN);
+
+    // ---- public servers: one 52 px row each (area, name, address); nothing is marked or picked to begin with ----
+    g_pk = lv_obj_create(scr);
+    lv_obj_set_pos(g_pk, 0, 0); lv_obj_set_size(g_pk, 1024, 600);
+    lv_obj_set_style_bg_color(g_pk, lv_color_black(), 0); lv_obj_set_style_bg_opa(g_pk, LV_OPA_50, 0);
+    lv_obj_set_style_border_width(g_pk, 0, 0); lv_obj_set_style_radius(g_pk, 0, 0); lv_obj_set_style_pad_all(g_pk, 0, 0);
+    lv_obj_remove_flag(g_pk, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_event_cb(g_pk, pk_bg_cb, LV_EVENT_CLICKED, NULL);
+    int ph = 60 + RG_SERVERS_N * 52 + 68;
+    lv_obj_t *pc = box(g_pk, 172, (600 - ph - 36) / 2, 680, ph + 36, C_CARD);
+    lv_obj_set_style_bg_opa(pc, LV_OPA_COVER, 0); lv_obj_set_style_radius(pc, 10, 0); lv_obj_set_style_pad_all(pc, 18, 0);
+    lv_obj_set_style_border_color(pc, C_ACC, 0); lv_obj_set_style_border_opa(pc, LV_OPA_50, 0);
+    card_title(pc, 0, 0, "PUBLIC CORESCOPE SERVERS");
+    lv_obj_t *pn = text(pc, &hx_f14, C_DIM, 0, 26, "None is set for you. A pick fills in the address; you type the region code and Save.");
+    lv_obj_set_width(pn, 640); one_line(pn, 640);
+    for (int i = 0; i < RG_SERVERS_N; i++) {
+        lv_obj_t *r = plain(pc, 0, 56 + i * 52, 644, 52); pressable(r);
+        lv_obj_set_style_radius(r, 6, LV_STATE_PRESSED);
+        lv_obj_set_style_border_width(r, 1, 0); lv_obj_set_style_border_side(r, LV_BORDER_SIDE_BOTTOM, 0); lv_obj_set_style_border_color(r, C_LINE, 0);
+        lv_obj_add_event_cb(r, pk_pick, LV_EVENT_CLICKED, (void *)(intptr_t)i);
+        char h[64]; rg_host(RG_SERVERS[i].url, h, sizeof h);
+        lv_obj_t *a = text(r, &hx_f14, C_DIM, 8, 17, RG_SERVERS[i].area); one_line(a, 220); no_click(a);
+        lv_obj_t *n = text(r, &hx_f16, C_TEXT, 240, 6, RG_SERVERS[i].name); one_line(n, 260); no_click(n);
+        lv_obj_t *u = text(r, &hx_mono12, C_MUTE, 240, 30, h); one_line(u, 300); no_click(u);
+        if (RG_SERVERS[i].code[0]) {
+            char cb[24]; snprintf(cb, sizeof cb, "code %s", RG_SERVERS[i].code);
+            lv_obj_t *k = text(r, &hx_mono14, C_SOFT, 520, 17, cb); lv_obj_set_width(k, 116); no_click(k);
+            lv_obj_set_style_text_align(k, LV_TEXT_ALIGN_RIGHT, 0);
+        }
+    }
+    button(pc, 0, 56 + RG_SERVERS_N * 52 + 16, 140, 48, "Back", pk_close, NULL, false);
+    lv_obj_add_flag(g_pk, LV_OBJ_FLAG_HIDDEN);
 }
 
 // ---------------- tick ----------------

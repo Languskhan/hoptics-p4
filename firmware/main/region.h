@@ -7,8 +7,6 @@
 #include <stddef.h>
 #include "region_parse.h"
 
-#define RG_SACMESH_URL  "https://live.sacmesh.org"   // the "Use SacMesh" button only
-#define RG_SACMESH_CODE "SMF"
 #define RG_MANUAL_S     30       // at most one manual refresh per 30 s
 #define RG_MAX_BODY     (192 * 1024)
 

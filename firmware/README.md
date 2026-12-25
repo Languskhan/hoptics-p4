@@ -8,6 +8,9 @@ A native ESP-IDF MeshCore companion for the CrowPanel Advanced 10.1" (ESP32-P4 r
 - **3D Holo Terrain for anywhere.** Make a terrain file for your own area on the Hoptics website (Holo Terrain maker), upload `terrain.hxd` on the dashboard's SD card list (it lands in `/sd/files/`) and restart: Map > 3D then shows your area, named at the top, framed and with the height set to suit it. A file that fails any check (format, size, corners, heights, checksum) is ignored with a note saying why, and the built-in Chico-to-Galt map is shown. Delete the file to go back to it. Format: `main/dem_fmt.h`.
 - **3D line-of-sight paths now allow for the Earth's curve correctly** (4/3 Earth radius, the usual radio horizon). The old figure made the bulge about 6 times too small, so the built-in map now shows fewer paths: the ones it drops were really blocked.
 
+- **Reach: where your packets go.** A new page with five tabs: Follow a packet, Test a node, Who hears you, Sent log and Trace. Open it from the Map page, the Radio page or a message's or packet's details. See [How to use Reach](#how-to-use-reach).
+- **Region page: pick a public server from a list.** **Public servers** on the source card lists public CoreScope servers (Australia, Belgium, Czechia, Germany, the United Kingdom, Chicago, Northern California). None is set for you: a pick fills in the address, then you type the region code and press **Save**. It replaces the old **Use SacMesh** button.
+
 ### New in 0.5.3
 - **Region page: no source set to begin with.** Nothing is fetched until you enter your region's CoreScope server and region code (Region > **Set the source**; **Use SacMesh** fills in Sacramento's). A source you saved before is kept. If you were on the built-in SacMesh one and never saved it, set it once. Clear both boxes to turn the feed off.
 
@@ -111,6 +114,8 @@ A native ESP-IDF MeshCore companion for the CrowPanel Advanced 10.1" (ESP32-P4 r
 - **SMF preset:** 909.875 MHz, 62.5 kHz, SF9, CR5, 22 dBm, 2-byte path hashes
 - **Companion only:** it never repeats packets
 - **Touch UI:** 1024×600 screens for Home, Map, Fleet, Chats, Region, Radio, Alerts and Settings, plus first-boot naming
+- **Reach:** follow a packet hop by hop on a map, test a node and get a plain answer, see who hears you, a log of what you sent, and trace a route ([How to use Reach](#how-to-use-reach))
+- **Region feed:** what your region's observers hear, from a CoreScope server you pick (none is set for you)
 - **No advert before naming:** the node stays silent until it has a name
 - **GPS on UART1 (J2):** auto-baud, NMEA checksums checked; sets position and clock
 - **Message chimes:** played on the built-in speaker
@@ -122,6 +127,37 @@ A native ESP-IDF MeshCore companion for the CrowPanel Advanced 10.1" (ESP32-P4 r
 3. Use **Settings → Add #hashtag channel** to join a channel; Public and #test are built in.
 4. Use **Chats** for channels, and tap a chat node on **Fleet** to send it a direct message.
 5. On **Fleet**, tap **+ ADD** next to your own repeaters: Home, the map and Alerts then watch them for you.
+
+## How to use Reach
+
+Open **Reach** from the **Map** page, the **Radio** page, or the details of a message or packet (**Packet details** on a message, or a row in Radio's packet log). It has five tabs. The line under the title says where the answers come from.
+
+**First, pick a server (optional).** Reach asks a public CoreScope server for the reports its observers uploaded. None is set for you. On the **Region** page press **Change source**, then **Public servers**, and tap your area: Australia, Belgium, Czechia, Germany (Rhineland), the United Kingdom, Chicago or Northern California. That fills in the address only. Type the region code its observers use (the list shows it when it is known; otherwise ask that server's group) and press **Save**. Or type your own server's address (it must start with `https://`). Clear both boxes to turn it off. Without a server, Reach still shows what this Console hears itself, and says so.
+
+| Tab | What to do | What you get |
+| --- | --- | --- |
+| **Follow a packet** | Press **Pick packet** and tap one, or open Reach from a message's or packet's details to start on that packet. Press play to replay it. | A replay on the map, with how many repeaters carried it, how many observers heard it, how many hops and how far it got. **Who heard it** shows the route to each observer and the signal there. Without a server it shows what this Console heard of it. |
+| **Test a node** | **This console:** press **Send one advert and listen**. The Console asks before it sends. **Another node:** type its name exactly as it is set (or the start of its key), start listening, then send a flood advert from it. | A plain answer (Working well, Getting out, Getting out barely, Nobody heard it), who heard it directly, what to try next, and how it compares with your last test of the same node. |
+| **Who hears you** | Opens on this Console; type a name to check another node. The link list needs a server. **Ask nearby now** asks the repeaters in direct range how well they hear you (no server needed). | The last 3 days of links in both directions (who you hear, who hears you, with the signal at each end) and how far the signal gets out each way. |
+| **Sent log** | Tap a row to follow that packet. | Every packet this Console sent, and the repeaters it heard pass each one on in the first 30 s. No server needed. The Console never repeats, so only its own packets are listed. |
+| **Trace** | Press **Add repeater** for each repeater in order (**Clear** to start again), then **Send one trace**. | One small packet goes along that exact route and back, and you see the signal at every step, both ways, with the weakest one marked. No server needed. |
+
+**Trying a new antenna or spot?** Test the node, change one thing, then test it again. The second answer says how much better or worse it did.
+
+**What sends on the mesh.** Reach never transmits by itself, only when you press a button, and the usual limits still apply:
+- **Send one trace:** one trace per 15 s.
+- **Ask nearby now:** once a minute at most (60 s). The answers aren't signed.
+- **Send one advert and listen:** asks first, then sends one flood advert. Adverts wait, the same as the Radio page's Advert buttons (the button shows when the next one is allowed).
+- Everything else only reads: what this Console heard, and the server's reports. The server is asked only while the Reach page is open, one question at a time, over the same HTTPS connection as the Region feed.
+
+**Good to know**
+- Every number is the *least* it did: **5+** means at least 5, **41+ mi** at least 41 miles. A node that heard the packet but didn't repeat or report it can't show up.
+- A **?** after a code, a hollow dot or a dashed line is a likely guess: a repeater is named in a packet by the first 1 to 3 bytes of its key, and short codes can be shared by several repeaters.
+- *No echo heard* in the Sent log is normal for a direct message or a quiet moment and doesn't mean the packet was lost.
+- **Listening only** in Who hears you marks an observer that wasn't seen repeating anything in that time, so there is nothing to hear back from it.
+- Signal colours are judged for your spreading factor: green is well above the weakest signal it can read, amber is close, red is at the edge.
+- Distances need a location on both nodes.
+- A packet sent along a set route (direct) doesn't list who carried it, so only its observers are shown.
 
 ## Build
 `main/fonts/emoji20.bin` and `main/tz_list.h` are generated and committed. To make them again: `python3 tools/gen_tz.py main/tz_list.h` (needs `pip install tzdata`) and `python3 tools/gen_emoji.py <noto-emoji>/2D/png/72 main/fonts/emoji20.bin 20` (Noto Emoji, Apache-2.0).
@@ -147,7 +183,7 @@ Partition layout (`partitions.csv`): NVS 256 KB, two 5 MB app slots, 5.7 MB stor
 - **Diagnostics:** the web page shows the last restart reasons, the lowest free internal RAM, Wi-Fi drops and how often each uplink dropped.
 
 ## Memory (0.4.4)
-Internal RAM is kept for Wi-Fi, TLS, DMA and task stacks. LVGL allocates from PSRAM (`main/lv_mem_psram.cpp`, `CONFIG_LV_USE_CUSTOM_MALLOC`), MQTT's outbox is in PSRAM (`CONFIG_MQTT_OUTBOX_DATA_ON_EXTERNAL_MEMORY`), and UI-only buffers use `EXT_RAM_BSS_ATTR`. After changing `sdkconfig.defaults`, delete `sdkconfig` before building so the new settings apply.
+Internal RAM is kept for Wi-Fi, TLS, DMA and task stacks. LVGL allocates from PSRAM (`main/lv_mem_psram.cpp`, `CONFIG_LV_USE_CUSTOM_MALLOC`), MQTT's outbox is in PSRAM (`CONFIG_MQTT_OUTBOX_DATA_ON_EXTERNAL_MEMORY`), and UI-only buffers use `EXT_RAM_BSS_ATTR`. After changing `sdkconfig.defaults`, delete `sdkconfig` before building so the new settings apply. Reach keeps its buffers in PSRAM only while its page is open (about 250 KB at most) and frees them when it closes; it adds about 80 KB of flash at most and almost nothing to internal RAM.
 
 ## Security notes
 - **Input handling:** all received text is sanitized before display; packet buffers are fixed-size and length-checked.

@@ -47,6 +47,9 @@ expect_tap click
 shot rg_source
 tap 416 294
 expect_tap click
+tap 500 448
+expect_tap click
+type SMF
 tap 750 294
 expect_toast Source saved
 tap 865 555

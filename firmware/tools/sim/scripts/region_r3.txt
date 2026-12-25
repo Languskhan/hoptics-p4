@@ -15,12 +15,17 @@ tap 510 564
 tap 933 445
 tap 945 564
 expect_text Address must be https
-expect_no_text Region code, like SMF
+expect_no_text Region code, like an airport code
 shot rg3_error
-# Defaults clears the error; Save with the same source says so
+# picking a public server clears the error; Cancel keeps the saved source; Save with the same source says so
 tap 416 294
+tap 500 136
 expect_no_text Address must be https
-expect_text Region code, like SMF
+expect_text Type its region code
+tap 260 294
+expect_no_text REGION FEED SOURCE
+tap 865 555
+expect_text Region code, like an airport code
 tap 750 294
 expect_toast No change
 expect_no_text REGION FEED SOURCE
