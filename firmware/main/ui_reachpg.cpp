@@ -378,6 +378,13 @@ static void line_pts(int k, int x1, int y1, int x2, int y2) {
     P->seg[k][0] = { (lv_value_precise_t)x1, (lv_value_precise_t)y1 }; P->seg[k][1] = { (lv_value_precise_t)x2, (lv_value_precise_t)y2 };
 }
 
+// a code or name on the map: on a solid patch of the card's own colour, so a line passing under it never crosses the text
+static lv_obj_t *map_label(int x, int y, const char *s, lv_color_t c) {
+    lv_obj_t *t = text(f_layer, &hx_mono12, c, x, y, s);
+    lv_obj_set_style_bg_color(t, C_CARD, 0); lv_obj_set_style_bg_opa(t, LV_OPA_COVER, 0);
+    lv_obj_set_style_pad_hor(t, 2, 0);
+    return t;
+}
 static void fol_draw(void) {
     if (!P) return;
     play_stop();
@@ -453,24 +460,28 @@ static void fol_draw(void) {
     lv_area_t lab[24]; int nlab = 0; lv_obj_t *labo[24]; int nlo = 0;
     if (me.ok) { int x, y; proj(&pj, me.la, me.lo, &x, &y); lab[nlab++] = { x + 12, y - 8, x + 42, y + 8 }; }
     if (org.ok && !F.mine && nlab < 24) { int x, y; proj(&pj, org.la, org.lo, &x, &y); lab[nlab++] = { x + 12, y - 8, x + 50, y + 8 }; }
+    int16_t hx[RX_HOPS_MAX], hy[RX_HOPS_MAX]; bool hon[RX_HOPS_MAX];         // repeater dots, so no code sits on one
+    for (int i = 0; i < nh; i++) { pt_t q; int x = 0, y = 0; hon[i] = place_of(f, i, &q); if (hon[i]) proj(&pj, q.la, q.lo, &x, &y); hx[i] = (int16_t)x; hy[i] = (int16_t)y; }
     for (int i = 0; i < nh; i++) {
-        pt_t q; if (!place_of(f, i, &q)) { unplaced++; continue; }
-        int x, y; proj(&pj, q.la, q.lo, &x, &y);
+        if (!hon[i]) { unplaced++; continue; }
+        int x = hx[i], y = hy[i];
         bool g = hop_guess(&f->hop[i]);
         dot(f_layer, x, y, 14, C_ACC, g);
         char cd[12]; hexs(cd, sizeof cd, f->hop[i].code, code_hs(&f->hop[i])); if (g) strcat(cd, "?");
         lv_area_t r = { x + 8, y - 21, x + 10 + 8 * (int)strlen(cd), y - 5 };
         bool clash = nlab >= 24;
         for (int k = 0; k < nlab && !clash; k++) clash = r.x1 <= lab[k].x2 && r.x2 >= lab[k].x1 && r.y1 <= lab[k].y2 && r.y2 >= lab[k].y1;
+        for (int k = 0; k < nh && !clash; k++) clash = k != i && hon[k] && r.x1 <= hx[k] + 7 && r.x2 >= hx[k] - 7 && r.y1 <= hy[k] + 7 && r.y2 >= hy[k] - 7;
         if (clash) continue;
         lab[nlab++] = r;
-        lv_obj_t *t = text(f_layer, &hx_mono12, g ? C_SOFT : C_TEXT, x + 10, y - 20, cd);
-        lv_obj_set_style_bg_color(t, C_CARD, 0); lv_obj_set_style_bg_opa(t, LV_OPA_70, 0);   // readable over lines
+        lv_obj_t *t = map_label(x + 8, y - 20, cd, g ? C_SOFT : C_TEXT);
         if (nlo < 24) labo[nlo++] = t;
     }
-    for (int i = 0; i < nlo; i++) lv_obj_move_foreground(labo[i]);              // a later dot never hides a code
-    if (org.ok && !F.mine) { int x, y; proj(&pj, org.la, org.lo, &x, &y); dot(f_layer, x, y, 18, C_MINE, true); text(f_layer, &hx_mono12, C_TEXT, x + 14, y - 6, "FROM"); }
-    if (me.ok) { int x, y; proj(&pj, me.la, me.lo, &x, &y); dot(f_layer, x, y, 18, C_TEXT, false); text(f_layer, &hx_mono12, C_TEXT, x + 14, y - 6, "YOU"); }
+    if (org.ok && !F.mine) { int x, y; proj(&pj, org.la, org.lo, &x, &y); dot(f_layer, x, y, 18, C_MINE, true); lv_obj_t *t = map_label(x + 12, y - 6, "FROM", C_TEXT); if (nlo < 24) labo[nlo++] = t; }
+    if (me.ok) { int x, y; proj(&pj, me.la, me.lo, &x, &y); dot(f_layer, x, y, 18, C_TEXT, false); lv_obj_t *t = map_label(x + 12, y - 6, "YOU", C_TEXT); if (nlo < 24) labo[nlo++] = t; }
+    // names go right above the lines (the first ns children) and under every dot: a line never crosses a name, and a
+    // name's patch never hides a dot
+    for (int i = 0; i < nlo; i++) lv_obj_move_to_index(labo[i], ns);
     if (!n) text(f_layer, &hx_f16, C_MUTE, 120, 170, "No positions known: nothing to place on the map.");
     // scale bar: a round distance about 100 px long (miles per pixel from the projection)
     double mpp = 69.05 / pj.s, want = 100 * mpp, p10 = pow(10, floor(log10(want))), nice = p10;
@@ -650,7 +661,7 @@ static struct {
     pt_t at;                                      // another node's place when picked (server search or contact)
 } T;
 static bool t_other;                              // left card shows "Another node"
-static lv_obj_t *t_mode[2], *t_selfp, *t_othp, *t_send, *t_wait, *t_last1, *t_last2, *t_field, *t_olist, *t_ohead;
+static lv_obj_t *t_mode[2], *t_selfp, *t_othp, *t_send, *t_wait, *t_last1, *t_last2, *t_field, *t_olist, *t_ohead, *t_ohint;
 static lv_obj_t *t_bar, *t_vhead, *t_vtitle, *t_k[4], *t_kv[4], *t_kw[4], *t_tiph, *t_tips, *t_dh, *t_dlist, *t_stop, *t_foot;
 
 // The verdict's input from what came back, as Scope's follow() counts it: the first repeaters, plus the observers
@@ -791,9 +802,11 @@ static void other_start(const char *key64, const char *name, const uint8_t *pub6
     verdict_draw();
 }
 static void olist_contacts(void);
+static void ohint(const char *m) { if (m) set_text_if(t_ohint, m); show_if(t_ohint, m != NULL); }
 static void node_pick_cb(lv_event_t *e) {
     intptr_t i = (intptr_t)lv_event_get_user_data(e);
     if (!P) return;
+    ohint(NULL);
     if (i < 100) { if (i >= 0 && i < P->nn) { const rx_node_t *nd = &P->nodes[i]; other_start(nd->key, nd->name, NULL, mk_pt(nd->placed, nd->lat, nd->lon)); } }
     else if (i - 100 < P->npoc) { hx_contact_t c = P->poc[i - 100]; other_start(NULL, c.name, c.pub, contact_pt(&c)); }
 }
@@ -801,9 +814,11 @@ static void olist_draw(void);
 static void find_cb(lv_event_t *) {
     kb_hide();
     char c[32]; rg_text(c, sizeof c, lv_textarea_get_text(t_field));
-    if (strlen(c) < 2) { toast("Type at least 2 letters of its name, or the start of its key"); return; }
-    if (!srv_ok()) { toast("Finding a node by name needs a server: pick one of your contacts instead"); return; }
+    // said right under the box, not in a toast over the tab row; it goes when the text changes
+    if (strlen(c) < 2) { ohint("Type at least 2 letters, or the start of its key"); return; }
+    if (!srv_ok()) { ohint("Finding by name needs a server: pick a contact"); return; }
     if (!P) return;
+    ohint(NULL);
     snprintf(g_ask_q, sizeof g_ask_q, "%s", c); P->nn = 0; ask(1, RX_Q_FIND);
     olist_draw();
 }
@@ -1008,7 +1023,7 @@ static void test_result(void) {                   // a server answer for the Tes
     }
 }
 static void test_draw(void) { test_left(); if (t_other) olist_draw(); verdict_draw(); }
-static void mode_cb(lv_event_t *e) { kb_hide(); t_other = (intptr_t)lv_event_get_user_data(e) != 0; test_draw(); }
+static void mode_cb(lv_event_t *e) { kb_hide(); ohint(NULL); t_other = (intptr_t)lv_event_get_user_data(e) != 0; test_draw(); }
 static void build_test(lv_obj_t *b) {
     lv_obj_t *l = hud_card(b, 20, 0, 384, 458, "WHICH NODE", true);
     t_mode[0] = button(l, 0, 32, 176, 46, "This console", mode_cb, (void *)0, false);
@@ -1027,6 +1042,10 @@ static void build_test(lv_obj_t *b) {
     button(t_othp, 258, 0, 106, 48, "Find", find_cb, NULL, false);
     t_ohead = hud_label(t_othp, 0, 60, "");
     t_olist = vlist(t_othp, 0, 86, 364, 260);
+    t_ohint = text(t_othp, &hx_f14, C_WARN, 0, 58, ""); lv_obj_set_size(t_ohint, 364, 24); lv_label_set_long_mode(t_ohint, LV_LABEL_LONG_MODE_DOTS);
+    lv_obj_set_style_bg_color(t_ohint, C_CARD, 0); lv_obj_set_style_bg_opa(t_ohint, LV_OPA_COVER, 0);   // covers the list's title
+    lv_obj_add_flag(t_ohint, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_event_cb(t_field, [](lv_event_t *) { ohint(NULL); }, LV_EVENT_VALUE_CHANGED, NULL);
     lv_obj_add_flag(t_othp, LV_OBJ_FLAG_HIDDEN);
 
     lv_obj_t *v = hud_card(b, 414, 0, 590, 458, NULL, true); lv_obj_set_style_pad_all(v, 0, 0);
@@ -1521,6 +1540,7 @@ static void reachpg_close(void) {
     for (int i = 0; i < 2; i++) lv_obj_clean(h_list[i]);
     lv_obj_clean(s_list); lv_obj_clean(tr_rows); lv_obj_clean(tr_plist);
     lv_obj_add_flag(f_pick, LV_OBJ_FLAG_HIDDEN); lv_obj_add_flag(tr_pick, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(t_ohint, LV_OBJ_FLAG_HIDDEN);
     memset(&T, 0, sizeof T); t_other = false; F.got = F.nf = false; g_want = RX_Q_NONE; g_owner = -1; h_asked_links = h_links_answered = false; g_ask_q[0] = 0;   // TQ stays: a trace out is followed on when the page opens again
     heap_caps_free(P); P = NULL;
 }
