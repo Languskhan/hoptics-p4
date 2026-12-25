@@ -186,7 +186,7 @@ static void my_key(uint8_t k[32]) { hx_node_pubkey(k); }
 
 // ---------------- server requests ----------------
 // One request at a time; the newest ask replaces a queued one. The tab that asked last owns the BUSY/ERROR state.
-// An ask the server side can't take yet (busy, back-off, within 2 s of the last) is kept and tried again by the poll.
+// An ask the server side refuses (page closed, no server, or in back-off after failures) is kept and tried again by the poll.
 static int g_owner = -1, g_want;                  // g_want: RX_Q_* still to send
 static uint8_t g_ask_hash[8]; static char g_ask_key[RX_KEY_HEX + 1], g_ask_q[32];
 static uint32_t g_seq, g_res_ms, g_try_ms, g_sent_v, g_sent_ms;
