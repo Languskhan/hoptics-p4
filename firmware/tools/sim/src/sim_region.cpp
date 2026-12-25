@@ -51,5 +51,5 @@ extern "C" void region_get_status(rg_status_t *o) {
 }
 extern "C" uint32_t region_version(void) { return ST.version; }
 extern "C" bool region_get(rg_snap_t *o) { if (have) *o = S; return have; }
-extern "C" void region_get_cfg(char *u, size_t un, char *c, size_t cn) { bool off = mode() == 5; snprintf(u, un, "%s", off ? "" : RG_SACMESH_URL); snprintf(c, cn, "%s", off ? "" : RG_SACMESH_CODE); }
+extern "C" void region_get_cfg(char *u, size_t un, char *c, size_t cn) { bool off = mode() == 5; snprintf(u, un, "%s", off ? "" : "https://live.sacmesh.org"); snprintf(c, cn, "%s", off ? "" : "SMF"); }   // sample source (the firmware has none)
 extern "C" bool region_set_cfg(const char *u, const char *c, char *e, size_t en) { char x[RG_URL_MAX + 1], y[16]; if (!rg_url_ok(u, x, sizeof x)) { snprintf(e, en, "Address must be https://host.name (no login, query or ..)"); return false; } if (!rg_code_ok(c, y, sizeof y)) { snprintf(e, en, "Region code: 2-12 letters or digits, like SMF"); return false; } return true; }
