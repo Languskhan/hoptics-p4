@@ -48,10 +48,12 @@ static inline double rx_km(double la1, double lo1, double la2, double lo2) {
 }
 static inline double rx_km_to_mi(double km) { return km * 0.621371; }
 // "12.3 mi" / "41 mi" (km: "8.2 km" / "41 km"), the same steps as Scope's dist(); plus = cut: "41+ mi".
+// Rounded down, never up: it is the least it got (41.9 mi shows "41+ mi", not "42+").
 static inline void rx_dist(char *out, size_t n, double km, bool miles, bool plus) {
     if (!out || !n) return;
     if (!isfinite(km) || km < 0) { snprintf(out, n, "-"); return; }
     double v = miles ? rx_km_to_mi(km) : km; bool dec = miles ? km < 16 : km < 10;
+    v = dec ? floor(v * 10) / 10 : floor(v);
     snprintf(out, n, dec ? "%.1f%s %s" : "%.0f%s %s", v, plus ? "+" : "", miles ? "mi" : "km");
 }
 // A count that may have been cut: 5 -> "5", cut -> "5+".
@@ -225,7 +227,7 @@ static inline void rx_test_rec_set(rx_test_rec_t *r, const uint8_t key6[6], cons
     r->t = t;
     r->direct = (uint16_t)(l->direct > 9999 ? 9999 : l->direct); r->repeats = (uint16_t)(l->repeats > 9999 ? 9999 : l->repeats);
     r->observers = (uint16_t)(l->observers > 9999 ? 9999 : l->observers);
-    r->km_m = l->has_km ? (int32_t)(l->km > 20038 ? 20038000 : l->km * 1000 + 0.5) : -1;
+    r->km_m = l->has_km ? (int32_t)(l->km > 20038 ? 20038000 : l->km * 1000) : -1;   // metres, cut down (at least)
 }
 // 12 hex digits (CoreScope's key, any case) -> 6-byte prefix. false: not hex.
 static inline bool rx_hex_key6(const char *hex, uint8_t out[6]) {
