@@ -5,6 +5,11 @@
 // "placed" ones with NaN / infinite / out-of-range coordinates the page must leave off the map, 8 as 0 but the observer
 // that hears directly stands right next to this console, 9 every ask refused for now (as in a back-off), the last
 // answer kept. "rxbump" bumps seq with nothing new (as the real side does when it refreshes the host line). Asks are refused like the real one: page closed, no server, busy, back-off, within 2 s.
+// "set rxlate N" (N ms, 0 off): the server side learns the server and Wi-Fi only when the feed task runs, as it would
+// on the device if reach_set_open() didn't read them itself (the feed has a lower priority than the UI, so it runs
+// after the page has drawn): until N ms after open reach_get() says host "" / IDLE. Then the feed "runs" every second
+// like region_task: Wi-Fi comes from "set wifi" (NOWIFI while down, a waiting ask kept and run once it's back), and
+// an ask wakes it at once. With N = 1 the feed first runs at the page's first poll.
 #include <string.h>
 #include <stdio.h>
 #include "sim.h"
@@ -14,9 +19,12 @@ static rx_result_t R; static bool s_open; static uint32_t s_seq = 1, s_ask_ms, s
 static uint8_t s_hash[8]; static char s_key[RX_KEY_HEX + 1], s_q[32];
 static uint32_t s_adv_first;                       // when the tested node's adverts were first asked for
 static int s_asks[8];                              // asks taken per kind, for expect_asks
+// rxlate: when the feed task runs next, whether it has run since open, an ask held while Wi-Fi is down
+static uint32_t s_feed_at; static bool s_fed, s_qwait;
 static uint32_t now32(void) { return (uint32_t)g_sim_ms; }
 static void bump(void) { s_seq++; R.seq = s_seq; }
 static int mode(void) { return g_knobs.rx; }
+static bool late(void) { return g_knobs.rxlate > 0; }
 
 extern "C" void hx_node_pubkey(uint8_t out[32]) { for (int i = 0; i < 32; i++) out[i] = (uint8_t)(0xA1 + i * 0x11); }
 
@@ -160,8 +168,11 @@ static void finish(void) {
 }
 static bool ask(int kind) {
     if (!s_open || mode() == 9) return false;
-    if (mode() == 1) { if (R.state != RX_ST_NOSERVER) { R.state = RX_ST_NOSERVER; R.host[0] = 0; bump(); } return false; }
-    if (mode() == 2) { if (R.state != RX_ST_NOWIFI) { R.state = RX_ST_NOWIFI; bump(); } return false; }
+    // rxlate: like the real ask, refused only with no server set; taken with Wi-Fi down (the feed holds it till it's back)
+    if (late() && mode() == 1) return false;
+    else if (late()) s_feed_at = now32();          // region_wake(): the feed runs at the next poll
+    else if (mode() == 1) { if (R.state != RX_ST_NOSERVER) { R.state = RX_ST_NOSERVER; R.host[0] = 0; bump(); } return false; }
+    else if (mode() == 2) { if (R.state != RX_ST_NOWIFI) { R.state = RX_ST_NOWIFI; bump(); } return false; }
     if (R.state == RX_ST_BUSY && mode() != 3) return false;
     if (now32() < s_err_until || (s_last_ask && now32() - s_last_ask < 2000)) return false;
     s_last_ask = now32(); s_ask_ms = now32();
@@ -169,11 +180,25 @@ static bool ask(int kind) {
     sim_note("reach ask kind %d", kind); s_asks[kind & 7]++;
     return true;
 }
+static void host(void);
+// rxlate: one run of the feed task's loop (reach_service's set_link): the host line, no server / no Wi-Fi, and a
+// waiting ask that starts once Wi-Fi is back (answered 1.2 s later).
+static void feed(void) {
+    s_fed = true; s_feed_at = now32() + 1000;
+    char was[sizeof R.host]; snprintf(was, sizeof was, "%s", R.host); uint8_t st = R.state;
+    host();
+    if (mode() == 1) R.state = RX_ST_NOSERVER;
+    else if (!g_knobs.wifi) { if (R.state != RX_ST_NOWIFI) { if (R.state == RX_ST_BUSY) s_qwait = true; R.state = RX_ST_NOWIFI; } }
+    else if (R.state == RX_ST_NOWIFI || R.state == RX_ST_NOSERVER) { R.state = s_qwait ? RX_ST_BUSY : RX_ST_IDLE; s_ask_ms = now32(); s_qwait = false; }
+    if (st != R.state || strcmp(was, R.host)) bump();
+}
 static void host(void) { snprintf(R.host, sizeof R.host, "%s", mode() == 1 ? "" : mode() == 6 ? "very-long-corescope-host-name.example-mesh.network" : "scope.example-mesh.net"); }
 extern "C" void reach_set_open(bool on) {
     sim_note("reach_set_open(%d)", on);
     s_open = on; host();
     R.state = mode() == 1 ? RX_ST_NOSERVER : mode() == 2 ? RX_ST_NOWIFI : on ? RX_ST_IDLE : RX_ST_CLOSED;
+    s_fed = s_qwait = false; s_feed_at = now32() + (uint32_t)g_knobs.rxlate;
+    if (late()) { R.host[0] = 0; R.state = on ? RX_ST_IDLE : RX_ST_CLOSED; }
     if (!on) s_err_until = 0;
     bump();
 }
@@ -188,7 +213,8 @@ extern "C" bool reach_ask_adverts(const char *k) {
 void sim_reach_bump(void) { bump(); }
 int sim_reach_asks(int kind) { int n = s_asks[kind & 7]; s_asks[kind & 7] = 0; return n; }
 extern "C" uint32_t reach_seq(void) {
+    if (late() && s_open && (int32_t)(now32() - s_feed_at) >= 0) feed();
     finish();                                      // wait_s is the back-off at the time of the answer (the page ages it)
     return s_seq;
 }
-extern "C" bool reach_get(rx_result_t *out) { reach_seq(); if (!s_open) return false; host(); *out = R; out->seq = s_seq; return true; }
+extern "C" bool reach_get(rx_result_t *out) { reach_seq(); if (!s_open) return false; if (!late() || s_fed) host(); *out = R; out->seq = s_seq; return true; }

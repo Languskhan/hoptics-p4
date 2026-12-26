@@ -1,0 +1,122 @@
+#@ themes 0
+# The server side learns the server and Wi-Fi late (set rxlate 1): as on the device if only the Region feed task
+# (priority 2, under the UI's 4 on the same core) set them, so the page's first copy says host "" / idle. Every way in
+# must still ask once the feed has run, show the server's answer, and ask again once only when Wi-Fi comes back.
+set rxlate 1
+# --- each tab opened straight from the rail / Map / Radio
+reachpg 0
+wait 1000
+expect_asks 1 1 1
+wait 2500
+expect_text Dashed = likely
+expect_text SERVER scope.example-mesh.net
+expect_asks 1 0 0
+shot late_follow
+tap 928 38
+reachpg 1
+wait 1000
+expect_asks 1 0 0
+expect_asks 4 0 0
+expect_no_text needs a server
+tap 306 197
+tap 155 256
+type Folsom
+tap 341 256
+expect_asks 3 1 1
+wait 2500
+expect_text FOUND ON THE SERVER
+shot late_test
+tap 928 38
+reachpg 2
+wait 1000
+expect_asks 2 1 1
+wait 2500
+expect_no_text Asking the server
+expect_no_text No server set
+expect_asks 2 0 0
+shot late_hears
+tap 928 38
+reachpg 3
+wait 1000
+expect_asks 1 0 0
+tap 500 245
+expect_tap click
+wait 600
+expect_asks 1 1 1
+wait 2500
+expect_text Dashed = likely
+tap 928 38
+reachpg 4
+wait 1000
+expect_asks 1 0 0
+expect_asks 2 0 0
+expect_text SERVER scope.example-mesh.net
+tap 130 98
+wait 600
+expect_asks 1 1 1
+wait 2500
+expect_text Dashed = likely
+tap 928 38
+# --- from a packet's details: Follow in Reach (button, then the call itself)
+reach 0
+tap 802 446
+expect_tap click
+wait 1000
+expect_asks 1 1 1
+wait 2500
+expect_text WHO HEARD IT
+shot late_from_details
+tap 928 38
+reachfollow 2
+wait 1000
+expect_asks 1 1 1
+wait 2500
+expect_no_text Asking scope
+tap 928 38
+# --- Wi-Fi down at open: says so, asks nothing; once it's back Follow asks once and shows the answer
+set wifi 0
+reachpg 0
+wait 1500
+expect_text No Wi-Fi: only what this console heard
+expect_text NO WI-FI
+expect_asks 1 0 0
+# (a direct packet: its hop count is the route still ahead, so nothing was cut from the list)
+expect_text PATH
+expect_no_text the list was cut
+shot late_nowifi
+set wifi 1
+wait 1500
+expect_asks 1 1 1
+wait 2500
+expect_text Dashed = likely
+wait 3000
+expect_asks 1 0 0
+tap 928 38
+# --- Wi-Fi drops after Follow asked: the ask is held, answered once it's back, never asked twice
+reachpg 0
+wait 700
+set wifi 0
+wait 1200
+expect_text No Wi-Fi
+set wifi 1
+wait 3500
+expect_text Dashed = likely
+expect_asks 1 1 1
+wait 3000
+expect_asks 1 0 0
+tap 928 38
+# --- Test > Another node, a contact: only this console listens, so "Nobody heard it" never says no server is set,
+# nor that the server's observers could have shown up
+reachpg 1
+wait 1000
+tap 306 197
+tap 200 342
+expect_text Only this console listens for a contact
+wait 122000
+expect_text Nobody heard it
+expect_text The server wasn't asked
+expect_no_text No server is set
+expect_no_text observers on your chosen server
+shot late_contact_test
+tap 928 38
+set rxlate 0

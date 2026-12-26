@@ -228,6 +228,7 @@ static bool run_line(char *line, int ln) {
         else if (!strcmp(a1, "ft")) g_knobs.ft = x; else if (!strcmp(a1, "rs")) g_knobs.rs = x;
         else if (!strcmp(a1, "busy")) g_knobs.busy = x;
         else if (!strcmp(a1, "rx")) g_knobs.rx = x; else if (!strcmp(a1, "rxsent")) g_knobs.rxsent = x;
+        else if (!strcmp(a1, "rxlate")) g_knobs.rxlate = x;
         else { printf("ERROR line %d: unknown knob '%s'\n", ln, a1); return false; }
         run_ms(300);
     } else if (!strcmp(cmd, "rxbump")) { sim_reach_bump(); run_ms(600);
