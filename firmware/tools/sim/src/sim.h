@@ -19,6 +19,7 @@ void sim_inject_msg(bool dm, const char *from, const char *text);   // incoming 
 const hx_pkt_t *sim_packet(int i);        // i-th newest packet now visible to the UI (NULL if none)
 const hx_contact_t *sim_contact(int i);   // i-th contact (NULL past the end)
 int sim_contact_find(const char *name_part);
+void sim_heard_advert(int contact, int hops, bool other);   // its advert heard here (packet log + last heard); other: another node's too
 // Reach stand-ins (sim_reach.cpp). rx: 0 server answers, 1 no server set, 2 no Wi-Fi, 3 loading forever,
 // 4 error + back-off, 5 empty answers, 6 hostile (longest names, odd characters, every list full and cut).
 // rxsent: sent log 0 normal, 1 empty, 2 full and hostile. rxlate: ms after open before the server side knows the

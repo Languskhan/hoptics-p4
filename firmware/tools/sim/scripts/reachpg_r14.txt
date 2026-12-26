@@ -1,0 +1,33 @@
+#@ themes 0
+# Test a node > a contact, no server: its advert heard here. The packet log doesn't say whose an advert is, so the
+# copy used is the one with its hash when known, else the only advert of the last 20 s: the copy with the fewest
+# hops (a repeat heard last doesn't hide that it was heard straight from it). With another node's advert there too
+# it is "heard it", not counted as heard directly (never someone else's signal).
+set rx 1
+reachpg 1
+tap 306 197
+expect_text OR PICK ONE OF YOUR CONTACTS
+tap 200 342
+wait 1500
+expect_text Listening for its advert
+heardadv Sutter 0
+wait 7000
+expect_text Getting out, barely
+expect_no_text This console (heard it)
+expect_no_text through repeaters
+shot rx14_heard_direct
+tap 200 342
+wait 1500
+heardadv Sutter 2
+wait 7000
+expect_text Getting out, barely
+expect_no_text through repeaters
+shot rx14_heard_repeat_last
+tap 200 342
+wait 1500
+heardadv Sutter 0 other
+wait 7000
+expect_text This console (heard it)
+expect_text Heard, but not directly by anyone we can name
+shot rx14_heard_unsure
+tap 928 38
