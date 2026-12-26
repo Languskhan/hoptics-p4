@@ -33,7 +33,10 @@ const HxReach = (() => {
   // more than one is a guess (the nearest); one that fits none keeps its code as its name.
   function lastHops(codes, nodes) {
     const out = [];
-    for (const [c] of [...codes].sort((a, b) => b[1] - a[1])) {
+    // one repeater can hand packets over under short and long codes: a short one counts for the only longer one it starts
+    const all = [...codes.keys()], ends = all.filter((c) => !all.some((x) => x !== c && x.startsWith(c))), sum = new Map();
+    for (const [c, n] of codes) { const m = ends.filter((x) => x.startsWith(c)), k = m.length === 1 ? m[0] : c; if (m.length < 2) sum.set(k, (sum.get(k) || 0) + n); }
+    for (const [c] of [...sum].sort((a, b) => b[1] - a[1])) {
       const fit = nodes.filter((n) => n.key.toUpperCase().startsWith(c)), n = fit.find((x) => x.heard) || fit[0] || { key: c, name: '', lat: null, lon: null };
       if (!out.some((o) => o.key === n.key)) out.push(fit.length > 1 ? { ...n, guess: true } : n);
     }
@@ -215,6 +218,7 @@ const HxReach = (() => {
        server()        the server's host, '' when none is set;   setServer(host)  Promise, or null when it is set elsewhere
        ask(kind, value, days)  Promise of the server's JSON; null for "not found"; throws with a plain reason
        advert()        Promise: send one flood advert (null: this radio can't from here)
+       last(packet)    optional and quick: the code (upper case) of the repeater a heard packet came from, or ''
        trace(codes)    Promise of { snr: [dB heard by each repeater on the way], back } or null for no answer; codes: 1-byte hex
        card            class names for a card on this dashboard */
   function mount(root, A) {
@@ -289,6 +293,7 @@ const HxReach = (() => {
     function build(pk, local, origin) {
       const me = ME(), mine = (o) => o === 'ME' || (me.key.length >= 12 && o === me.key.slice(0, 12));
       const self = origin && origin.key && me.key.length >= 8 && origin.key.toUpperCase().startsWith(me.key.slice(0, 8));
+      if (self && !placed(origin)) origin = { ...origin, lat: me.lat, lon: me.lon }; // its adverts carry no location, but this page knows it
       const f = follow({ reports: [...(pk?.reports || []), ...local].map((r) => (mine(r.o) ? { ...r, o: 'ME' } : r)), look, seen: (o) => (o === 'ME' ? me : observers?.get(o) || null), me: me.key, at: me, origin });
       if (pk || self) f.observers = f.observers.filter((o) => o.key !== 'ME');
       if (self) f.direct = f.direct.filter((d) => d.name !== me.name);
@@ -334,10 +339,10 @@ const HxReach = (() => {
         if (hot) { const q = [...(start0 && !sel.via ? [P(start0)] : []), ...hot.map((c, i) => [f.by.get(c), i + 1]).filter(([n, d]) => n && placed(n) && time >= d).map(([n]) => P(n))]; if (time >= hot.length + 0.4 && placed(sel)) q.push(P(sel)); g.beginPath(); q.forEach((p, i) => (i ? g.lineTo(...p) : g.moveTo(...p))); g.strokeStyle = C.ht; g.lineWidth = 3; g.stroke(); }
         if (placed(ref)) { const m = P(ref); g.beginPath(); g.arc(...m, 6, 0, 7); g.fillStyle = C.ink; g.fill(); g.beginPath(); g.arc(...m, 12, 0, 7); g.strokeStyle = C.ink; g.lineWidth = 1.6; g.stroke(); lab(ref.name, [m[0] + 5, m[1]], C.ink); }
         if (start0 && (!placed(ref) || kmBetween(ref, start0) > 0.05)) { const m = P(start0); g.beginPath(); g.arc(...m, 6, 0, 7); g.strokeStyle = C.ht; g.lineWidth = 2; g.stroke(); lab(start0.name || 'Sender', m, C.ht); }
-        for (const o of f.observers) { if (!placed(o) || time < o.path.length + 0.9) continue; const p = P(o), s = o === sel ? 7 : 5; g.save(); g.translate(...p); g.rotate(Math.PI / 4); g.fillStyle = o === sel ? C.ht : C.ob; g.fillRect(-s, -s, 2 * s, 2 * s); g.restore(); lab(o.name, p, o === sel ? C.ht : C.ink); }
+        for (const o of f.observers) { if (!placed(o) || time < o.path.length + 0.9) continue; const p = P(o), s = o === sel ? 7 : 5; g.save(); g.translate(...p); g.rotate(Math.PI / 4); g.fillStyle = o === sel ? C.ht : C.ob; g.fillRect(-s, -s, 2 * s, 2 * s); g.restore(); if (o.key !== 'ME' || !placed(ref)) lab(o.name, p, o === sel ? C.ht : C.ink); }
         for (const n of f.hops) { if (n.me || !placed(n) || time < n.d) continue; const p = P(n); g.beginPath(); g.arc(...p, 4, 0, 7); g.fillStyle = hot && hot.includes(n.code) ? C.ht : C.c1; g.fill(); if (!f.observers.some((o) => o.name === n.name && time >= o.path.length + 0.9)) lab(n.name + (n.guess ? ' ?' : ''), p, C.mu); }
         const ob = f.observers.filter((o) => time >= o.path.length + 0.9), hp = f.hops.filter((n) => time >= n.d && !n.me), base = start0 || ref, far = Math.max(0, ...ob.map((o) => o.km || 0), ...hp.filter((n) => !n.guess).map((n) => kmBetween(base, n) || 0));
-        nums.replaceChildren(...[[hp.length, f.mine ? 'other repeaters' : 'repeaters'], [ob.length, 'observers'], [far ? Math.round(mi ? far * 0.621371 : far) : '–', `${mi ? 'miles' : 'km'}, farthest`], [Math.max(0, ...f.hops.filter((n) => time >= n.d).map((n) => n.d)), 'hops']].map(([b, s]) => el('div', null, el('b', { text: String(b) }), el('span', { text: s }))));
+        nums.replaceChildren(...[[hp.length, `${f.mine ? 'other ' : ''}${hp.length === 1 ? 'repeater' : 'repeaters'}`], [ob.length, ob.length === 1 ? 'observer' : 'observers'], [far ? Math.round(mi ? far * 0.621371 : far) : '–', `${mi ? 'miles' : 'km'}, farthest`], [Math.max(0, ...f.hops.filter((n) => time >= n.d).map((n) => n.d)), 'hops']].map(([b, s]) => el('div', null, el('b', { text: String(b) }), el('span', { text: s }))));
         range.value = (time / last) * 1000; play.textContent = on ? 'Pause' : time >= last ? 'Replay' : 'Play';
       }
       const tick = (t) => { if (!on || dead) return; time = Math.min(last, time + Math.min(0.05, (t - prev) / 1000) * Math.max(1.15, last / 14)); prev = t; if (time >= last) on = false; draw(); if (on) requestAnimationFrame(tick); };
@@ -403,7 +408,7 @@ const HxReach = (() => {
         const head = (t) => el('div', { class: 'rw', style: 'justify-content:space-between' }, el('h3', { text: t }), el('span', { class: 'mu', text: hash.toUpperCase() }));
         const local = await localReports(hash8 || hash.slice(0, 8)), first = A.packets().find((p) => p.tx && p.hash8 === (hash8 || hash.slice(0, 8))), sent = first && (await bytes(first)), m = ME();
         const own = sent && sent.hash === hash && !sent.path.length ? { name: m.name, key: m.key, lat: m.lat, lon: m.lon } : null;
-        const put = (pk, note) => { if (ok()) { const o = own || pk?.origin || null, t = pk ? pk.type : type, w = pk?.at || at; const f = build(pk, local, o); view.replaceChildren(head(typeName(t) + (w ? `, ${ago(w)}` : '')), note ? el('p', { class: 'mu', text: note }) : '', f.hops.length || f.observers.length ? stage(f, ME()) : el('p', { text: 'Nobody was seen passing this one on yet. That is normal, and it doesn\'t mean it was lost.' }), el('p', { class: 'mu', text: `Every number is the least it did.${f.hops.some((n) => n.guess) ? ' A dashed line or box is a likely guess: that short code fits more than one repeater.' : ''}` })); } };
+        const put = (pk, note) => { if (ok()) { const o = own || pk?.origin || null, t = pk ? pk.type : type, w = pk?.at || at; const f = build(pk, local, o); view.replaceChildren(head(typeName(t) + (w ? `, ${ago(w)}` : '')), note ? el('p', { class: 'mu', text: note }) : '', f.hops.length || f.observers.length ? stage(f, ME()) : el('p', { text: 'Nobody was seen passing this one on yet. That is normal, and it doesn\'t mean it was lost.' }), el('p', { class: 'mu', text: `It may have gone farther: this counts only what was reported.${f.hops.some((n) => n.guess) ? ' A dashed line or box is a likely guess: that short code fits more than one repeater.' : ''}` })); } };
         if (!A.server()) return put(null, 'No server is set, so this shows only what this radio heard. A server adds the full trip.');
         if (local.length) put(null, `Asking ${A.server()} for the rest of the trip. Until it answers, this is only what this radio heard.`);
         else view.replaceChildren(head('Looking it up…'), el('p', { class: 'mu', text: `Asking ${A.server()}. A busy server can take a while.` }));
@@ -491,15 +496,15 @@ const HxReach = (() => {
         const my = ++mark, ok = () => live() && my === mark; out.replaceChildren();
         if (!A.server()) { msg.textContent = 'This needs a server. Pick one at the top.'; return; }
         try {
-          if (t) { msg.textContent = 'Looking for it…'; const r = await ask('find', t), all = rows(isObj(r) && r.nodes, 200).map(parseNode).filter(Boolean); t = all.find((n) => n.name.toLowerCase() === t.toLowerCase() || n.key.startsWith(t.toLowerCase())) || all[0]; if (!ok()) return; if (!t) { msg.textContent = 'The server doesn\'t know that node.'; return; } } else { const m = ME(); t = { name: m.name, key: m.key.toLowerCase(), lat: m.lat, lon: m.lon }; }
+          if (t) { msg.textContent = 'Looking for it…'; const r = await askIf(ok, 'find', t), all = rows(isObj(r) && r.nodes, 200).map(parseNode).filter(Boolean); t = all.find((n) => n.name.toLowerCase() === t.toLowerCase() || n.key.startsWith(t.toLowerCase())) || all[0]; if (!ok()) return; if (!t) { msg.textContent = 'The server doesn\'t know that node.'; return; } } else { const m = ME(); t = { name: m.name, key: m.key.toLowerCase(), lat: m.lat, lon: m.lon }; }
           if (!KEY.test(t.key)) { msg.textContent = 'This radio\'s full key isn\'t known yet. Reload the page and try again.'; return; }
           msg.textContent = `Adding up 3 days for ${t.name}. A busy server can take up to a minute.`;
           let days = 3, r;
-          try { r = await ask('links', t.key, 3); } catch { if (!ok()) return; days = 1; r = await ask('links', t.key, 1); }
+          try { r = await askIf(ok, 'links', t.key, 3); } catch { if (!ok()) return; days = 1; r = await askIf(ok, 'links', t.key, 1); }
           if (!ok()) return;
           const L = r && parseLinks(r);
           if (!L) { msg.textContent = r === null ? `The server doesn't know ${t.name} yet.` : 'The server\'s reply wasn\'t understood.'; return; }
-          msg.textContent = L.links.length ? '' : `The server has no direct links for ${t.name} in the last ${days === 1 ? 'day' : `${days} days`}.`; if (L.links.length) paint(L, t, days);
+          msg.textContent = L.links.length ? '' : `The server has no direct links for ${t.name} in the last ${days === 1 ? 'day' : `${days} days`}. That is usual for one that doesn't repeat packets: Test a node shows who hears it.`; if (L.links.length) paint(L, t, days);
         } catch (e) { if (ok()) msg.textContent = `That didn't work: ${e.message}`; }
       };
       function paint(L, t, days) {
@@ -527,18 +532,20 @@ const HxReach = (() => {
     function traceTab(body, live) {
       let way = [], busy = false;
       const me = ME(), all = A.nodes().filter((n) => n.repeater && n.key.length >= 2).sort((a, b) => (kmBetween(me, a) ?? 1e9) - (kmBetween(me, b) ?? 1e9)), nm = (n) => (txt(n.name, 32) || n.key.slice(0, 4).toUpperCase()) + (n.guess ? ' ?' : '');
-      let reps = all.filter((n) => n.heard).slice(0, 40);
+      let reps = all.filter((n) => n.heard).slice(0, 40), near = -1;   // near: how many of them were heard directly; -1: not known yet
       // the last code on a packet's route is the repeater this radio heard it from: those come first, a trace has to start with one
       async function nearby() {
         const codes = new Map();
-        for (const p of A.packets().filter((q) => !q.tx && q.flood).slice(-30)) { const r = await bytes(p), c = r?.path[r.path.length - 1]; if (!live()) return; if (c && !r.cut && !me.key.startsWith(c)) codes.set(c, (codes.get(c) || 0) + 1); }
+        for (const p of A.packets().filter((q) => !q.tx && q.flood).slice(A.last ? -300 : -30)) { const r = A.last ? null : await bytes(p), c = A.last ? A.last(p) : r && !r.cut && r.path[r.path.length - 1]; if (!live()) return; if (c && !me.key.startsWith(c)) codes.set(c, (codes.get(c) || 0) + 1); }
         const first = lastHops(codes, all);
+        near = first.length;
         reps = [...first, ...reps.filter((n) => !first.some((f) => f.key === n.key))].slice(0, 40);
         way = way.map((n) => reps.find((r) => r.key === n.key)).filter(Boolean);
         paint();
       }
       const chips = el('div', { class: 'rw', style: 'margin:10px 0;max-height:300px;overflow:auto' }), say = el('p', { class: 'mu', 'aria-live': 'polite' }), legs = el('ul'), send = el('button', { class: 'go', type: 'button', text: 'Send one trace' });
-      const paint = () => { chips.replaceChildren(...reps.map((n) => { const i = way.indexOf(n); return el('button', { type: 'button', 'aria-pressed': i >= 0, text: (i >= 0 ? `${i + 1}. ` : '') + nm(n), onclick: () => { if (busy) return; if (i >= 0) way.splice(i, 1); else if (way.length < 6) way.push(n); paint(); } }); })); send.disabled = busy || !way.length; if (!busy) say.textContent = way.length ? `You, ${way.map(nm).join(', ')}, and back.` : reps.length ? 'Pick a repeater to begin.' : 'No repeater has been heard yet.'; };
+      const paint = () => { const chip = (n) => { const i = way.indexOf(n); return el('button', { type: 'button', 'aria-pressed': i >= 0, text: (i >= 0 ? `${i + 1}. ` : '') + nm(n), onclick: () => { if (busy) return; if (i >= 0) way.splice(i, 1); else if (way.length < 6) way.push(n); paint(); } }); }, part = (t, l) => (l.length ? [el('p', { class: 'mu', style: 'flex:1 0 100%;margin:4px 0 0', text: t }), ...l.map(chip)] : []);
+        chips.replaceChildren(...(near < 0 ? part('Finding out which ones this radio hears directly…', reps) : [...part('Heard directly: start with one of these', reps.slice(0, near)), ...part('Heard through others: only after one of the above', reps.slice(near))])); send.disabled = busy || !way.length; if (!busy) say.textContent = way.length ? `You, ${way.map(nm).join(', ')}, and back.` : reps.length ? 'Pick a repeater to begin.' : 'No repeater has been heard yet.'; };
       send.addEventListener('click', async () => {
         const w = [...way], stops = [...w, ...w.slice(0, -1).reverse()], sf = ME().sf; busy = true; paint(); legs.replaceChildren(); say.textContent = 'Sent. Waiting for it to come back…';
         try {
@@ -550,7 +557,7 @@ const HxReach = (() => {
           say.textContent = `It made the whole trip. Weakest step: ${low.toFixed(2)} dB, ${(low - SNR_LIMIT[sf]).toFixed(1)} dB above what SF${sf} can read.`;
         } catch (e) { busy = false; paint(); say.textContent = `That didn't work: ${e.message}`; }
       });
-      body.append(el('div', { class: 'h' }, el('div', { class: card + ' hxc' }, el('h3', { text: 'Trace a route' }), el('p', { class: 'mu', text: 'Pick up to 6 repeaters in order. One small packet goes out along them and back. Start with one near the front of the list: those were heard directly.' }), chips, el('div', { class: 'rw' }, send, el('button', { type: 'button', text: 'Clear', onclick: () => { if (!busy) { way = []; legs.replaceChildren(); paint(); } } }))), el('div', { class: card + ' hxc' }, el('h3', { text: 'Signal at every step' }), say, legs))); paint(); nearby();
+      body.append(el('div', { class: 'h' }, el('div', { class: card + ' hxc' }, el('h3', { text: 'Trace a route' }), el('p', { class: 'mu', text: 'Pick up to 6 repeaters in order. One small packet goes out along them and back.' }), chips, el('div', { class: 'rw' }, send, el('button', { type: 'button', text: 'Clear', onclick: () => { if (!busy) { way = []; legs.replaceChildren(); paint(); } } }))), el('div', { class: card + ' hxc' }, el('h3', { text: 'Signal at every step' }), say, legs))); paint(); nearby();
     }
 
     // -------------------------------------------- the shell
