@@ -75,6 +75,7 @@ static void make_packet(uint32_t k, hx_pkt_t *p) {
     p->snr = p->tx ? 0 : (float)((int)((r >> 4) % 260) - 160) / 10.0f;        // -16 .. +10 dB
     p->rssi = p->tx ? 0 : -120.0f + (p->snr + 16) * 2.2f;
     p->path_len = 0;
+    for (int i = 0; i < 8; i++) p->hash[i] = (uint8_t)(rng(k * 31u + (uint32_t)i) >> 8);   // [RX] stands in for the packet hash
     for (int h = 0; h < p->hops && p->path_len + 2 <= (int)sizeof p->path; h++) {
         const hx_contact_t *c = &s_c[RPT[(r >> (h * 3)) % (sizeof RPT / sizeof RPT[0])]];
         p->path[p->path_len++] = c->pub[0]; p->path[p->path_len++] = c->pub[1];
@@ -201,8 +202,29 @@ extern "C" bool hx_cmd_remove_channel(const char *name) { sim_note("hx_cmd_remov
 extern "C" int hx_get_messages(hx_msg_t *out, int max, uint32_t since) {
     int n = 0; for (int i = 0; i < s_mn && n < max; i++) if (s_m[i].id > since) out[n++] = s_m[i]; return n;
 }
+// heardadv: adverts heard just now, newest first, ahead of the generated packets. While any is there the generated
+// adverts are left out of the log, so a script decides exactly which adverts the last 20 s hold.
+static hx_pkt_t s_inj[3]; static int s_ninj;
+static void inj(uint8_t seed, int hops) {           // appended: older than the ones before it
+    if (s_ninj >= 3) return;
+    hx_pkt_t *p = &s_inj[s_ninj++]; memset(p, 0, sizeof *p);
+    p->t_ms = now32(); p->ptype = 4; p->route = 1; p->hash_size = 2; p->hops = (uint8_t)hops; p->len = 110;
+    p->snr = hops ? -9.5f : 6.25f; p->rssi = -80;
+    for (int i = 0; i < 8; i++) p->hash[i] = (uint8_t)(seed * 37 + i * 11 + 1);
+}
+void sim_heard_advert(int c, int hops, bool other) {
+    if (c < 0 || c >= NFC) return;
+    s_ninj = 0;
+    if (hops) inj((uint8_t)c, hops);                // newest: a repeat of its advert
+    inj((uint8_t)c, 0);                             // its advert, heard straight from it
+    if (other) inj(200, 0);                         // another node's advert in the same 20 s
+    s_c[c].last_heard = now_unix(); s_contacts_v++;
+}
 extern "C" int hx_get_packets(hx_pkt_t *out, int max) {
-    int n = 0; const hx_pkt_t *p; while (n < max && (p = sim_packet(n))) out[n++] = *p; return n;
+    int n = 0; const hx_pkt_t *p;
+    for (int i = 0; i < s_ninj && n < max; i++) out[n++] = s_inj[i];
+    for (int k = 0; n < max && (p = sim_packet(k)); k++) if (!s_ninj || p->ptype != 4) out[n++] = *p;
+    return n;
 }
 extern "C" uint32_t hx_change_counter(void) { return pk_count() * 7 + s_msgs_v * 3 + s_contacts_v; }
 extern "C" uint32_t hx_msgs_version(void) { team_sim(); return s_msgs_v; }
@@ -228,7 +250,7 @@ extern "C" uint32_t hx_advert_wait_ms(bool) {
 }
 extern "C" void hx_cmd_advert(bool flood) {
     sim_note("hx_cmd_advert(flood=%d)", flood);
-    if (!hx_advert_wait_ms(flood)) { s_adv_ms = now32() ? now32() : 1; s_adv_gap = flood ? HX_ADV_FLOOD_GAP_MS : HX_ADV_ZH_GAP_MS; }
+    if (!hx_advert_wait_ms(flood)) { sim_reach_advert(flood); s_adv_ms = now32() ? now32() : 1; s_adv_gap = flood ? HX_ADV_FLOOD_GAP_MS : HX_ADV_ZH_GAP_MS; }
 }
 // blocked senders: the real list and rules (block_fmt.h); incoming fake messages are filtered like the mesh task does
 static hx_block_list_t s_block; static int s_block_exempt = -1;

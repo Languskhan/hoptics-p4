@@ -14,6 +14,10 @@ J=${IDF_PATH:?set IDF_PATH to your ESP-IDF folder}/components/json/cJSON
 gcc -std=c99 -g -fsanitize=address,undefined -fno-sanitize-recover=all -c $J/cJSON.c -o /tmp/hx_cjson.o
 g++ -std=c++17 -g -fsanitize=address,undefined -fno-sanitize-recover=all -Wall -Wextra -I$J -DFIXDIR=\"$PWD/fixtures\" region_test.cpp /tmp/hx_cjson.o -o /tmp/hx_region_test
 /tmp/hx_region_test
+# Reach server parsers (CoreScope packet, traces, resolve-hops, reach, search, adverts) incl. hostile replies
+T=$(mktemp /tmp/hx_reach_test.XXXXXX)
+g++ -std=c++17 -g -fsanitize=address,undefined -fno-sanitize-recover=all -Wall -Wextra -I$J -DFIXDIR=\"$PWD/fixtures\" reach_parse_test.cpp /tmp/hx_cjson.o -o "$T"
+"$T"; rc=$?; rm -f "$T"; [ $rc -eq 0 ] || exit $rc
 # [RS] repeater stats parser
 T=$(mktemp /tmp/hx_repstat_test.XXXXXX)
 g++ -std=c++17 -g -fsanitize=address,undefined -fno-sanitize-recover=all -Wall -Wextra repstat_test.cpp -o "$T"
@@ -80,4 +84,8 @@ g++ -std=c++17 -g -fsanitize=address,undefined -fno-sanitize-recover=all -Wall -
 # Blocked senders (match, merge, limit, saved blob against hostile input)
 T=$(mktemp /tmp/hx_block_test.XXXXXX)
 g++ -std=c++17 -g -fsanitize=address,undefined -fno-sanitize-recover=all -Wall -Wextra block_test.cpp -o "$T"
+"$T"; rc=$?; rm -f "$T"; [ $rc -eq 0 ] || exit $rc
+# Reach: Test verdict (cases from Scope's reachlib.js), distances, test store blob against damage, sent log ring and labels
+T=$(mktemp /tmp/hx_reach_test.XXXXXX)
+g++ -std=c++17 -g -fsanitize=address,undefined -fno-sanitize-recover=all -Wall -Wextra reach_calc_test.cpp -o "$T"
 "$T"; rc=$?; rm -f "$T"; [ $rc -eq 0 ] || exit $rc

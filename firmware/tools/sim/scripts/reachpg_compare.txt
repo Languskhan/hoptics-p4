@@ -1,0 +1,95 @@
+#@ themes 0 1
+# Test a node > compared with the last test of the same node. Before any test only the "No test yet" box shows. A
+# first test without the server (only this console listens), a note saved with it, a second test with the server
+# (can't compare: one test didn't ask the server, observers "-" for the local one), a third with the server stopped
+# early (worse: said in the head too, and why), a note, a fourth with the server (better, with the note).
+set rx 1
+reachpg 1
+expect_text No test of this node yet
+expect_no_text COMPARED WITH
+shot rxc_fresh
+tap 212 340
+expect_text Send one advert?
+tap 660 371
+wait 36000
+expect_text RESULT
+expect_text The first test of this node
+expect_no_text (picked up)
+expect_text you heard
+expect_text by default (the owner can change it)
+shot rxc_first
+tap 150 558
+type   Raised antenna 3 m (roof)
+shot rxc_typing
+tap 357 320
+expect_tap click
+expect_toast Note saved with this test
+shot rxc_noted
+wait 26000
+tap 928 38
+set rx 0
+reachpg 1
+wait 2500
+tap 212 340
+tap 660 371
+wait 23000
+tap 920 162
+wait 600
+expect_text Can't compare: one test didn't ask the server
+expect_text Raised antenna 3 m (roof)
+expect_no_text Better than last time
+shot rxc_cantcmp
+wait 40000
+tap 928 38
+reachpg 1
+wait 2500
+tap 212 340
+tap 660 371
+wait 3500
+tap 920 162
+wait 600
+expect_text Worse than last time
+expect_text worse than last time
+expect_no_text Nothing to fix
+shot rxc_worse
+tap 150 558
+type   Lowered it again
+tap 357 320
+expect_toast Note saved with this test
+wait 60000
+tap 928 38
+reachpg 1
+wait 2500
+tap 212 340
+tap 660 371
+wait 23000
+tap 920 162
+wait 600
+expect_text Better than last time
+expect_text Lowered it again
+shot rxc_better
+wait 40000
+tap 928 38
+set rx 1
+reachpg 1
+wait 2500
+expect_text Test again to compare
+shot rxc_reopen
+tap 306 197
+expect_no_text COMPARED WITH
+shot rxc_other_none
+tap 928 38
+# hostile server data: longest names, odd characters, every list full: rows cut, the map and advice stay in bounds
+set rx 6
+set rxsent 2
+wait 40000
+reachpg 1
+tap 212 340
+tap 660 371
+wait 20000
+tap 920 162
+wait 600
+expect_text RESULT
+expect_text not placed
+shot rxc_hostile_done
+tap 928 38

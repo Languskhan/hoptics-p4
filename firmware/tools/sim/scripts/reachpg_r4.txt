@@ -1,0 +1,75 @@
+#@ themes 0
+# Round 4 taps: a heard packet picked from the picker, a shared-code repeater in a trace, tab mashing, close in the
+# middle of a test, and nothing left behind after close (object count back to where it was; the trace route is kept
+# on purpose, so it is cleared first).
+set rx 1
+set rxsent 1
+reachpg 4
+tap 928 38
+objmark
+reachpg 0
+expect_text No packet picked
+# a packet this console only heard: Follow shows it as "heard here"
+tap 530 160
+expect_text HEARD RECENTLY
+tap 140 364
+expect_tap click
+expect_no_text PICK A PACKET
+expect_text heard here
+shot rx4_heard_pick
+# Trace: a repeater whose short code is shared can still be added; it is marked as a guess in the route
+tap 930 98
+tap 125 244
+expect_text could be either
+tap 400 457
+expect_tap click
+expect_no_text ADD A REPEATER
+expect_text back to YOU
+shot rx4_trace_shared
+tap 900 244
+expect_tap click
+wait 3000
+shot rx4_trace_shared_done
+# tab mashing: every tab twice quickly, then each shows its own content
+tap 130 98
+tap 348 98
+tap 561 98
+tap 761 98
+tap 930 98
+tap 761 98
+tap 561 98
+tap 348 98
+tap 130 98
+wait 300
+expect_text Pick packet
+tap 348 98
+expect_text WHICH NODE
+tap 561 98
+expect_text THEY HEAR YOU
+tap 761 98
+expect_text PICKED UP BY
+# close in the middle of a test: reopening shows no stale "Listening", and the advert wait still counts
+tap 348 98
+tap 212 340
+tap 660 371
+wait 1500
+expect_text Stop
+tap 928 38
+expect_page home
+reachpg 1
+expect_no_text Stop
+expect_text next advert allowed in
+shot rx4_test_reopen
+# Who hears you: asked nearby, then close and reopen: the once-a-minute wait is kept
+tap 561 98
+tap 899 560
+wait 1500
+tap 928 38
+reachpg 2
+expect_text Again in
+tap 930 98
+tap 285 244
+tap 928 38
+wait 500
+expect_objs_same
+close

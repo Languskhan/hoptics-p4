@@ -1,5 +1,5 @@
 idf_component_register(EMBED_FILES "fonts/emoji20.bin" "terrain/smf_dem.bin"
-                       SRCS "main.cpp" "diag.cpp" "lv_mem_psram.cpp" "node.cpp" "hw.cpp" "ui.cpp" "ui_chrome.cpp" "ui_home.cpp" "ui_radio.cpp" "ui_chat.cpp" "ui_fleet.cpp" "ui_alerts.cpp" "ui_settings.cpp" "theme.cpp" "hx_logo.c" "net.cpp" "web.cpp" "mqtt_obs.cpp" "map.cpp" "fonts.cpp" "fonts/hx_extra_14.c" "fonts/hx_extra_16.c" "fonts/hx_extra_18.c" "fonts/hx_extra_20.c" "fonts/hx_extra_24.c" "fonts/hx_extra_36.c" "fonts/hx_ox_14.c" "fonts/hx_ox_18.c" "fonts/hx_ox_24.c" "fonts/hx_ox_32.c" "fonts/hx_mono_12.c" "fonts/hx_mono_14.c" "fonts/hx_mono_16.c"
+                       SRCS "main.cpp" "diag.cpp" "lv_mem_psram.cpp" "node.cpp" "hw.cpp" "ui.cpp" "ui_chrome.cpp" "ui_home.cpp" "ui_radio.cpp" "ui_chat.cpp" "ui_fleet.cpp" "ui_alerts.cpp" "ui_settings.cpp" "theme.cpp" "hx_logo.c" "net.cpp" "web.cpp" "mqtt_obs.cpp" "map.cpp" "reach_net.cpp" "reach_store.cpp" "ui_reachpg.cpp" "fonts.cpp" "fonts/hx_extra_14.c" "fonts/hx_extra_16.c" "fonts/hx_extra_18.c" "fonts/hx_extra_20.c" "fonts/hx_extra_24.c" "fonts/hx_extra_36.c" "fonts/hx_ox_14.c" "fonts/hx_ox_18.c" "fonts/hx_ox_24.c" "fonts/hx_ox_32.c" "fonts/hx_mono_12.c" "fonts/hx_mono_14.c" "fonts/hx_mono_16.c"
                             "ui_reach.cpp"   # [B]
                             "region.cpp" "ui_region.cpp"   # [R]
                             "repstat.cpp" "ui_repstat.cpp"   # [RS]
@@ -15,3 +15,6 @@ idf_component_register(EMBED_FILES "fonts/emoji20.bin" "terrain/smf_dem.bin"
                                 esp_wifi esp_netif esp_event espressif__esp_hosted espressif__esp_wifi_remote
                                 esp_https_server esp_http_server app_update bootloader_support esp_app_format mbedtls mqtt json lwip esp_http_client fatfs sdmmc esp_driver_sdmmc vfs)
 target_compile_options(${COMPONENT_LIB} PRIVATE -Wno-reorder -Wno-class-memaccess)   # MeshCore headers
+# The Reach page is plain UI code that runs only on a tap or a 0.5 s poll, and Reach's server side waits on the network:
+# optimise both for size (about 22 KB and 5.7 KB less flash than -O2, same stack depth), nothing in them is hot.
+set_source_files_properties(ui_reachpg.cpp reach_net.cpp PROPERTIES COMPILE_OPTIONS "-Os")

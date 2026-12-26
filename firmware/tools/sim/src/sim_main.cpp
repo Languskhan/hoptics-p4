@@ -104,6 +104,9 @@ static void inspect_tree(lv_obj_t *o, const lv_point_t *p, int depth) {
            lv_obj_has_flag(o, LV_OBJ_FLAG_SCROLLABLE) ? " [scrollable]" : "");
     for (uint32_t i = 0; i < lv_obj_get_child_count(o); i++) inspect_tree(lv_obj_get_child(o, (int32_t)i), p, depth + 1);
 }
+// Every object on the screen and the top layer: repeated open/close or redraws must not make this grow.
+static uint32_t count_objs(lv_obj_t *o) { uint32_t n = 1; for (uint32_t i = 0; i < lv_obj_get_child_count(o); i++) n += count_objs(lv_obj_get_child(o, (int32_t)i)); return n; }
+static uint32_t s_objmark;
 static void inspect_at(int x, int y) {
     lv_point_t p = {x, y};
     inspect_tree(lv_screen_active(), &p, 0); inspect_tree(lv_layer_top(), &p, 0);
@@ -192,6 +195,13 @@ static bool run_line(char *line, int ln) {
         int i = sim_contact_find(r.c_str()); if (i < 0) { printf("ERROR line %d: no contact '%s'\n", ln, r.c_str()); return false; }
         ui_repstat_open(sim_contact(i)->pub, sim_contact(i)->name); run_ms(400);
     } else if (!strcmp(cmd, "fieldtest")) { ft_ui_open(); run_ms(400);
+    } else if (!strcmp(cmd, "reachpg")) { reachpg_open(atoi(rest)); run_ms(400);
+    } else if (!strcmp(cmd, "reachfollow")) {                        // "Follow in Reach" for the N-th newest packet
+        const hx_pkt_t *p = sim_packet(atoi(rest)); if (!p) { printf("ERROR line %d: no packet %s\n", ln, rest); return false; }
+        hx_pkt_t cp = *p; reachpg_follow_pkt(&cp); run_ms(400);
+    } else if (!strcmp(cmd, "heardadv") && sscanf(rest, "%255s %d %255s", a1, &x, a2) >= 2) {   // heardadv NAME HOPS [other]
+        int i = sim_contact_find(a1); if (i < 0) { printf("ERROR line %d: no contact '%s'\n", ln, a1); return false; }
+        sim_heard_advert(i, x, !strcmp(a2, "other")); run_ms(600);
     } else if (!strcmp(cmd, "nearby")) { ui_discover_open(); run_ms(400);
     } else if (!strcmp(cmd, "confirm")) {
         confirm("Restart now?", "The console restarts to apply the new theme. Messages and contacts are kept.", "Restart", sim_confirm_yes); run_ms(400);
@@ -220,8 +230,15 @@ static bool run_line(char *line, int ln) {
         else if (!strcmp(a1, "named")) g_knobs.named = x;
         else if (!strcmp(a1, "ft")) g_knobs.ft = x; else if (!strcmp(a1, "rs")) g_knobs.rs = x;
         else if (!strcmp(a1, "busy")) g_knobs.busy = x;
+        else if (!strcmp(a1, "rx")) g_knobs.rx = x; else if (!strcmp(a1, "rxsent")) g_knobs.rxsent = x;
+        else if (!strcmp(a1, "rxlate")) g_knobs.rxlate = x;
         else { printf("ERROR line %d: unknown knob '%s'\n", ln, a1); return false; }
         run_ms(300);
+    } else if (!strcmp(cmd, "rxbump")) { sim_reach_bump(); run_ms(600);
+    } else if (!strcmp(cmd, "expect_asks")) {                        // expect_asks KIND LO HI: server asks since the last check
+        int k = 0, lo = 0, hi = 0; sscanf(r.c_str(), "%d %d %d", &k, &lo, &hi);
+        int n = sim_reach_asks(k); bool ok = n >= lo && n <= hi;
+        printf("  %s: %d asks of kind %d (want %d..%d)\n", ok ? "PASS" : "FAIL", n, k, lo, hi); if (!ok) s_fail++;
     } else if (!strcmp(cmd, "expect_toast")) {
         bool ok = toast_visible() && strstr(lv_label_get_text(s_toast), r.c_str());
         printf("  %s: toast contains \"%s\" (toast: \"%s\")\n", ok ? "PASS" : "FAIL", r.c_str(), toast_visible() ? lv_label_get_text(s_toast) : "(none)");
@@ -241,6 +258,10 @@ static bool run_line(char *line, int ln) {
         printf("  %s: last tap %s (expected %s)\n", ok ? "PASS" : "FAIL", s_last_tap_clicked ? "clicked" : "did not click", r.c_str()); if (!ok) s_fail++;
     } else if (!strcmp(cmd, "expect_backlight") && sscanf(rest, "%d", &x) == 1) {
         bool ok = sim_backlight() == x; printf("  %s: backlight %u (expected %d)\n", ok ? "PASS" : "FAIL", sim_backlight(), x); if (!ok) s_fail++;
+    } else if (!strcmp(cmd, "objmark")) { s_objmark = count_objs(lv_screen_active()) + count_objs(lv_layer_top()); printf("  objects: %u\n", (unsigned)s_objmark);
+    } else if (!strcmp(cmd, "expect_objs_same")) {
+        uint32_t n = count_objs(lv_screen_active()) + count_objs(lv_layer_top()); bool ok = n == s_objmark;
+        printf("  %s: %u objects (marked %u)\n", ok ? "PASS" : "FAIL", (unsigned)n, (unsigned)s_objmark); if (!ok) s_fail++;
     } else if (!strcmp(cmd, "inspect") && sscanf(rest, "%d %d", &x, &y) == 2) {
         inspect_at(x, y);
     } else if (!strcmp(cmd, "othertrace")) {                       // a trace someone else started (the field test)

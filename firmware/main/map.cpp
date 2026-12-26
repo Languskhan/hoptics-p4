@@ -27,6 +27,7 @@
 #include "hw.h"
 #include "map.h"
 extern "C" void holo_open(void);   // ui_holo.cpp: the 3D terrain view
+void reachpg_open(int tab);         // ui_reachpg.cpp: the Reach page
 bool map_banner_busy(int x1, int y1, int x2, int y2);   // ui_home.cpp: the attention banner covers this box
 #include "fonts.h"
 #include "theme.h"
@@ -755,6 +756,8 @@ extern "C" void map_build(lv_obj_t *page, int w, int h) {
     mapbtn(page, w - 68, 140, LV_SYMBOL_GPS, me_cb);
     mapbtn(page, w - 68, 204, LV_SYMBOL_IMAGE, panel_cb);          // map style: source, look, MGRS grid
     mapbtn(page, w - 68, 268, "3D", [](lv_event_t *) { holo_open(); });   // Holo Terrain: 3D view of the SMF area
+    lv_obj_t *rb = mapbtn(page, w - 68, 332, "Reach", [](lv_event_t *) { reachpg_open(0); });   // Reach: where your packets go
+    lv_obj_set_style_text_font(lv_obj_get_child(rb, 0), &hx_f14, 0);
     lv_obj_t *a = lv_label_create(page); lv_label_set_text(a, SRC[s_src].credit); s_credit = a;
     lv_obj_set_style_text_font(a, &hx_f14, 0); lv_obj_set_style_text_color(a, MC(0x0B0F14, dim), 0);
     lv_obj_set_style_bg_color(a, MC(0xFFFFFF, card), 0); lv_obj_set_style_bg_opa(a, LV_OPA_70, 0); lv_obj_set_style_pad_hor(a, 4, 0);

@@ -1,0 +1,19 @@
+#@ themes 0
+# Who hears you: its links ask failed, then a running test's polls took the server. Tapping the open tab asks again
+# (as Scope does); once a poll takes the server back, the footer still says why there are no links, never an
+# "ask again" line that is all the user gets back after asking again.
+set rx 5
+reachpg 2
+wait 3000
+tap 348 98
+tap 212 340
+tap 660 371
+wait 1500
+tap 561 98
+wait 14400
+tap 561 98
+wait 3000
+expect_text doesn't know that node
+expect_no_text ask again
+shot rx13_links_kept
+tap 928 38

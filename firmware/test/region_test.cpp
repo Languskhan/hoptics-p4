@@ -169,6 +169,15 @@ int main() {
     CHECK(rg_code_ok("smf", c, sizeof c) && !strcmp(c, "SMF") && rg_code_ok("SACMESH", c, sizeof c), "code ok");
     CHECK(!rg_code_ok("S", c, sizeof c) && !rg_code_ok("SMF,LAX", c, sizeof c) && !rg_code_ok("S&F", c, sizeof c) && !rg_code_ok("ABCDEFGHIJKLM", c, sizeof c), "code bad");
     rg_host("https://scope.example.net:8443/x", h, sizeof h); CHECK(!strcmp(h, "scope.example.net"), "host %s", h);
+    // the public server list: every address passes the same check as a typed one (already normalised), every
+    // code is empty or valid, and every label fits its column
+    CHECK(RG_SERVERS_N == 7, "server count %d", RG_SERVERS_N);
+    for (int i = 0; i < RG_SERVERS_N; i++) {
+        const rg_server_t *v = &RG_SERVERS[i];
+        CHECK(rg_url_ok(v->url, u, sizeof u) && !strcmp(u, v->url), "server url %s", v->url);
+        CHECK(!v->code[0] || (rg_code_ok(v->code, c, sizeof c) && !strcmp(c, v->code)), "server code %s", v->code);
+        CHECK(v->area[0] && strlen(v->area) < 28 && v->name[0] && strlen(v->name) < 20, "server labels %d", i);
+    }
 
     // ---- refresh schedule (times in us) ----
     const int64_t S = 1000000, T0 = 1000 * S;

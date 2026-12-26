@@ -1,0 +1,38 @@
+# Region page: the public server list on the source card. Nothing is picked to begin with; a pick fills the address
+# and empties a code typed for another server; nothing is saved until Save.
+page region
+expect_page region
+tap 865 555
+expect_tap click
+shot rs_source
+expect_no_text SacMesh
+tap 416 294
+expect_tap click
+expect_text None is picked for you
+shot rs_list
+# tap outside the list: back to the source card, nothing changed
+tap 60 300
+expect_tap click
+expect_no_text PUBLIC CORESCOPE
+tap 416 294
+# first row (EastMesh): unknown code, the owner types it (the keyboard comes up on the code box)
+tap 500 136
+expect_tap click
+expect_text Type its region code
+shot rs_pick_eastmesh
+# Save with no code: refused, nothing saved
+tap 750 294
+expect_text Region code
+tap 416 294
+# last row (SacMesh): its code is shown as a hint, not filled in
+tap 500 448
+expect_tap click
+expect_text Its observers use SMF
+shot rs_pick_sacmesh
+type SMF
+tap 416 294
+tap 260 514
+expect_tap click
+shot rs_back
+tap 750 294
+expect_toast Source saved

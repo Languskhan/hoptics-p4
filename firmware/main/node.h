@@ -29,6 +29,7 @@ typedef struct {
     uint8_t path_len;            // bytes stored in path[] (<= sizeof path; hops * hash_size may be more: cut)
     uint8_t path[24];            // path hashes as received (flood: repeaters in order; direct: route still ahead)
     // ==== [/B] ====
+    uint8_t hash[8];             // [RX] MeshCore packet hash (CoreScope's "hash", 16 hex): the key to follow it in Reach
 } hx_pkt_t;
 
 typedef struct {

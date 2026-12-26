@@ -43,6 +43,8 @@ typedef struct {
     char name[RG_NAME_MAX];
     bool online, nf_ok, rx_ok;
     float nf, rx_pct;               // current noise floor (dBm), receive airtime last hour (%)
+    char key[13];                   // observer key: first 12 hex digits, upper case ("" if the id isn't a key)
+    bool pos_ok; float lat, lon;    // only if the server lists a place for it (Reach matches observers by key)
 } rg_obs_t;
 
 typedef struct {
@@ -176,6 +178,22 @@ static inline bool rg_hex32(const char *s, uint8_t out[32]) {   // exactly 64 he
     }
     return true;
 }
+// Observer id -> its 12-digit key prefix, upper case. Some servers add a group and region ("<key>@g3909@SMF"); the
+// part before '@' must be 12..64 hex digits. false (out = "") for anything else.
+static inline bool rg_obs_key(const char *s, char out[13]) {
+    out[0] = 0;
+    if (!s) return false;
+    size_t n = 0;
+    while (n <= 64 && s[n] && s[n] != '@') {
+        char c = s[n];
+        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'))) return false;
+        n++;
+    }
+    if (n < 12 || n > 64) return false;
+    for (int i = 0; i < 12; i++) out[i] = (char)(s[i] >= 'a' ? s[i] - 32 : s[i]);
+    out[12] = 0;
+    return true;
+}
 static inline uint8_t rg_role(const char *r) {
     if (!r) return RG_ROLE_UNKNOWN;
     if (!strcmp(r, "repeater")) return RG_ROLE_REPEATER;
@@ -259,6 +277,22 @@ static inline bool rg_code_ok(const char *in, char *out, size_t n) {
     out[L] = 0;
     return true;
 }
+// Public CoreScope servers the owner can pick from on the Region page. None is ever set for you: picking one only
+// fills the address box; the owner types the region code and presses Save. Each shares its packets publicly (checked
+// 24 Dec 2026). code: the region code its observers use when that server's own public info makes it plain, else ""
+// (the owner asks that server's group). Same order as the list people see.
+typedef struct { const char *area, *name, *url, *code; } rg_server_t;
+static const rg_server_t RG_SERVERS[] = {
+    { "Australia",            "EastMesh",         "https://core.eastmesh.au",              "" },
+    { "Belgium",              "ON8AR",            "https://analyzer.on8ar.eu",             "" },
+    { "Czechia",              "MeshCore CZ",      "https://analyzer.meshcore.cz",          "" },
+    { "Germany (Rhineland)",  "Mesh Rheinland",   "https://corescope.meshrheinland.de",    "" },
+    { "United Kingdom",       "NE Mesh",          "https://corescope.nemesh.uk",           "" },
+    { "USA: Chicago",         "Chicagoland Mesh", "https://corescope.chicagolandmesh.org", "" },
+    { "USA: Northern California", "SacMesh",      "https://scope.sacmesh.org",             "SMF" },
+};
+#define RG_SERVERS_N ((int)(sizeof RG_SERVERS / sizeof RG_SERVERS[0]))
+
 // Saved source (NVS blob "cfg"): both strings in one record, so a failed write never pairs one server's address
 // with another's region code. A blob of the wrong size or version, or with a field that fails the checks above,
 // is refused as a whole (the caller then uses the defaults).
@@ -379,6 +413,9 @@ static inline bool rg_parse_observers(const char *buf, size_t len, rg_snap_t *s)
         rg_obs_t ob; memset(&ob, 0, sizeof ob);
         const char *nm = rg_str(o, "observer_name", 256);
         rg_text(ob.name, sizeof ob.name, nm && nm[0] ? nm : id);
+        rg_obs_key(id, ob.key);
+        double la, lo;
+        if (rg_num(o, "lat", -90, 90, &la) && rg_num(o, "lon", -180, 180, &lo) && (la != 0 || lo != 0)) { ob.pos_ok = true; ob.lat = (float)la; ob.lon = (float)lo; }
         ob.online = rg_u32(o, "sample_count", 1000000u) > 0;
         double v;
         if (rg_num(o, "current_noise_floor", -160, 0, &v)) { ob.nf_ok = true; ob.nf = (float)v; if (ob.online) { nfsum += v; nfk++; } }
