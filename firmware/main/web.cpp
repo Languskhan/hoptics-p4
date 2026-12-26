@@ -47,6 +47,10 @@
 #include "repstat.h"   // [R]
 #include "map.h"
 #include "chasqui.h"
+#include "reach.h"
+#include "reach_path.h"
+#include "region.h"
+#include "region_parse.h"
 #include "cJSON.h"
 #include "fieldtest_calc.h"   // [FT]
 #include "hw.h"               // [FT] hw_sd_ok
@@ -467,6 +471,142 @@ static esp_err_t h_radio_post(httpd_req_t *r) {
     char out[160]; jb_t j = {out, sizeof out, 0}; out[0] = 0;
     jp(&j, "{\"ok\":%s,\"msg\":", ok ? "true" : "false"); js(&j, ok ? "Retuning now. Saved." : err); jp(&j, "}");
     return send_json(r, ok ? NULL : "400 Bad Request", out);
+}
+
+// Reach (web/reach.js): GET /api/reach/data is what this console has heard, sent and knows; POST /api/reach asks the Region
+// page's server one question, GET /api/reach?id= hands over its reply once; POST /api/trace and GET /api/trace. The page
+// never gives an address: it names a lookup, and the path is built from checked values (reach_path.h). The server's reply
+// goes on as it came, as JSON with nosniff; the page checks every field.
+extern const uint8_t reach_js_start[] asm("_binary_reach_js_start");
+extern const uint8_t reach_js_end[] asm("_binary_reach_js_end");
+static esp_err_t h_reach_js(httpd_req_t *r) {
+    sec_headers(r); httpd_resp_set_type(r, "text/javascript");
+    return httpd_resp_send(r, (const char *)reach_js_start, reach_js_end - reach_js_start - 1);   // EMBED_TXTFILES adds a NUL
+}
+static void jhex(jb_t *j, const uint8_t *b, int n) { for (int i = 0; i < n; i++) jp(j, "%02x", b[i]); }
+static esp_err_t h_reach_data(httpd_req_t *r) {
+    if (!session_ok(r)) return deny(r);
+    const size_t CAP = 160 * 1024;                          // 350 contacts whose names all escape 6x, 64 packets, 24 sent
+    char *b = (char *)heap_caps_malloc(CAP, MALLOC_CAP_SPIRAM);
+    hx_pkt_t *pk = (hx_pkt_t *)heap_caps_malloc(sizeof(hx_pkt_t) * HX_PKT_HIST, MALLOC_CAP_SPIRAM);
+    hx_contact_t *ct = (hx_contact_t *)heap_caps_malloc(sizeof(hx_contact_t) * HX_UI_CONTACTS, MALLOC_CAP_SPIRAM);
+    rx_sent_t *sn = (rx_sent_t *)heap_caps_malloc(sizeof(rx_sent_t) * RX_SENT_MAX, MALLOC_CAP_SPIRAM);
+    if (!b || !pk || !ct || !sn) { free(b); free(pk); free(ct); free(sn); return send_json(r, "503 Service Unavailable", "{}"); }
+    jb_t j = {b, CAP, 0}; b[0] = 0;
+    hx_status_t st; hx_get_status(&st);
+    uint8_t me[32]; hx_node_pubkey(me);
+    char url[RG_URL_MAX + 1], code[RG_CODE_MAX + 1], host[64] = "";
+    region_get_cfg(url, sizeof url, code, sizeof code);
+    if (url[0]) rg_host(url, host, sizeof host);
+    jp(&j, "{\"name\":"); js(&j, st.named ? st.name : ""); jp(&j, ",\"key\":\""); jhex(&j, me, 32);
+    jp(&j, "\",\"sf\":%u,\"server\":", st.sf); js(&j, host);
+    if (st.gps_fix) jp(&j, ",\"lat\":%.6f,\"lon\":%.6f", F(st.lat), F(st.lon));
+    uint32_t now = (uint32_t)(esp_timer_get_time() / 1000);
+    jp(&j, ",\"sent\":[");
+    int n = hx_get_sent(sn, RX_SENT_MAX);
+    for (int i = 0; i < n; i++) {
+        jp(&j, "%s{\"id\":%lu,\"age\":%lu,\"ty\":%u,\"rt\":%u,\"h\":\"", i ? "," : "", (unsigned long)sn[i].id, (unsigned long)((now - sn[i].t_ms) / 1000), sn[i].ptype, sn[i].route);
+        jhex(&j, sn[i].hash, 8); jp(&j, "\",\"by\":[");
+        for (int k = 0; k < sn[i].n_by && k < RX_BY_MAX; k++) {
+            jp(&j, "%s[\"", k ? "," : ""); jhex(&j, sn[i].by[k].code, sn[i].by[k].hs == 1 ? 1 : 2); jp(&j, "\",%.2f]", sn[i].by[k].snr4 / 4.0);
+        }
+        jp(&j, "]}");
+    }
+    jp(&j, "],\"packets\":[");
+    n = hx_get_packets(pk, HX_PKT_HIST); bool first = true;
+    for (int i = 0; i < n; i++) {
+        const hx_pkt_t *p = &pk[i];
+        if (p->tx) continue;                                // the sent log has those
+        int hs = p->hash_size < 1 ? 1 : p->hash_size > 3 ? 3 : p->hash_size, len = p->path_len > sizeof p->path ? (int)sizeof p->path : p->path_len;
+        jp(&j, "%s{\"age\":%lu,\"ty\":%u,\"rt\":%u,\"snr\":%.2f,\"n\":%u,\"h\":\"", first ? "" : ",", (unsigned long)((now - p->t_ms) / 1000), p->ptype, p->route, F(p->snr), p->hops);
+        first = false; jhex(&j, p->hash, 8); jp(&j, "\",\"p\":[");
+        for (int k = 0; (k + 1) * hs <= len; k++) { jp(&j, "%s\"", k ? "," : ""); jhex(&j, p->path + k * hs, hs); jp(&j, "\""); }
+        jp(&j, "]}");
+    }
+    jp(&j, "],\"nodes\":[");
+    n = hx_get_contacts(ct, HX_UI_CONTACTS);
+    for (int i = 0; i < n; i++) {
+        jp(&j, "%s{\"k\":\"", i ? "," : ""); jhex(&j, ct[i].pub, 6); jp(&j, "\",\"n\":"); js(&j, ct[i].name);
+        jp(&j, ",\"t\":%u,\"heard\":%s", ct[i].type, ct[i].last_heard ? "true" : "false");
+        if (ct[i].lat || ct[i].lon) jp(&j, ",\"lat\":%.6f,\"lon\":%.6f", ct[i].lat / 1e6, ct[i].lon / 1e6);
+        jp(&j, "}");
+    }
+    jp(&j, "]}");
+    esp_err_t e = j.o + 1 < CAP ? send_json(r, NULL, b) : send_json(r, "503 Service Unavailable", "{}");   // never cut-off JSON
+    free(b); free(pk); free(ct); free(sn); return e;
+}
+// a small JSON object body; NULL (answered already) when it isn't one
+static cJSON *small_body(httpd_req_t *r, esp_err_t *e) {
+    if (r->content_len == 0 || r->content_len > 640) { *e = reply_close(r, "400 Bad Request", "{\"error\":\"Bad request\"}"); return NULL; }
+    char body[641] = {}; int got = 0;
+    while (got < (int)r->content_len) { int k = httpd_req_recv(r, body + got, r->content_len - got); if (k <= 0) { *e = ESP_FAIL; return NULL; } got += k; }
+    cJSON *o = cJSON_ParseWithLength(body, r->content_len);
+    if (!cJSON_IsObject(o)) { cJSON_Delete(o); *e = send_json(r, "400 Bad Request", "{\"error\":\"Bad request\"}"); return NULL; }
+    return o;
+}
+static esp_err_t h_reach_ask(httpd_req_t *r) {
+    if (!session_ok(r) || !post_ok(r)) return deny(r);
+    esp_err_t e; cJSON *o = small_body(r, &e);
+    if (!o) return e;
+    const cJSON *k = cJSON_GetObjectItemCaseSensitive(o, "k"), *a = cJSON_GetObjectItemCaseSensitive(o, "a"), *d = cJSON_GetObjectItemCaseSensitive(o, "d");
+    int days = cJSON_IsNumber(d) && d->valuedouble >= 0 && d->valuedouble <= 7 ? (int)d->valuedouble : 0;
+    char path[hxreach::kReachPath], err[72] = "Bad request"; uint32_t id = 0;
+    if (cJSON_IsString(k) && cJSON_IsString(a) && hxreach::reachPath(k->valuestring, a->valuestring, days, path, sizeof path)) id = reach_web_ask(path, err, sizeof err);
+    cJSON_Delete(o);
+    char out[110];
+    if (id) snprintf(out, sizeof out, "{\"id\":%lu}", (unsigned long)id); else snprintf(out, sizeof out, "{\"error\":\"%s\"}", err);   // one of our own texts
+    return send_json(r, id ? NULL : !strcmp(err, "busy") ? "429 Too Many Requests" : "400 Bad Request", out);
+}
+static esp_err_t h_reach_get(httpd_req_t *r) {
+    if (!session_ok(r)) return deny(r);
+    char q[24], v[12] = "", err[72] = ""; char *b = NULL; size_t n = 0;
+    if (httpd_req_get_url_query_str(r, q, sizeof q) == ESP_OK) httpd_query_key_value(q, "id", v, sizeof v);
+    int s = reach_web_take((uint32_t)strtoul(v, NULL, 10), &b, &n, err, sizeof err);
+    if (!s) return send_json(r, "202 Accepted", "{\"busy\":true}");
+    if (s < 0) { char out[110]; snprintf(out, sizeof out, "{\"error\":\"%s\"}", err); return send_json(r, "502 Bad Gateway", out); }   // our own texts
+    sec_headers(r); httpd_resp_set_type(r, "application/json");
+    esp_err_t e = httpd_resp_send(r, b, n);
+    heap_caps_free(b); return e;
+}
+static uint32_t s_tr_seq;                                    // the trace result's number when the page's trace was asked for
+static int64_t s_tr_at;
+static esp_err_t h_trace_post(httpd_req_t *r) {              // {"p":"a451a4"}: 1-byte codes, there and back
+    if (!session_ok(r) || !post_ok(r)) return deny(r);
+    esp_err_t e; cJSON *o = small_body(r, &e);
+    if (!o) return e;
+    const cJSON *p = cJSON_GetObjectItemCaseSensitive(o, "p");
+    uint8_t path[16]; int n = 0; const char *s = cJSON_IsString(p) ? p->valuestring : ""; size_t L = strnlen(s, 33);
+    bool ok = L >= 2 && L <= 32 && L % 2 == 0;
+    for (size_t i = 0; ok && i < L; i += 2) { int a = hxreach::hexVal(s[i]), c = hxreach::hexVal(s[i + 1]); if (a < 0 || c < 0) ok = false; else path[n++] = (uint8_t)(a << 4 | c); }
+    cJSON_Delete(o);
+    if (!ok) return send_json(r, "400 Bad Request", "{\"error\":\"Bad request\"}");
+    hx_trace_t t; hx_get_trace(&t);
+    uint32_t now = (uint32_t)(esp_timer_get_time() / 1000);
+    if (t.state == HX_TR_WAIT || (t.t_start_ms && now - t.t_start_ms < HX_TRACE_GAP_MS)) return send_json(r, "429 Too Many Requests", "{\"error\":\"Traces are spaced 15 s apart: try again shortly\"}");
+    s_tr_seq = t.seq; s_tr_at = esp_timer_get_time();
+    hx_cmd_trace(path, n, 1);
+    return send_json(r, NULL, "{\"ok\":true}");
+}
+static esp_err_t h_trace_get(httpd_req_t *r) {
+    if (!session_ok(r)) return deny(r);
+    hx_trace_t t; hx_get_trace(&t);
+    bool fresh = t.seq != s_tr_seq, done = fresh && t.state == HX_TR_DONE && t.snr_n == t.n + 1;
+    bool wait = (!fresh && esp_timer_get_time() - s_tr_at < 5000000) || (fresh && t.state == HX_TR_WAIT);   // the command is on its way, or the packet is
+    char out[400]; jb_t j = {out, sizeof out, 0}; out[0] = 0;
+    jp(&j, "{\"busy\":%s,\"done\":%s", wait ? "true" : "false", done ? "true" : "false");
+    if (done) { jp(&j, ",\"snr\":["); for (int i = 0; i < t.n && i < HX_TRACE_MAX; i++) jp(&j, "%s%.2f", i ? "," : "", t.snr4[i] / 4.0); jp(&j, "],\"back\":%.2f", t.snr4[t.n] / 4.0); }
+    jp(&j, "}");
+    return send_json(r, NULL, out);
+}
+static esp_err_t h_advert(httpd_req_t *r) {                  // one flood advert, at most one a minute
+    if (!session_ok(r) || !post_ok(r)) return deny(r);
+    static int64_t last; int64_t now = esp_timer_get_time();
+    if (last && now - last < 60 * 1000000LL) {
+        char out[96]; snprintf(out, sizeof out, "{\"error\":\"Wait %d s: adverts are spaced out to keep the channel clear\"}", (int)((60 * 1000000LL - (now - last)) / 1000000) + 1);
+        return send_json(r, "429 Too Many Requests", out);
+    }
+    last = now; hx_cmd_advert(true);
+    return send_json(r, NULL, "{\"ok\":true}");
 }
 
 // Chasqui: the team picture (GET) and the command post's actions (POST). The team code and key are never in either:
@@ -940,7 +1080,7 @@ extern "C" void web_start(void) {
     httpd_ssl_config_t cf = HTTPD_SSL_CONFIG_DEFAULT();
     cf.servercert = (const uint8_t *)crt; cf.servercert_len = strlen(crt) + 1;
     cf.prvtkey_pem = (const uint8_t *)key; cf.prvtkey_len = strlen(key) + 1;
-    cf.httpd.max_uri_handlers = 23;     // [FT] +2, radio +2, SD files +4, Chasqui +2
+    cf.httpd.max_uri_handlers = 30;     // [FT] +2, radio +2, SD files +4, Chasqui +2, Reach +7
     cf.httpd.max_open_sockets = 4;
     cf.httpd.lru_purge_enable = true;    // idle connections can't hold every slot; an upload is always the most recent activity
     cf.httpd.stack_size = 12288;
@@ -961,8 +1101,11 @@ extern "C" void web_start(void) {
         {"/api/sd", HTTP_GET, h_sd_list, false}, {"/api/sd/file", HTTP_GET, h_sd_get, false},
         {"/api/sd/up", HTTP_POST, h_sd_up, true}, {"/api/sd/del", HTTP_POST, h_sd_del, false},
         {"/api/chq", HTTP_GET, h_chq_get, false}, {"/api/chq", HTTP_POST, h_chq_post, true},
+        {"/reach.js", HTTP_GET, h_reach_js, false}, {"/api/reach/data", HTTP_GET, h_reach_data, false}, {"/api/reach", HTTP_GET, h_reach_get, false},
+        {"/api/reach", HTTP_POST, h_reach_ask, true}, {"/api/trace", HTTP_GET, h_trace_get, false}, {"/api/trace", HTTP_POST, h_trace_post, true},
+        {"/api/advert", HTTP_POST, h_advert, false},
     };
-    static_assert(sizeof U / sizeof U[0] <= 23, "raise max_uri_handlers");
+    static_assert(sizeof U / sizeof U[0] <= 30, "raise max_uri_handlers");
     bool all = true;
     for (size_t i = 0; i < sizeof U / sizeof U[0]; i++) {
         httpd_uri_t u = {}; u.uri = U[i].uri; u.method = U[i].m;
