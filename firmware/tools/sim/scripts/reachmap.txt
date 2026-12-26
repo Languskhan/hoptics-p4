@@ -1,0 +1,62 @@
+# The map behind Reach, and the Options page. With SIM_TILES=1 (after gen_tiles.py) the real loader draws the tiles.
+#@ themes 0 1 2 3 4 5
+page radio
+reachpg 0
+wait 6000
+shot rm_follow
+tap 588 268
+wait 2500
+shot rm_zoom
+drag 300 400 200 340
+wait 2500
+shot rm_pan
+tap 588 364
+wait 2500
+tap 588 412
+wait 1000
+shot rm_plain
+tap 588 412
+wait 2500
+tap 561 98
+wait 5000
+shot rm_hears
+tap 348 98
+wait 500
+shot rm_test
+tap 928 38
+page settings
+shot rm_settings
+tap 940 200
+expect_text Observers needed
+shot rm_options
+# kilometres, 12-hour clock, saved maps only: every page follows at once
+tap 433 144
+tap 304 214
+wait 1200
+shot rm_options_km
+tap 928 38
+page home
+wait 1500
+expect_text KM
+shot rm_home_km
+page radio
+wait 1500
+shot rm_radio_12h
+reachpg 0
+wait 5000
+expect_text km
+expect_text 10:31
+shot rm_follow_km
+tap 348 98
+tap 306 197
+wait 5000
+shot rm_test_km
+tap 928 38
+page chats
+wait 1000
+tap 463 543
+type Testing the mark
+tap 930 543
+wait 40000
+expect_text Verified
+shot rm_chats

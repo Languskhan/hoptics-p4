@@ -42,8 +42,8 @@ static double bearing(double la1, double lo1, double la2, double lo2) {
 static void where(char *o, size_t n, double la, double lo) {          // "1.8 mi NE" from this console, or ""
     double ml, mo; o[0] = 0;
     if (!area_my_pos(&ml, &mo, NULL)) return;
-    double d = miles(ml, mo, la, lo);
-    if (d < 0.1) snprintf(o, n, "here"); else snprintf(o, n, "%.1f mi %s", d, compass(bearing(ml, mo, la, lo)));
+    double d = dist_shown(ml, mo, la, lo);
+    if (d < 0.1) snprintf(o, n, "here"); else snprintf(o, n, "%.1f %s %s", d, dist_unit(), compass(bearing(ml, mo, la, lo)));
 }
 static void dlg_close(void) { kb_hide(); if (q_dbox) { lv_obj_delete(q_dbox); q_dbox = NULL; } lv_obj_add_flag(q_dlg, LV_OBJ_FLAG_HIDDEN); }
 static lv_obj_t *dlg_open(int w, int h, const char *title) {
@@ -271,9 +271,9 @@ static void nearest(const chq_runner_t *to, uint8_t role, char *o, size_t n) {
     for (int i = 0; i < q_nr; i++) {
         const chq_runner_t *u = &q_r[i];
         if (u == to || u->help || !u->has_pos || u->me || (role && u->role != role)) continue;
-        double d = miles(to->lat, to->lon, u->lat, u->lon); if (d < best) { best = d; k = i; }
+        double d = dist_shown(to->lat, to->lon, u->lat, u->lon); if (d < best) { best = d; k = i; }
     }
-    if (k >= 0) snprintf(o, n, "%s %.1f mi", q_r[k].name, best);
+    if (k >= 0) snprintf(o, n, "%s %.1f %s", q_r[k].name, best, dist_unit());
 }
 
 // ---------------- runner rows ----------------
@@ -398,7 +398,7 @@ static void fill(void) {
         lv_obj_t *r = q_lrows[i]; show_if(r, i < nl);
         if (i >= nl) continue;
         char tb[12] = "--:--";
-        if (lg[i].t) { time_t t = lg[i].t; struct tm lt; localtime_r(&t, &lt); strftime(tb, sizeof tb, "%H:%M", &lt); }
+        if (lg[i].t) { time_t t = lg[i].t; struct tm lt; localtime_r(&t, &lt); prefs_time(tb, sizeof tb, "%H:%M", &lt); }
         snprintf(b, sizeof b, "%s  %s", tb, lg[i].who); set_text_if(lv_obj_get_child(r, 0), b);
         set_text_if(lv_obj_get_child(r, 1), lg[i].text);
         text_color_if(lv_obj_get_child(r, 1), lg[i].kind == LG_HELP ? C_HELP : lg[i].kind == LG_REPORT ? C_WARN : C_TEXT);

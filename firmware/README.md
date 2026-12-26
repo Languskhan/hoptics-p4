@@ -5,6 +5,12 @@ A native ESP-IDF MeshCore companion for the CrowPanel Advanced 10.1" (ESP32-P4 r
 **Status: beta.** Runs on boards V1.2 and V1.3 (ESP32-P4 chip revision v1.x).
 
 ### Coming next
+- **A map behind Reach.** Follow a packet, Test a node and Who hears you now draw on a real map, dark and in your theme's colours, so you can see where a route goes. On Follow a packet: drag to move, **+** and **-** to zoom, the round arrow to fit everything, the picture button for map or plain rings. It uses the Map page's source, saved tiles and credit.
+- **Options page** (Settings > Theme card > **Options**), with the choices Hoptics Scope has: miles or kilometres, 12 or 24-hour clock, reduced animations, map pictures (download, or saved ones only), the map in Reach, the message chime (all, direct only, off), and the Verified mark with how many observers it takes. All are saved and included in backups.
+- **Verified mark**, as on Hoptics Scope: a message you sent shows how many different observers on your Region server heard it, once there are enough (2 unless you change it). This console and the nodes you marked as yours don't count. On by default; it needs a server set on the Region page. The console asks that server about each message at most five times in 15 minutes, and never while Reach is open.
+- **New ID** (Settings > About): makes a new key whose path code none of your contacts use, for when another node shares yours. It asks first, and restarts. Contacts must add you again; make a **Backup** first, as that is the only way back.
+- **Violet** theme.
+- **Fixed:** "path code isn't unique" on Who hears you read like a fault. It now says what it means: the server can't list your links, and messages aren't affected. **First seen** on Follow a packet is now in your own time, not UTC.
 - **3D Holo Terrain for anywhere.** Make a terrain file for your own area on the Hoptics website (Holo Terrain maker), upload `terrain.hxd` on the dashboard's SD card list (it lands in `/sd/files/`) and restart: Map > 3D then shows your area, named at the top, framed and with the height set to suit it. A file that fails any check (format, size, corners, heights, checksum) is ignored with a note saying why, and the built-in Chico-to-Galt map is shown. Delete the file to go back to it. Format: `main/dem_fmt.h`.
 - **3D line-of-sight paths now allow for the Earth's curve correctly** (4/3 Earth radius, the usual radio horizon). The old figure made the bulge about 6 times too small, so the built-in map now shows fewer paths: the ones it drops were really blocked.
 
@@ -148,7 +154,7 @@ Open **Reach** from the **Map** page (**Reach** button), the **Radio** page (**R
 - **Send one trace:** one trace per 15 s.
 - **Ask nearby now:** once a minute at most (60 s). The answers aren't signed.
 - **Send one advert and listen:** asks first, then sends one flood advert. Adverts wait, the same as the Radio page's Advert buttons (the button shows when the next one is allowed).
-- Everything else only reads: what this Console heard, and the server's reports. The server is asked only while the Reach page is open, one question at a time, over the same HTTPS connection as the Region feed.
+- Everything else only reads: what this Console heard, and the server's reports. The server is asked only while the Reach page is open, one question at a time, over the same HTTPS connection as the Region feed. The one exception is the Verified mark (Settings > Options), which asks about messages you just sent, only while Reach is closed; turn it off there. Map pictures come from the Map page's source; **Saved only** in Options stops new downloads.
 
 **Good to know**
 - Every number is the *least* it did: **5+** means at least 5, **41+ mi** at least 41 miles. A node that heard the packet but didn't repeat or report it can't show up.
@@ -174,7 +180,7 @@ Dependencies are pinned in `main/idf_component.yml`. For an offline build, put t
 Partition layout (`partitions.csv`): NVS 256 KB, two 5 MB app slots, 5.7 MB storage.
 
 ## Tests
-`test/run.sh` runs host tests under ASan/UBSan. They cover base64, hashtag channel keys and HMAC (checked against Python), the rolling airtime and channel-busy sums, the 24-hour heard history, the LoRa airtime and SNR helpers of the reach view, the Region feed parsers (saved CoreScope replies and hostile input), the repeater stats parser, the MQTT observer formats, the field test helpers, the screen sleep and night dim rules, and the vendored MeshCore receive path fed hostile PATH and TRACE packets. Since 0.4.28 they also cover the Time Machine record format, the backup format and encryption (PBKDF2 checked against Python). They also cover the Chasqui message format and team codes, including hostile input. They also cover Reach: the CoreScope reply parsers (saved replies and hostile input), the sent log, the saved last tests and the Test verdict. They need `libmbedtls-dev`.
+`test/run.sh` runs host tests under ASan/UBSan. They cover base64, hashtag channel keys and HMAC (checked against Python), the rolling airtime and channel-busy sums, the 24-hour heard history, the LoRa airtime and SNR helpers of the reach view, the Region feed parsers (saved CoreScope replies and hostile input), the repeater stats parser, the MQTT observer formats, the field test helpers, the screen sleep and night dim rules, and the vendored MeshCore receive path fed hostile PATH and TRACE packets. Since 0.4.28 they also cover the Time Machine record format, the backup format and encryption (PBKDF2 checked against Python). They also cover the Chasqui message format and team codes, including hostile input. They also cover Reach: the CoreScope reply parsers (saved replies and hostile input), the sent log, the saved last tests and the Test verdict, and the Options helpers (12-hour clock, map scale, Verified counting). They need `libmbedtls-dev`.
 
 ## Uplinks and fleet status (0.4.3)
 - **Uplink self-heal:** an MQTT server that stays down for 3 minutes gets a fresh client (new DNS lookup, TLS session and login). If every server is down for 10 minutes while Wi-Fi still has an address, the Console rejoins Wi-Fi (at most once per 10 minutes).

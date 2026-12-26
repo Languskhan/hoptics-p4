@@ -17,6 +17,7 @@
 #include "hw.h"
 #include "ui_int.h"
 #include "theme.h"
+#include "freertos/task.h"
 #include "nvs.h"
 #include "sim.h"
 #include "tz.h"
@@ -40,7 +41,7 @@ static void flush_cb(lv_display_t *d, const lv_area_t *a, uint8_t *px) {
 static void read_cb(lv_indev_t *, lv_indev_data_t *d) { d->point = s_pt; d->state = s_down ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED; }
 
 // Advance simulated time in 5 ms steps (the device's LVGL task wakes about this often).
-static void run_ms(uint32_t ms) { for (uint32_t t = 0; t < ms; t += 5) { g_sim_ms += 5; lv_timer_handler(); } }
+static void run_ms(uint32_t ms) { for (uint32_t t = 0; t < ms; t += 5) { g_sim_ms += 5; lv_timer_handler(); sim_task_run(); } }
 
 // ---- PNG (zlib, filter 0) ----
 static void be32(std::vector<uint8_t> &v, uint32_t x) { for (int s = 24; s >= 0; s -= 8) v.push_back((uint8_t)(x >> s)); }

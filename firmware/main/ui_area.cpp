@@ -9,8 +9,8 @@ static uint32_t a_seen = (uint32_t)-1;
 static void when(char *o, size_t n, int64_t t, bool future) {            // "14:05" today, else "Dec 18 14:05"
     if (t <= 0) { snprintf(o, n, "-"); return; }
     time_t tt = (time_t)t, now = time(NULL); struct tm a, b; localtime_r(&tt, &a); localtime_r(&now, &b);
-    if (a.tm_yday == b.tm_yday && a.tm_year == b.tm_year) strftime(o, n, future ? "until %H:%M" : "%H:%M", &a);
-    else strftime(o, n, future ? "until %b %d %H:%M" : "%b %d %H:%M", &a);
+    if (a.tm_yday == b.tm_yday && a.tm_year == b.tm_year) prefs_time(o, n, future ? "until %H:%M" : "%H:%M", &a);
+    else prefs_time(o, n, future ? "until %b %d %H:%M" : "%b %d %H:%M", &a);
 }
 static void fill(void) {
     ar_status_t st; area_get_status(&st);

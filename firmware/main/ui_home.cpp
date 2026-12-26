@@ -92,6 +92,8 @@ static void spark_push(kpi_t *k, int32_t v, int32_t min_span, bool from_zero) {
 static void sweep_cb(lv_timer_t *) {                             // a short bright arc running around the outer ring
     static int a;
     if (s_page != P_HOME || !h_sweep || ui_covered()) return;
+    if (prefs()->calm) { show_if(h_sweep, false); return; }        // Options > Animations: reduced
+    show_if(h_sweep, true);
     a = (a + 6) % 360;
     lv_arc_set_angles(h_sweep, a, (a + 40) % 360);
 }
@@ -385,7 +387,7 @@ static void radar_render(const hx_status_t *st) {
         for (int i = 0; i < s_oc_n && np < HX_CONTACTS_MAX; i++) if (s_oc[i].lat || s_oc[i].lon) { pla[np] = s_oc[i].lat; plo[np] = s_oc[i].lon; np++; }
         if (np) { qsort(pla, np, sizeof pla[0], cmp_i32); qsort(plo, np, sizeof plo[0], cmp_i32); la0 = pla[np / 2] / 1e6; lo0 = plo[np / 2] / 1e6; }
     }
-    static const int RK[] = {3, 6, 15, 30, 60, 150};                // outer ring in miles; inner rings at 1/3 and 2/3
+    static const int RK[] = {3, 6, 15, 30, 60, 150};                // outer ring in miles or km (Settings > Options); inner rings at 1/3 and 2/3
     double kx = cos(la0 * M_PI / 180) * 111.32;
     EXT_RAM_BSS_ATTR static float dist[HX_CONTACTS_MAX]; int nd = 0;
     for (int i = 0; i < s_oc_n; i++) if ((s_oc[i].lat || s_oc[i].lon) && (!st->clock_set || age_s(st, s_oc[i].last_heard) <= 86400)) {   // no clock yet: ages unknown, use all
@@ -394,13 +396,15 @@ static void radar_render(const hx_status_t *st) {
         int j = nd++; while (j > 0 && dist[j - 1] > d) { dist[j] = dist[j - 1]; j--; } dist[j] = d;   // keep sorted
     }
     double far = nd ? dist[(nd * 8) / 10 < nd ? (nd * 8) / 10 : nd - 1] : 0;
-    far /= 1.609344;                                                 // km -> miles
+    const double kmu = prefs()->km ? 1.0 : 1.609344;                 // km in one shown unit
+    far /= kmu;
+    static int h_unit = -1; if (h_unit != prefs()->km) { h_unit = prefs()->km; h_rk = 0; }   // the unit changed: new ring labels
     int rk = RK[5]; for (int i = 0; i < 6; i++) if (far <= RK[i]) { rk = RK[i]; break; }
     if (rk != h_rk) {
         h_rk = rk;
-        for (int k = 0; k < 3; k++) { snprintf(b, sizeof b, k == 2 ? "%d mi" : "%d", rk * (k + 1) / 3); lv_label_set_text(h_ring_l[k], b); }
+        for (int k = 0; k < 3; k++) { if (k == 2) snprintf(b, sizeof b, "%d %s", rk, dist_unit()); else snprintf(b, sizeof b, "%d", rk * (k + 1) / 3); lv_label_set_text(h_ring_l[k], b); }
     }
-    double scale = RAD_R / (rk * 1.609344);                          // px per km
+    double scale = RAD_R / (rk * kmu);                          // px per km
     int k = 0, nl = 0, shown = 0;
     // When dots move (the contact order changes whenever a new advert arrives), each one invalidates its old and new
     // spot; past 32 areas LVGL redraws the whole screen. Invalidate the (opaque) radar card once instead.
@@ -443,7 +447,7 @@ static void radar_render(const hx_status_t *st) {
     for (int i = nl; i < H_LBLS; i++) lv_obj_add_flag(h_lbl[i], LV_OBJ_FLAG_HIDDEN);
     show_if(h_me, st->gps_fix);
     if (!shown && !st->gps_fix) snprintf(b, sizeof b, "NO POSITIONS YET");
-    else snprintf(b, sizeof b, "%d NODES \xC2\xB7 %d MI \xC2\xB7 %s", shown, rk, st->gps_fix ? "GPS LOCK" : "NO GPS FIX");
+    else snprintf(b, sizeof b, "%d NODES \xC2\xB7 %d %s \xC2\xB7 %s", shown, rk, prefs()->km ? "KM" : "MI", st->gps_fix ? "GPS LOCK" : "NO GPS FIX");
     set_text_if(h_rlbl, b);
 }
 
@@ -461,7 +465,7 @@ static void home_packets(const hx_pkt_t *pk, int pn, const hx_status_t *st, uint
         if (i >= pn) { if (i || pn) { set_text_if(h_lt_t[i], ""); set_text_if(h_lt_type[i], ""); set_text_if(h_lt_rest[i], ""); set_text_if(h_lt_snr[i], ""); } continue; }
         const hx_pkt_t *p = &pk[i];
         uint32_t age = ((uint32_t)now_ms - p->t_ms) / 1000;            // t_ms is a 32-bit ms clock
-        if (st->clock_set) { time_t t = st->clock - age; struct tm tm; localtime_r(&t, &tm); strftime(b, sizeof b, "%H:%M:%S", &tm); }
+        if (st->clock_set) { time_t t = st->clock - age; struct tm tm; localtime_r(&t, &tm); prefs_time(b, sizeof b, "%H:%M:%S", &tm); }
         else snprintf(b, sizeof b, "-%lus", (unsigned long)age);
         set_text_if(h_lt_t[i], b);
         set_text_if(h_lt_type[i], ptype_name(p->ptype)); text_color_if(h_lt_type[i], p->tx ? C_WARN : ptype_col(p->ptype));

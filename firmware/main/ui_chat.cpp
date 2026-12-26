@@ -2,6 +2,7 @@
 #include "chq_fmt.h"
 #include "chasqui.h"
 #include "hw.h"
+#include "reach.h"
 #include "esp_timer.h"
 
 // ================= CHAT =================
@@ -38,6 +39,18 @@ static bool heard_patch(void) {
     return vis;                                                     // something in the open conversation changed
 }
 
+// Verified mark: messages sent in the last 15 minutes are given to the server check; the count comes back later.
+static bool vfy_hash(const hx_msg_t *m) { if (!m->outgoing || !m->pk.tx || m->state == HX_ST_FAILED) return false; for (int i = 0; i < 8; i++) if (m->pk.hash[i]) return true; return false; }
+static void verify_scan(void) {
+    if (!prefs()->verify) return;
+    uint32_t now = (uint32_t)(esp_timer_get_time() / 1000);
+    reach_verify_mine(s_mine, s_mine_n);
+    for (int i = 0; i < s_n; i++) if (vfy_hash(&s_buf[i])) reach_verify_track(s_buf[i].pk.hash, now - s_buf[i].pk.t_ms, prefs()->verify_n);
+}
+static int verified(const hx_msg_t *m) {                    // observers, once enough of them heard it; else 0
+    if (!prefs()->verify || !vfy_hash(m)) return 0;
+    int n = reach_verify_count(m->pk.hash); return n >= prefs()->verify_n ? n : 0;
+}
 static bool msg_in_conv(const hx_msg_t *m) {
     if (c_chan >= 0) return m->kind == HX_MSG_CHAN && m->chan == c_chan;
     return m->kind == HX_MSG_DM && !memcmp(m->peer, c_peer, 6);
@@ -52,7 +65,7 @@ static size_t conv_limit(void) {
 }
 static void hm(char *o, size_t n, uint32_t t, bool clock_set) {
     o[0] = 0;
-    if (clock_set && t > 1700000000u) { time_t tt = t; struct tm tm; localtime_r(&tt, &tm); strftime(o, n, "%H:%M", &tm); }
+    if (clock_set && t > 1700000000u) { time_t tt = t; struct tm tm; localtime_r(&tt, &tm); prefs_time(o, n, "%H:%M", &tm); }
 }
 static void contact_for(const uint8_t pub6[6], const hx_contact_t **out) {
     *out = NULL;
@@ -316,7 +329,7 @@ static void bubble(const hx_msg_t *m, const hx_status_t *st, uint32_t now_ms) {
     lv_obj_set_style_max_width(l, BUBBLE_MAX - 26, 0);
     lv_obj_set_style_text_font(l, &hx_f18, 0); lv_obj_set_style_text_color(l, C_TEXT, 0);
 
-    char t[96], when[8]; hm(when, sizeof when, m->t, st->clock_set);
+    char t[96], when[12]; hm(when, sizeof when, m->t, st->clock_set);
     lv_obj_t *r = meta_row(b);
     if (!m->outgoing) {
         bool flood = m->pk.len ? m->pk.route <= 1 : true;         // older records: hops 0 = direct
@@ -344,6 +357,7 @@ static void bubble(const hx_msg_t *m, const hx_status_t *st, uint32_t now_ms) {
         if (nb && o > 0 && o < (int)sizeof t) snprintf(t + o, sizeof t - o, "%s)", m->heard_n > nb ? ", \xE2\x80\xA6" : "");
         mono(nb ? meta_row(b) : r, C_GOOD, t);                  // with names it's up to ~380 px: own line, or the bubble clips it
     }
+    if (int vn = verified(m)) { snprintf(t, sizeof t, LV_SYMBOL_OK " Verified: %d%s observers heard it", vn, vn >= RX_REPORTS_MAX ? "+" : ""); if (vn == 1) snprintf(t, sizeof t, LV_SYMBOL_OK " Verified: 1 observer heard it"); mono(meta_row(b), C_ACC, t); }
     if (m->state == HX_ST_FAILED && !m->resent) {                // offer to send it again (DM not confirmed, or never sent)
         lv_obj_t *br = meta_row(b);
         lv_obj_t *rb = button(br, 0, 0, 120, 44, LV_SYMBOL_REFRESH " Resend", resend_btn_cb, (void *)(uintptr_t)((uintptr_t)m->id << 1), true);
@@ -615,8 +629,9 @@ void chat_tick(const ui_ctx_t *c) {
     static uint32_t v_scan = (uint32_t)-1, v_msgs = (uint32_t)-1, v_heard = (uint32_t)-1;
     static bool heard_dirty;
     uint32_t hv = hx_heard_version();
-    if (c->msgs_v != v_scan) { v_scan = c->msgs_v; v_heard = hv; snap(); unread_scan(); badges_update(); }   // snap has the counts too
+    if (c->msgs_v != v_scan) { v_scan = c->msgs_v; v_heard = hv; snap(); unread_scan(); badges_update(); verify_scan(); }   // snap has the counts too
     else if (hv != v_heard) { v_heard = hv; if (heard_patch()) heard_dirty = true; }
+    { static uint32_t vv; static uint8_t vp; uint32_t v = reach_verify_version(); uint8_t p = (uint8_t)(prefs()->verify ? prefs()->verify_n : 0); if (v != vv || p != vp) { if (p != vp) verify_scan(); vv = v; vp = p; heard_dirty = true; } }
     if (s_page != P_CHAT) return;
     if (c->second || c->page_new) {                                  // name length feeds the channel byte limit
         size_t nl = strnlen(c->st.name, HX_NAME_MAX);
@@ -637,8 +652,8 @@ void chat_tick(const ui_ctx_t *c) {
         uint32_t sv = 2166136261u;
         for (int i = 0; i < s_n; i++) if (msg_in_conv(&s_buf[i])) {
             const hx_msg_t *m = &s_buf[i];
-            uint32_t w[3] = { m->id, (uint32_t)m->state | (uint32_t)m->heard << 8 | (uint32_t)m->heard_n << 16 | (uint32_t)m->resent << 24, (uint32_t)c->st.clock_set };
-            for (int k = 0; k < 3; k++) sv = (sv ^ w[k]) * 16777619u;
+            uint32_t w[4] = { m->id, (uint32_t)m->state | (uint32_t)m->heard << 8 | (uint32_t)m->heard_n << 16 | (uint32_t)m->resent << 24, (uint32_t)c->st.clock_set | (uint32_t)prefs()->h12 << 1, (uint32_t)verified(m) };
+            for (int k = 0; k < 4; k++) sv = (sv ^ w[k]) * 16777619u;
         }
         uint32_t sl = s_n ? s_buf[s_n - 1].id : 0;
         if (c->page_new || sv != sig_view) { sig_view = sv; chat_render(); }

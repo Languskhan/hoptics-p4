@@ -218,3 +218,12 @@ extern "C" uint32_t reach_seq(void) {
     return s_seq;
 }
 extern "C" bool reach_get(rx_result_t *out) { reach_seq(); if (!s_open) return false; if (!late() || s_fed) host(); *out = R; out->seq = s_seq; return true; }
+
+// ---- Verified mark: the server reports one more observer every 4 s, up to 4 ----
+#include <map>
+#include <string>
+static std::map<std::string, uint32_t> s_vfy;
+extern "C" void reach_verify_track(const uint8_t h[8], uint32_t age, int) { if (age < RX_VFY_WINDOW_MS) s_vfy.emplace(std::string((const char *)h, 8), now32()); }
+extern "C" void reach_verify_mine(const uint8_t (*)[6], int) {}
+extern "C" int reach_verify_count(const uint8_t h[8]) { auto i = s_vfy.find(std::string((const char *)h, 8)); if (i == s_vfy.end()) return 0; uint32_t n = (now32() - i->second) / 4000; return n > 4 ? 4 : (int)n; }
+extern "C" uint32_t reach_verify_version(void) { uint32_t v = now32() / 4000; return s_vfy.empty() ? 0 : v; }

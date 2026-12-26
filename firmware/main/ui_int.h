@@ -22,6 +22,7 @@
 #include "node.h"
 #include "fonts.h"
 #include "theme.h"
+#include "prefs.h"
 
 // ---- colours: always read from the active theme (chosen at boot, see theme.h) ----
 #define C_BG    lv_color_hex(hx_th()->bg)
@@ -66,7 +67,8 @@ typedef struct {
 // ---- shared state (owned by ui.cpp unless noted) ----
 extern lv_obj_t *s_pages[P_COUNT], *s_nav[P_COUNT], *s_kb, *s_toast, *s_setup, *s_badge[P_COUNT];
 extern int s_page;
-extern bool s_sound;       // ui_settings.cpp
+extern bool s_sound;       // ui_settings.cpp: the message chime switch (saved with sound_set)
+void sound_set(bool on);
 
 // ---- small helpers (ui.cpp) ----
 void set_text_if(lv_obj_t *l, const char *t);
@@ -96,6 +98,7 @@ void confirm(const char *title, const char *msg, const char *yes, confirm_fn fn)
 void confirm_danger(const char *title, const char *msg, const char *yes, confirm_fn fn);   // same, action in the bad colour (Forget, Stop)
 void ago(char *out, size_t n, uint32_t now, uint32_t t);
 double miles(double la1, double lo1, double la2, double lo2);
+double dist_shown(double la1, double lo1, double la2, double lo2);   // in the unit picked in Settings > Options: pair with dist_unit()
 const char *type_name(uint8_t t);
 const char *ptype_name(uint8_t t);
 void kb_hide(void);
@@ -170,6 +173,7 @@ void tones_build(lv_obj_t *scr); void tones_open(void);
 void area_build(lv_obj_t *scr); void area_open(void); void area_tick(void);   // ui_area.cpp
 void devices_build(lv_obj_t *scr); void devices_open(void); void devices_tick(void);
 void backup_build(lv_obj_t *scr); void backup_open(void); void backup_tick(void);   // ui_backup.cpp
+void options_open(void); void settings_sound_sync(void);   // ui_options.cpp: Settings > Options
 void updates_build(lv_obj_t *scr); void updates_open(void); void updates_tick(void);   // ui_updates.cpp: firmware updates from GitHub   // ui_devices.cpp           // ui_tones.cpp: notification tones pop-up + editor   // ui_radioset.cpp: radio presets pop-up
 void ui_discover_open(void);                   // opens "who hears me": asks nearby repeaters (max once a minute)
 void reachpg_build(lv_obj_t *scr); void reachpg_open(int tab);   // ui_reachpg.cpp: the Reach page, tab 0..4

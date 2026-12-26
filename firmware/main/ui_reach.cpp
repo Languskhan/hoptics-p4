@@ -203,7 +203,7 @@ static void arrow(lv_obj_t *p, const char *label, lv_color_t col) {
 typedef struct { bool have; double la, lo; } pt_t;
 static void link(pt_t *prev, pt_t cur, double *tot, int *known, int *links) {
     char d[16] = "";
-    if (prev->have && cur.have) { double m = miles(prev->la, prev->lo, cur.la, cur.lo); *tot += m; (*known)++; snprintf(d, sizeof d, "%.1f mi", m); }
+    if (prev->have && cur.have) { double m = dist_shown(prev->la, prev->lo, cur.la, cur.lo); *tot += m; (*known)++; snprintf(d, sizeof d, "%.1f %s", m, dist_unit()); }
     (*links)++;
     arrow(r_chain, d, C_MUTE);
     *prev = cur;
@@ -230,7 +230,7 @@ static void path_chain(const hx_pkt_t *p, const char *origin, const hx_contact_t
     link(&prev, me, &tot, &known, &links);
     chip(r_chain, "YOU", "This console", true, false);
     int o;
-    if (known) o = snprintf(foot, fn, "Known distance %.1f mi over %d of %d link%s.", tot, known, links, links == 1 ? "" : "s");
+    if (known) o = snprintf(foot, fn, "Known distance %.1f %s over %d of %d link%s.", tot, dist_unit(), known, links, links == 1 ? "" : "s");
     else o = snprintf(foot, fn, "Distances show when both ends of a link have shared a position%s.", st->gps_fix ? "" : " (no GPS fix here)");
     if (o > 0 && (size_t)o < fn && shared)
         snprintf(foot + o, fn - o, " %d code%s used by more than one node: that hop could be either.", shared, shared == 1 ? " is" : "s are");
@@ -260,7 +260,7 @@ static void fill_common(const hx_pkt_t *p, const hx_status_t *st, uint32_t when_
     if (toa > 0) snprintf(v, sizeof v, "%.0f ms", toa); else snprintf(v, sizeof v, "-");
     set_text_if(r_val[6], v);
     if (when_txt) set_text_if(r_val[7], when_txt);
-    else if (st->clock_set && when_unix > 1700000000u) { time_t t = when_unix; struct tm tm; localtime_r(&t, &tm); strftime(v, sizeof v, "%H:%M:%S", &tm); set_text_if(r_val[7], v); }
+    else if (st->clock_set && when_unix > 1700000000u) { time_t t = when_unix; struct tm tm; localtime_r(&t, &tm); prefs_time(v, sizeof v, "%H:%M:%S", &tm); set_text_if(r_val[7], v); }
     else set_text_if(r_val[7], "-");
 }
 static void show(int mode) {

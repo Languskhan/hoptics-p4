@@ -303,6 +303,21 @@ static inline bool rx_hex_key6(const char *hex, uint8_t out[6]) {
     return true;
 }
 
+// ---- Verified mark: when to ask the server about a message we sent, and who counts ----
+// Asked at 20 s, 1, 3, 7 and 14 min after the send (reports trickle in), and no more once enough observers have it.
+static inline uint32_t rx_vfy_due_ms(int tries) { static const uint16_t S[] = {20, 60, 180, 420, 840}; return tries >= 0 && tries < 5 ? S[tries] * 1000u : 0; }   // 0 = no more
+// Different observers in the reports; 'skip' holds the 12-hex keys of this console and the owner's own nodes.
+static inline int rx_vfy_count(const rx_report_t *r, int n, const char (*skip)[13], int ns) {
+    int c = 0;
+    for (int i = 0; i < n && i < RX_REPORTS_MAX; i++) {
+        bool no = !r[i].key[0];
+        for (int k = 0; k < ns && !no; k++) no = !strncmp(r[i].key, skip[k], 12);
+        for (int k = 0; k < i && !no; k++) no = !strncmp(r[i].key, r[k].key, 12);
+        c += !no;
+    }
+    return c;
+}
+
 // ---- the sent log (node.cpp keeps one ring under its lock; mesh task writes, the UI copies) ----
 typedef struct { rx_sent_t e[RX_SENT_MAX]; uint8_t head, count; uint32_t next_id; } rx_sent_ring_t;
 // A new entry (zeroed, id given), the oldest dropped when full.

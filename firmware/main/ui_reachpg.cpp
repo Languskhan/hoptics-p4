@@ -10,6 +10,8 @@
 #include "reach.h"
 #include "reach_calc.h"
 #include "region_parse.h"      // rg_text
+#include "map.h"               // the map behind the routes
+#include "prefs_fmt.h"         // Web Mercator
 #include "esp_timer.h"
 #include "esp_heap_caps.h"
 #include <stdlib.h>
@@ -185,7 +187,7 @@ static void code_name(char *o, size_t n, const uint8_t *c, int hs, bool *guess, 
 static const hx_contact_t *contact_by6(const uint8_t *k) { for (int i = 0; i < s_oc_n; i++) if (!memcmp(s_oc[i].pub, k, 6)) return &s_oc[i]; return NULL; }
 static void clock_or_ago(char *o, size_t n, uint32_t t, uint32_t t_ms) {
     hx_status_t st; hx_get_status(&st);
-    if (st.clock_set && t > 1700000000u) { time_t tt = t; struct tm tm; localtime_r(&tt, &tm); strftime(o, n, "%H:%M", &tm); }
+    if (st.clock_set && t > 1700000000u) { time_t tt = t; struct tm tm; localtime_r(&tt, &tm); prefs_time(o, n, "%H:%M", &tm); }
     else if (t_ms) { char a[12]; ago(a, sizeof a, now_ms() / 1000, t_ms / 1000); snprintf(o, n, "%s ago", a); }
     else snprintf(o, n, "earlier");
 }
@@ -360,21 +362,35 @@ static int resolve(const rx_follow_t *f, pt_t org) {
     for (int h = 0; h < nh; h++) if (P->up[h] == -2) { P->up[h] = -1; P->sel[h] = (int8_t)choose(&f->hop[h], org); }
     return depth;
 }
-// Map projection: equirectangular around the middle of the points, fitted to the box (works anywhere; longitudes
-// are unwrapped around the first point so a route across 180 degrees stays together).
-typedef struct { double la0, lo0, lo_ref, k, s; int cx, cy; } proj_t;
+// Map projection: Web Mercator, the same as the map tiles, so a dot sits on its real place on the map behind it (and
+// without a map the picture is the same shape). Longitudes are unwrapped around the first point so a route across 180
+// degrees stays together. S = pixels round the whole world; with a map it is a whole zoom (tiles are never scaled).
+// Hides the map behind a drawing when that drawing ends without having asked for it (no flicker when it asks again).
+struct under_t { bool on = false; ~under_t() { if (!on) map_under_hide(); } };
+typedef struct { double x0, y0, lo_ref, la0, S, mpp; int cx, cy, z; } proj_t;   // mpp: miles per pixel; z: map zoom, -1 none
+static int f_zo, f_px, f_py;                       // Follow map: zoom steps and pixels moved by hand since the last fit
 static double unwrap(double lo, double ref) { while (lo - ref > 180) lo -= 360; while (lo - ref < -180) lo += 360; return lo; }
+static bool map_on(void) { return prefs()->rmap != 0; }
 static void proj_fit(proj_t *pj, int n, int w, int h, int cx, int cy) {
-    double a = 90, b = -90, c = 1e9, d = -1e9; pj->lo_ref = n ? P->plo[0] : 0;
-    for (int i = 0; i < n; i++) { double lo = unwrap(P->plo[i], pj->lo_ref); a = fmin(a, P->pla[i]); b = fmax(b, P->pla[i]); c = fmin(c, lo); d = fmax(d, lo); }
-    if (!n) { a = b = 0; c = d = 0; }
-    pj->la0 = (a + b) / 2; pj->lo0 = (c + d) / 2; pj->k = fmax(0.05, cos(pj->la0 * M_PI / 180));
-    double sx = fmax((d - c) * pj->k, 0.02), sy = fmax(b - a, 0.02);          // at least ~1.4 mi across
-    pj->s = fmin(w / sx, h / sy); pj->cx = cx; pj->cy = cy;
+    double a = 1e9, b = -1e9, c = 1e9, d = -1e9; pj->lo_ref = n ? P->plo[0] : 0;
+    for (int i = 0; i < n; i++) { double x = hx_mx(unwrap(P->plo[i], pj->lo_ref)), y = hx_my(P->pla[i]); a = fmin(a, y); b = fmax(b, y); c = fmin(c, x); d = fmax(d, x); }
+    if (!n) { a = b = c = d = 0.5; }
+    pj->x0 = (c + d) / 2; pj->y0 = (a + b) / 2;
+    pj->la0 = 180 / M_PI * atan(sinh(M_PI * (1 - 2 * pj->y0)));
+    double sx = fmax(d - c, 0.02 / 360), sy = fmax(b - a, 0.02 / 360), z = log2(fmin(w / sx, h / sy) / 256);   // at least ~1 mi across
+    pj->z = -1;
+    if (map_on() && n && floor(z + 0.04) >= MAP_UNDER_ZMIN) {
+        int top = map_under_zmax(), zi = (int)floor(z + 0.04); if (zi > top) zi = top;
+        if (zi + f_zo > top) f_zo = top - zi;
+        if (zi + f_zo < MAP_UNDER_ZMIN) f_zo = MAP_UNDER_ZMIN - zi;
+        pj->z = zi + f_zo; z = pj->z;
+    } else { if (f_zo < -4) f_zo = -4; if (f_zo > 6) f_zo = 6; z += f_zo; }
+    pj->S = 256 * exp2(z); pj->mpp = hx_mi_px(pj->la0, pj->S);
+    pj->cx = cx + f_px; pj->cy = cy + f_py;
 }
 static void proj(const proj_t *pj, double la, double lo, int *x, int *y) {
-    *x = pj->cx + (int)lround((unwrap(lo, pj->lo_ref) - pj->lo0) * pj->k * pj->s);
-    *y = pj->cy - (int)lround((la - pj->la0) * pj->s);
+    double px = pj->cx + (hx_mx(unwrap(lo, pj->lo_ref)) - pj->x0) * pj->S, py = pj->cy + (hx_my(la) - pj->y0) * pj->S;
+    *x = (int)lround(fmax(-12000, fmin(12000, px))); *y = (int)lround(fmax(-12000, fmin(12000, py)));   // far off the view: still a sane line
 }
 static bool add_edge(int from, int to) {                                      // from -1 = the sender; dedupe
     for (int i = 0; i < P->nedge; i++) if (P->edge[i][0] == (uint8_t)(from + 1) && P->edge[i][1] == (uint8_t)to) return false;
@@ -482,11 +498,12 @@ static void fol_summary(char *o, size_t n, const rx_follow_t *f, bool server) {
 }
 // Distance rings round the sender (or this console): a round step so about three fit the farthest point.
 static void fol_rings(const proj_t *pj, pt_t c, int npt) {
-    if (!c.ok || !(pj->s > 0)) return;
+    if (!c.ok || !(pj->S > 0)) return;
     int cx, cy; proj(pj, c.la, c.lo, &cx, &cy);
-    double mpp = 69.05 / pj->s, ext = 60, corner = 0;
+    double mpp = mi_to_unit(hx_mi_px(c.la, pj->S)), ext = 60, corner = 0;   // in the chosen unit
     for (int i = 0; i < npt && i < PTS_MAX; i++) { int x, y; proj(pj, P->pla[i], P->plo[i], &x, &y); ext = fmax(ext, hypot(x - cx, y - cy)); }
     for (int i = 0; i < 4; i++) corner = fmax(corner, hypot((i & 1 ? 578 : 0) - cx, (i & 2 ? 304 : 0) - cy));
+    if (f_zo) ext = 260;                          // zoomed by hand: rings that suit what is on screen
     double want = ext * mpp / 3, p10 = pow(10, floor(log10(want))), step = p10;
     if (!isfinite(want) || want <= 0) return;
     if (want >= 5 * p10) step = 5 * p10; else if (want >= 2.5 * p10) step = 2.5 * p10; else if (want >= 2 * p10) step = 2 * p10;
@@ -497,10 +514,10 @@ static void fol_rings(const proj_t *pj, pt_t c, int npt) {
         int ri = (int)lround(r);
         lv_obj_t *o = plain(f_layer, cx - ri, cy - ri, 2 * ri, 2 * ri); no_click(o);
         lv_obj_set_style_radius(o, LV_RADIUS_CIRCLE, 0); lv_obj_set_style_border_width(o, 1, 0);
-        lv_obj_set_style_border_color(o, C_LINE, 0); drawn++;
-        char t[16]; snprintf(t, sizeof t, "%g mi", k * step);
+        lv_obj_set_style_border_color(o, pj->z >= 0 ? C_FAINT : C_LINE, 0); drawn++;
+        char t[16]; snprintf(t, sizeof t, "%g %s", k * step, dist_unit());
         int ly = cy - ri + 2 >= 40 ? cy - ri + 2 : cy + ri - 16 <= 264 ? cy + ri - 16 : -1;
-        if (ly >= 0 && cx + 4 < 540) text(f_layer, &hx_mono12, C_MUTE, cx + 4, ly, t);
+        if (ly >= 0 && cx + 4 < 540) { lv_obj_t *rl = text(f_layer, &hx_mono12, pj->z >= 0 ? C_DIM : C_MUTE, cx + 4, ly, t); no_click(rl); }
     }
 }
 // A card in the hop chain under Route to.
@@ -551,7 +568,7 @@ static int fol_chain(const rx_follow_t *f, pt_t org, int osel, bool server) {
         else qok = place_of(f, h, &q);
         double km = pok && qok ? km_pt(pa, q) : -1;
         c[0] = 0;
-        if (km >= 0) { rx_dist(d1, sizeof d1, km, true, false); snprintf(c, sizeof c, "%s hop%s", d1, g || pg ? "?" : ""); } else unk++;
+        if (km >= 0) { rx_dist(d1, sizeof d1, km, !prefs()->km, false); snprintf(c, sizeof c, "%s hop%s", d1, g || pg ? "?" : ""); } else unk++;
         char nm[32];
         if (last) {
             if (is_me(r)) snprintf(a, sizeof a, "This console"); else field_name(a, sizeof a, r->name, sizeof r->name, 26);
@@ -573,7 +590,7 @@ static int fol_chain(const rx_follow_t *f, pt_t org, int osel, bool server) {
         snprintf(from, sizeof from, "%s", nm); pa = q; pok = qok; pg = g;
     }
     if (best >= 0) {
-        rx_dist(d1, sizeof d1, best, true, false);
+        rx_dist(d1, sizeof d1, best, !prefs()->km, false);
         snprintf(l1, sizeof l1, "%s: %s%s", unk ? "Longest placed hop" : "Longest hop", d1, bguess ? ", likely" : "");
         snprintf(l2, sizeof l2, "%s \xE2\x86\x92 %s", bfrom, bto);
     } else { snprintf(l1, sizeof l1, "Longest hop: unknown"); snprintf(l2, sizeof l2, "No hop on this route has both ends placed."); }
@@ -592,12 +609,54 @@ static void opick_rows(const rx_follow_t *f, pt_t ref, int osel) {
         else field_name(a, sizeof a, r->name, sizeof r->name, 30);
         lv_obj_t *l = text(w, &hx_f16, i == osel ? C_ACC : C_TEXT, 6, 3, a[0] ? a : "?"); one_line(l, 230);
         double km = is_me(r) ? -1 : km_pt(ref, obs_pt(r));
-        if (km >= 0) { rx_dist(d1, sizeof d1, km, true, false); lv_obj_t *k = text(w, &hx_mono12, C_SOFT, 0, 6, d1); lv_obj_align(k, LV_ALIGN_TOP_RIGHT, -6, 6); }
+        if (km >= 0) { rx_dist(d1, sizeof d1, km, !prefs()->km, false); lv_obj_t *k = text(w, &hx_mono12, C_SOFT, 0, 6, d1); lv_obj_align(k, LV_ALIGN_TOP_RIGHT, -6, 6); }
         int np = r->np < RX_RPATH_MAX ? r->np : RX_RPATH_MAX;
         char s[20] = "no SNR"; if (r->has_snr && isfinite(r->snr) && fabsf(r->snr) < 100) snprintf(s, sizeof s, "%+.1f dB", r->snr);
         if (np) snprintf(t, sizeof t, "%s \xC2\xB7 %d hop%s", s, np, np == 1 ? "" : "s"); else snprintf(t, sizeof t, "%s \xC2\xB7 heard it directly", s);
         lv_obj_t *u = text(w, &hx_mono12, C_DIM, 6, 25, t); one_line(u, 320);
     }
+}
+// Follow map: + and - zoom a step, the third button fits everything again, the fourth shows or hides the map.
+static lv_obj_t *f_mb[4], *f_credit, *f_legend; static bool f_drag;
+static void fol_map_ui(bool mapped, bool any) {
+    for (int i = 0; i < 3; i++) show_if(f_mb[i], any);
+    lv_obj_set_style_border_color(f_mb[3], map_on() ? C_ACC : C_LINE, 0);
+    lv_obj_set_style_text_color(lv_obj_get_child(f_mb[3], 0), map_on() ? C_ACC : C_DIM, 0);
+    show_if(f_credit, mapped);
+    if (mapped) { set_text_if(f_credit, map_credit()); lv_obj_align(f_credit, LV_ALIGN_TOP_RIGHT, -4, 314); }
+    lv_opa_t o = mapped ? LV_OPA_80 : LV_OPA_TRANSP;             // text over the map gets a patch of the card's colour
+    if (lv_obj_get_style_bg_opa(f_legend, 0) != o) { lv_obj_set_style_bg_opa(f_legend, o, 0); lv_obj_set_style_bg_opa(f_note, o, 0); }
+}
+static void fol_draw(void);
+static void map_toggle(void) {
+    prefs_save("rmap", &prefs_mut()->rmap, map_on() ? 0 : 1);
+    if (map_on() && !prefs()->maps) toast("Map on. Downloads are off in Settings > Options, so only saved parts show");
+}
+static void mbtn_cb(lv_event_t *e) {
+    if (!P) return;
+    switch ((int)(intptr_t)lv_event_get_user_data(e)) {
+    case 0: if (f_zo < 12) { f_zo++; f_px *= 2; f_py *= 2; } break;
+    case 1: if (f_zo > -12) { f_zo--; f_px /= 2; f_py /= 2; } break;
+    case 2: f_zo = f_px = f_py = 0; break;
+    default: map_toggle(); f_zo = f_px = f_py = 0; break;
+    }
+    fol_draw();
+}
+// Dragging moves what is already drawn (lines, dots, names and the tiles); it is drawn afresh once the finger lifts.
+static void fdrag_cb(lv_event_t *e) {
+    if (!P) return;
+    lv_event_code_t c = lv_event_get_code(e);
+    if (c == LV_EVENT_PRESSED) { f_drag = false; return; }
+    if (c == LV_EVENT_PRESSING) {
+        lv_point_t v; lv_indev_get_vect(lv_indev_active(), &v);
+        if ((!v.x && !v.y) || !F.on || !lv_obj_get_child_count(f_layer)) return;
+        f_drag = true; f_px += v.x; f_py += v.y;
+        lv_obj_invalidate(f_layer);
+        for (uint32_t i = 0; i < lv_obj_get_child_count(f_layer); i++) { lv_obj_t *o = lv_obj_get_child(f_layer, (int32_t)i); lv_obj_set_pos(o, lv_obj_get_style_x(o, 0) + v.x, lv_obj_get_style_y(o, 0) + v.y); }
+        map_under_pan(v.x, v.y);
+        return;
+    }
+    if (f_drag) { f_drag = false; fol_draw(); }
 }
 static void fol_draw(void) {
     if (!P) return;
@@ -626,6 +685,7 @@ static void fol_draw(void) {
         set_text_if(f_rtl, "No observer yet"); enable(f_rt, false); lv_obj_add_flag(f_opick, LV_OBJ_FLAG_HIDDEN);
         text(f_list, &hx_f14, C_MUTE, 0, 6, F.on ? "Nothing heard yet." : "Pick a packet to see who heard it.");
         set_text_if(f_long1, "Longest hop: -"); set_text_if(f_long2, "No route to measure yet.");
+        map_under_hide(); fol_map_ui(false, false);
         return;
     }
     pt_t me = my_pos(), org = F.mine ? me : f->has_origin ? mk_pt(f->origin.placed, f->origin.lat, f->origin.lon) : mk_pt(false, 0, 0);
@@ -643,7 +703,10 @@ static void fol_draw(void) {
     for (int i = 0; i < nh; i++) { pt_t q; if (place_of(f, i, &q)) { P->pla[n] = q.la; P->plo[n++] = q.lo; } }
     for (int i = 0; i < nr && n < PTS_MAX - 1; i++) { pt_t q = obs_pt(&f->r[i]); if (q.ok) { P->pla[n] = q.la; P->plo[n++] = q.lo; } }
     if (me.ok && n < PTS_MAX) { P->pla[n] = me.la; P->plo[n++] = me.lo; }
-    proj_t pj; proj_fit(&pj, n, 520, 196, 289, 154);
+    proj_t pj; proj_fit(&pj, n, 480, 196, 262, 154);        // clear of the map buttons on the right
+    bool mapped = pj.z >= 0 && map_under_show(0, pj.la0, 360 * pj.x0 - 180, pj.z, pj.cx, pj.cy);
+    if (!mapped) map_under_hide();
+    fol_map_ui(mapped, n > 0);
     fol_rings(&pj, ref, n);
     bool rings = lv_obj_get_child_count(f_layer) > 0;
     int base = (int)lv_obj_get_child_count(f_layer);
@@ -742,11 +805,11 @@ static void fol_draw(void) {
     for (int i = 0; i < nlo; i++) lv_obj_move_to_index(labo[i], base + nl);
     if (!n) text(f_layer, &hx_f16, C_MUTE, 110, 140, "No positions known: nothing to place on the map.");
     // with no rings (no centre known), a scale bar: a round distance about 100 px long
-    double mpp = 69.05 / pj.s, want = 100 * mpp, p10 = pow(10, floor(log10(want))), nice = p10;
+    double mpp = mi_to_unit(pj.mpp), want = 100 * mpp, p10 = pow(10, floor(log10(want))), nice = p10;
     if (want >= 5 * p10) nice = 5 * p10; else if (want >= 2 * p10) nice = 2 * p10;
     int bw = (int)lround(nice / mpp); if (bw < 4) bw = 4; if (bw > 200) bw = 200;
     lv_obj_set_width(f_scale, bw); lv_obj_set_x(f_scale, 578 - bw);
-    snprintf(t, sizeof t, nice < 1 ? "%.1f mi" : "%.0f mi", nice); set_text_if(f_scalel, t);
+    snprintf(t, sizeof t, nice < 1 ? "%.1f %s" : "%.0f %s", nice, dist_unit()); set_text_if(f_scalel, t);
     lv_obj_align_to(f_scalel, f_scale, LV_ALIGN_OUT_TOP_RIGHT, 0, -2);
     show_if(f_scale, n > 0 && !rings); show_if(f_scalel, n > 0 && !rings);
     // numbers, always "at least"; farthest from the sender (or this console when the sender isn't known)
@@ -756,7 +819,7 @@ static void fol_draw(void) {
     rx_atleast(t, sizeof t, (unsigned)nh, true); tile_set(0, t);
     if (server) rx_atleast(t, sizeof t, (unsigned)obs_count(f), true); else snprintf(t, sizeof t, "-"); tile_set(1, t);
     rx_atleast(t, sizeof t, (unsigned)depth, true); tile_set(2, t);
-    rx_dist(t, sizeof t, far, true, true); tile_set(3, t);
+    rx_dist(t, sizeof t, far, !prefs()->km, true); tile_set(3, t);
     t[0] = 0;
     if (unplaced || unobs) snprintf(t, sizeof t, "Not on the map (no position): %d repeater%s, %d observer%s", unplaced, unplaced == 1 ? "" : "s", unobs, unobs == 1 ? "" : "s");
     set_text_if(f_note, t);
@@ -775,7 +838,7 @@ static void fol_draw(void) {
         if (is_me(sr)) { char hn[24]; hop_name(hn, sizeof hn, f, sr->np ? sr->p[0] : -1, 12); snprintf(a, sizeof a, "This console%s%s", F.mine && sr->np ? " \xC2\xB7 via " : "", F.mine && sr->np ? hn : ""); }
         else field_name(a, sizeof a, sr->name, sizeof sr->name, 22);
         double km = is_me(sr) ? -1 : km_pt(ref, obs_pt(sr));
-        if (km >= 0) { rx_dist(d1, sizeof d1, km, true, false); } else snprintf(d1, sizeof d1, "%s", is_me(sr) ? "" : "no place");
+        if (km >= 0) { rx_dist(d1, sizeof d1, km, !prefs()->km, false); } else snprintf(d1, sizeof d1, "%s", is_me(sr) ? "" : "no place");
         if (sr->has_snr && isfinite(sr->snr) && fabsf(sr->snr) < 100) snprintf(s, sizeof s, "%+.1f dB", sr->snr);
         snprintf(t, sizeof t, "%s%s%s%s%s", a, d1[0] ? " \xC2\xB7 " : "", d1, s[0] ? " \xC2\xB7 " : "", s);
         set_text_if(f_rtl, t);
@@ -793,9 +856,13 @@ static void fol_status(void) {
     else if (no_server()) snprintf(m, sizeof m, "No server set: only what this console heard. Set one on the Region page.");
     else if (no_wifi()) snprintf(m, sizeof m, "No Wi-Fi: only what this console heard. Asks again when it's back.");
     else if (F.got && !F.nf) {
-        char w[24]; rg_text(w, sizeof w, P->fol.when);
+        char w[24], iso[41]; int64_t ut; snprintf(iso, sizeof iso, "%.23s", P->fol.when);
+        if (rg_iso(iso, &ut)) { time_t tt = (time_t)ut; struct tm tm; localtime_r(&tt, &tm); prefs_time(w, sizeof w, "%H:%M:%S", &tm); }   // the server's UTC, as this console's clock shows it
+        else {
+        rg_text(w, sizeof w, P->fol.when);
         char *c = strrchr(w, 'T'); if (!c) c = strrchr(w, ' '); if (c && strchr(c, ':')) memmove(w, c + 1, strlen(c));   // the time is enough
         if (strlen(w) > 8) { int k = 8; while (k && ((uint8_t)w[k] & 0xC0) == 0x80) k--; w[k] = 0; }   // never mid-character
+        }
         if (!P->fol.flood) snprintf(m, sizeof m, "Sent along a set route, so it doesn't list who carried it: only its observers. From %s.", host);
         else snprintf(m, sizeof m, "Dashed = likely (shared code)%s%s. From %s.", w[0] ? ", first seen " : "", w, host); }   // time first: a long host is cut, not it
     else if (F.got) { snprintf(m, sizeof m, "%s has no reports of it (yet): what this console heard.", host); retry = true; }
@@ -814,7 +881,7 @@ static void fol_ask(void) {
     if (!F.on || zero8(F.hash) || !srv_ok()) return;
     memcpy(g_ask_hash, F.hash, 8); F.asked = true; ask(0, RX_Q_PACKET);
 }
-static void fol_start(void) { F.got = F.nf = false; fol_ask(); fol_draw(); }
+static void fol_start(void) { f_zo = f_px = f_py = 0; F.got = F.nf = false; fol_ask(); fol_draw(); }
 static void fol_from_sent(const rx_sent_t *s) {
     memset(&F, 0, sizeof F); F.on = F.mine = F.has_s = true; F.s = *s; memcpy(F.hash, s->hash, 8);
 }
@@ -927,14 +994,27 @@ static void build_follow(lv_obj_t *b) {
     button(m, 420, -4, 160, 44, LV_SYMBOL_LIST " Pick packet", pick_open_cb, NULL, false);
     f_sum = text(m, &hx_f14, C_GOOD, 4, 45, ""); one_line(f_sum, 572);
     lv_obj_t *g = box(m, 0, 66, 578, 1, C_LINE); lv_obj_set_style_bg_opa(g, LV_OPA_40, 0);
-    f_layer = plain(m, 0, 66, 578, 304); no_click(f_layer);
+    map_under_build(0, m, 0, 67, 578, 303);          // the map, under the drawing
+    f_layer = plain(m, 0, 66, 578, 304);
+    lv_obj_remove_flag(f_layer, LV_OBJ_FLAG_SCROLL_CHAIN);
+    lv_obj_add_event_cb(f_layer, fdrag_cb, LV_EVENT_PRESSED, NULL); lv_obj_add_event_cb(f_layer, fdrag_cb, LV_EVENT_PRESSING, NULL);
+    lv_obj_add_event_cb(f_layer, fdrag_cb, LV_EVENT_RELEASED, NULL); lv_obj_add_event_cb(f_layer, fdrag_cb, LV_EVENT_PRESS_LOST, NULL);
     f_stat = text(m, &hx_f14, C_SOFT, 0, 70, ""); lv_obj_set_size(f_stat, 460, 38); lv_label_set_long_mode(f_stat, LV_LABEL_LONG_MODE_DOTS);
     lv_obj_set_style_bg_color(f_stat, C_CARD, 0); lv_obj_set_style_bg_opa(f_stat, LV_OPA_80, 0);
     f_retry = button(m, 474, 70, 104, 44, "Try again", [](lv_event_t *) { F.got = F.nf = false; fol_ask(); fol_status(); }, NULL, false);
     f_note = text(m, &hx_mono12, C_MUTE, 0, 334, ""); one_line(f_note, 460);
     lv_obj_t *lg = text(m, &hx_mono12, C_DIM, 0, 352, "\xE2\x97\x8F repeater  \xE2\x96\xA0 observer  - - likely (shared code)  \xE2\x80\x94 route to the one you picked"); one_line(lg, 578);
+    f_legend = lg; lv_obj_set_style_bg_color(lg, C_CARD, 0); lv_obj_set_style_bg_color(f_note, C_CARD, 0);
     f_scale = box(m, 476, 330, 100, 2, C_SOFT); lv_obj_set_style_pad_all(f_scale, 0, 0); lv_obj_set_style_border_width(f_scale, 0, 0);
     f_scalel = text(m, &hx_mono12, C_SOFT, 500, 312, "");
+    f_credit = text(m, &hx_mono12, C_MUTE, 0, 314, "");
+    lv_obj_set_style_bg_color(f_credit, C_CARD, 0); lv_obj_set_style_bg_opa(f_credit, LV_OPA_80, 0); lv_obj_set_style_pad_hor(f_credit, 3, 0);
+    lv_obj_add_flag(f_credit, LV_OBJ_FLAG_HIDDEN);
+    static const char *const MB[4] = { LV_SYMBOL_PLUS, LV_SYMBOL_MINUS, LV_SYMBOL_REFRESH, LV_SYMBOL_IMAGE };
+    for (int i = 0; i < 4; i++) {
+        f_mb[i] = button(m, 534, 118 + i * 48, 44, 44, MB[i], mbtn_cb, (void *)(intptr_t)i, false);
+        lv_obj_set_style_pad_all(f_mb[i], 0, 0); lv_obj_set_style_bg_opa(f_mb[i], LV_OPA_80, 0);
+    }
     lv_obj_t *rp = hud_card(b, 20, 400, 600, 58, NULL, true); lv_obj_set_style_pad_ver(rp, 6, 0);
     button(rp, 0, 0, 120, 44, LV_SYMBOL_PLAY " Replay", play_btn_cb, NULL, true);
     f_slider = lv_slider_create(rp); lv_obj_set_pos(f_slider, 142, 17); lv_obj_set_size(f_slider, 280, 10);
@@ -1216,8 +1296,8 @@ static void cmp_row(int r, const char *was, const char *now, double d, bool show
     char c[48] = "", v[16]; lv_color_t col = C_MUTE;
     if (show_d) {                                 // U+2212 minus: never a line break or a hyphen look-alike
         int sg = delta_txt(v, sizeof v, d, mi);
-        if (sg > 0) { snprintf(c, sizeof c, "\xE2\x96\xB2 +%s%s", v, mi ? " mi" : ""); col = C_GOOD; }
-        else if (sg < 0) { snprintf(c, sizeof c, "\xE2\x96\xBC \xE2\x88\x92%s%s", v, mi ? " mi" : ""); col = c_down(); }
+        if (sg > 0) { snprintf(c, sizeof c, "\xE2\x96\xB2 +%s%s", v, mi ? (prefs()->km ? " km" : " mi") : ""); col = C_GOOD; }
+        else if (sg < 0) { snprintf(c, sizeof c, "\xE2\x96\xBC \xE2\x88\x92%s%s", v, mi ? (prefs()->km ? " km" : " mi") : ""); col = c_down(); }
         else snprintf(c, sizeof c, "same");
     }
     set_text_if(t_cr[r][3], c); text_color_if(t_cr[r][3], col);
@@ -1226,7 +1306,7 @@ static void vbox_set(lv_color_t c, const char *t1, const char *t2) {
     lv_obj_set_style_border_color(t_vbox, c, 0); lv_obj_set_style_bg_color(t_vbox, c, 0);
     set_text_if(t_vb1, t1); text_color_if(t_vb1, c); set_text_if(t_vb2, t2);
 }
-static double km_mi(int32_t km_m) { return rx_km_to_mi(km_m / 1000.0); }
+static double km_mi(int32_t km_m) { return km_to_unit(km_m / 1000.0); }   // in the chosen unit
 static bool was_asked(const rx_test_rec_t *r) { return (r->flags & RX_TREC_ASKED) != 0; }
 static void cmp_draw(void) {
     uint8_t k6[6]; bool cur = false, on = cmp_node(k6, &cur);
@@ -1263,9 +1343,9 @@ static void cmp_draw(void) {
         if (has_was && w_ask) snprintf(a, sizeof a, "%u", (unsigned)was->observers); else snprintf(a, sizeof a, "-");
         if (cur && now_ask) snprintf(b, sizeof b, "%u", (unsigned)l.observers); else snprintf(b, sizeof b, "-");
         cmp_row(2, a, b, (double)l.observers - (double)was->observers, sd && w_ask && now_ask, false);
-        rx_dist(a, sizeof a, has_was && was->km_m >= 0 ? was->km_m / 1000.0 : -1, true, true);   // "38+ mi", as the tile
-        rx_dist(b, sizeof b, cur && l.has_km ? l.km : -1, true, true);
-        cmp_row(3, a, b, (cur && l.has_km ? rx_km_to_mi(l.km) : 0) - (was->km_m >= 0 ? km_mi(was->km_m) : 0), sd && l.has_km && was->km_m >= 0, true);
+        rx_dist(a, sizeof a, has_was && was->km_m >= 0 ? was->km_m / 1000.0 : -1, !prefs()->km, true);   // "38+ mi", as the tile
+        rx_dist(b, sizeof b, cur && l.has_km ? l.km : -1, !prefs()->km, true);
+        cmp_row(3, a, b, (cur && l.has_km ? km_to_unit(l.km) : 0) - (was->km_m >= 0 ? km_mi(was->km_m) : 0), sd && l.has_km && was->km_m >= 0, true);
     }
     // the plain verdict, and the note that belongs to the test it is compared with
     lv_obj_set_y(t_vbox, fresh && !t_other ? CMP_HEAD_Y : CMP_BOX_Y);
@@ -1383,7 +1463,7 @@ static int dh_rows(pt_t at, int sf) {             // rows drawn
         text(r, &hx_mono12, cc, 0, 6, d->code);
         ctext(r, &hx_f14, d->guess ? C_SOFT : C_TEXT, 42, 4, 164, d->name);
         char s[16]; double km = km_pt(at, d->at);
-        if (d->kind != 2 || km >= 0) { rx_dist(s, sizeof s, km, true, false); rtext(r, &hx_mono12, C_DIM, 206, 6, 52, s); }
+        if (d->kind != 2 || km >= 0) { rx_dist(s, sizeof s, km, !prefs()->km, false); rtext(r, &hx_mono12, C_DIM, 206, 6, 52, s); }
         if (d->has_snr) { snprintf(s, sizeof s, "%+.1f", d->snr); rtext(r, &hx_mono12, tone_col(rx_margin_tone(d->snr, sf)), 258, 6, 38, s); }
         else rtext(r, &hx_mono12, C_MUTE, 258, 6, 38, "\xE2\x80\x94");             // no signal reported
     }
@@ -1396,9 +1476,11 @@ static int dh_rows(pt_t at, int sf) {             // rows drawn
 // distance rings every third of the farthest (miles).
 #define MAP_W 236
 #define MAP_H 248
+static lv_obj_t *t_mcred;
 static void map_draw(pt_t at) {
     lv_obj_clean(t_mlay);
-    const int CX = MAP_W / 2, CY = 132, R = 92;
+    const int CX = MAP_W / 2, CY = 132; double R = 92; under_t un; bool &mapped = un.on;
+    struct cred_t { bool &m; ~cred_t() { show_if(t_mcred, m); } } cg{un.on};
     if (!at.ok) { wrap(t_mlay, &hx_f14, C_MUTE, 16, 104, MAP_W - 32, "This node has no position, so nobody can be placed around it."); return; }
     const rx_follow_t *f = T.got ? &P->tf : NULL;
     int nh = f ? (f->nh < RX_HOPS_MAX ? f->nh : RX_HOPS_MAX) : 0, nr = f ? (f->nr < RX_REPORTS_MAX ? f->nr : RX_REPORTS_MAX) : 0;
@@ -1417,21 +1499,26 @@ static void map_draw(pt_t at) {
              T.st == T_LISTEN ? "Nobody heard it yet." : "Nobody we can name heard it directly.");
         return;
     }
-    double want = fmax(rx_km_to_mi(far) / 3, 0.1), p10 = pow(10, floor(log10(want))), step = p10;
+    double want = fmax(km_to_unit(far) / 3, 0.1), p10 = pow(10, floor(log10(want))), step = p10;
     static const double M[] = {1, 1.5, 2, 2.5, 3, 4, 5, 7.5, 10};    // rings close round the farthest (15/30/45, not 20/40/60)
     for (int i = 0; i < 9; i++) { step = M[i] * p10; if (step >= want - 1e-9) break; }
+    if (map_on()) {                               // with a map the outer ring is what fits at a whole map zoom
+        double out = prefs()->km ? 3 * step / 1.609344 : 3 * step; int z = hx_zoom_fit(at.la, out, 104, MAP_UNDER_ZMIN, map_under_zmax());
+        if (z >= 0 && map_under_show(1, at.la, at.lo, z, CX, CY - 1)) { mapped = true; R = out / hx_mi_px(at.la, 256.0 * (1u << z)); }
+    }
+    if (mapped) set_text_if(t_mcred, map_credit());
     double px_mi = R / (3 * step);
     for (int k = 3; k >= 1; k--) {
-        int r = R * k / 3;
+        int r = (int)lround(R * k / 3);
         lv_obj_t *c = plain(t_mlay, CX - r, CY - r, 2 * r, 2 * r); no_click(c);
         lv_obj_set_style_radius(c, LV_RADIUS_CIRCLE, 0); lv_obj_set_style_border_width(c, 1, 0); lv_obj_set_style_border_color(c, C_LINE, 0);
-        char s[16]; snprintf(s, sizeof s, "%g%s", step * k, k == 3 ? " mi" : "");
+        char s[16]; snprintf(s, sizeof s, "%g%s%s", step * k, k == 3 ? " " : "", k == 3 ? dist_unit() : "");
         text(t_mlay, &hx_mono12, C_DIM, CX + 4, CY - r + 2, s);
     }
     double k0 = fmax(0.05, cos(at.la * M_PI / 180));
     auto where = [&](pt_t q, int *x, int *y) {     // bearing from the local flat view, distance from the great circle
         double dx = (unwrap(q.lo, at.lo) - at.lo) * k0, dy = q.la - at.la, len = sqrt(dx * dx + dy * dy);
-        double px = rx_km_to_mi(km_pt(at, q)) * px_mi; if (px > R + 6) px = R + 6;
+        double px = km_to_unit(km_pt(at, q)) * px_mi; if (px > R + 6) px = R + 6;
         *x = CX + (len > 1e-9 ? (int)lround(px * dx / len) : 0); *y = CY - (len > 1e-9 ? (int)lround(px * dy / len) : 0);
     };
     int dots = 0;
@@ -1568,7 +1655,7 @@ static void verdict_draw(void) {
                                       T.self ? "Without the server only this console listens, for 30 s." : "Only this console listens for it.");
     } else {
         hx_status_t st; hx_get_status(&st); char tm[12] = "";
-        if (st.clock_set) { time_t tt = st.clock; struct tm t2; localtime_r(&tt, &t2); strftime(tm, sizeof tm, "%H:%M", &t2); }
+        if (st.clock_set) { time_t tt = st.clock; struct tm t2; localtime_r(&tt, &t2); prefs_time(tm, sizeof tm, "%H:%M", &t2); }
         snprintf(h, sizeof h, "RESULT \xC2\xB7 %s \xC2\xB7 %s", tm[0] ? tm : "NOW", who);
         bg_color_if(t_bar, tc);
         // worse than last time is said in the head too, so "Working well" never stands alone over a drop
@@ -1588,8 +1675,8 @@ static void verdict_draw(void) {
             if (was_asked(&T.prev) && !T.local_only) DROP("observers", T.prev.observers, l.observers);
             #undef DROP
             char dv[16];
-            if (l.has_km && T.prev.km_m >= 0 && delta_txt(dv, sizeof dv, rx_km_to_mi(l.km) - km_mi(T.prev.km_m), true) < 0 && k < TN) {
-                char a[16], b2[16]; rx_dist(a, sizeof a, T.prev.km_m / 1000.0, true, true); rx_dist(b2, sizeof b2, l.km, true, true);
+            if (l.has_km && T.prev.km_m >= 0 && delta_txt(dv, sizeof dv, km_to_unit(l.km) - km_mi(T.prev.km_m), true) < 0 && k < TN) {
+                char a[16], b2[16]; rx_dist(a, sizeof a, T.prev.km_m / 1000.0, !prefs()->km, true); rx_dist(b2, sizeof b2, l.km, !prefs()->km, true);
                 k += snprintf(tips + k, TN - k, "%sfarthest %s\xE2\x86\x92%s", sep, a, b2);
             }
             if (k < TN) k += snprintf(tips + k, TN - k, ". Undo what you changed, or test again to be sure.");
@@ -1612,8 +1699,8 @@ static void verdict_draw(void) {
     if (obs) rx_atleast(v, sizeof v, l.observers, true); else snprintf(v, sizeof v, "-");
     d[0] = 0; if (pv && obs) tile_delta(d, sizeof d, &dc, (double)l.observers - T.prev.observers, false);   // pv: both asked
     tile_val(2, "OBSERVERS", v, d, dc);
-    rx_dist(v, sizeof v, l.has_km ? l.km : -1, true, true);
-    d[0] = 0; if (pv && l.has_km && T.prev.km_m >= 0) tile_delta(d, sizeof d, &dc, rx_km_to_mi(l.km) - km_mi(T.prev.km_m), true);   // miles, from the real values
+    rx_dist(v, sizeof v, l.has_km ? l.km : -1, !prefs()->km, true);
+    d[0] = 0; if (pv && l.has_km && T.prev.km_m >= 0) tile_delta(d, sizeof d, &dc, km_to_unit(l.km) - km_mi(T.prev.km_m), true);   // miles, from the real values
     tile_val(3, "FARTHEST", v, d, dc);
     // heard it directly, the map, then what to try with the room that is left (it scrolls: never cut mid-sentence)
     int rows = dh_rows(at, sf);
@@ -1751,7 +1838,10 @@ static void build_test(lv_obj_t *b) {
     t_map = plain(v, 24, COL_Y, MAP_W, MAP_H); no_click(t_map);
     lv_obj_set_style_radius(t_map, 4, 0); lv_obj_set_style_border_width(t_map, 1, 0); lv_obj_set_style_border_color(t_map, C_LINE, 0);
     lv_obj_set_style_bg_color(t_map, C_BG, 0); lv_obj_set_style_bg_opa(t_map, LV_OPA_50, 0);
+    map_under_build(1, t_map, 1, 1, MAP_W - 4, MAP_H - 26);   // the map, above the key
     t_mlay = plain(t_map, 0, 0, MAP_W, MAP_H); no_click(t_mlay);
+    t_mcred = text(t_map, &hx_mono12, C_MUTE, 2, MAP_H - 40, ""); one_line(t_mcred, MAP_W - 6);
+    lv_obj_set_style_bg_color(t_mcred, C_BG, 0); lv_obj_set_style_bg_opa(t_mcred, LV_OPA_70, 0);
     text(t_map, &hx_mono12, C_DIM, 8, 6, "WHO PICKED IT UP");
     {   // the map's own key, each with its shape (colours alone can match in some themes): dot, dashed line, square
         static lv_point_precise_t kp[2] = {{0, 0}, {16, 0}};
@@ -1789,7 +1879,7 @@ static pt_t code_pt(const uint8_t *c, int hs, bool *guess) {
     return mk_pt(false, 0, 0);
 }
 // "8.1 mi" from here to q (rounded down: the least), "" when either end isn't placed.
-static void km_txt(char *o, size_t n, pt_t a, pt_t b) { double d = km_pt(a, b); if (d < 0) { if (n) o[0] = 0; } else rx_dist(o, n, d, true, false); }
+static void km_txt(char *o, size_t n, pt_t a, pt_t b) { double d = km_pt(a, b); if (d < 0) { if (n) o[0] = 0; } else rx_dist(o, n, d, !prefs()->km, false); }
 
 // ================= 3. Who hears you =================
 static lv_obj_t *h_list[2], *h_note[2], *h_comp, *h_foot, *h_ask, *h_key;
@@ -1808,31 +1898,37 @@ static int link_cmp(const void *a, const void *b) {
     uint32_t vx = idx_cmp_side ? x->we : x->they, vy = idx_cmp_side ? y->we : y->they;
     return vx < vy ? 1 : vx > vy ? -1 : 0;
 }
-// Compass: the farthest place heard in each of 8 directions from this console (both ends' positions known).
-static double h_far[8];
+// Compass: the farthest place (in the chosen unit) heard in each of 8 directions from this console (both ends' positions known).
+static double h_far[8]; static lv_obj_t *h_cred;
 static void far_add(pt_t me, pt_t q) {
     double d = km_pt(me, q); if (d < 0) return;
     double r = M_PI / 180;
     double y = sin((q.lo - me.lo) * r) * cos(q.la * r), x = cos(me.la * r) * sin(q.la * r) - sin(me.la * r) * cos(q.la * r) * cos((q.lo - me.lo) * r);
     double brg = fmod(atan2(y, x) / r + 360 + 22.5, 360);
-    int s = (int)(brg / 45) & 7; double mi = rx_km_to_mi(d); if (mi > h_far[s]) h_far[s] = mi;
+    int s = (int)(brg / 45) & 7; double u = km_to_unit(d); if (u > h_far[s]) h_far[s] = u;
 }
 static void compass_draw(pt_t me) {
     lv_obj_clean(h_comp);
-    const int CX = 180, CY = 180, R = 130;
+    const int CX = 180, CY = 180; double R = 130; under_t un; bool &mapped = un.on;
     double mx = 0; int best = 0;
     for (int i = 0; i < 8; i++) if (h_far[i] > mx) { mx = h_far[i]; best = i; }
-    for (int i = 0; i < 3; i++) { lv_obj_t *o = dot(h_comp, CX, CY, (i + 1) * R * 2 / 3, C_LINE, true); lv_obj_set_style_border_width(o, 1, 0); lv_obj_set_style_bg_opa(o, LV_OPA_TRANSP, 0); }
-    text(h_comp, &hx_mono12, C_DIM, CX - 4, CY - R - 20, "N");
+    // three rings at round distances: the step is 1, 1.5, 2, 3 or 5 x 10^n, the outer ring three steps out
+    static const double ST[] = {1, 1.5, 2, 3, 5, 10};
+    double p10 = mx > 0 ? pow(10, floor(log10(mx / 3))) : 1, top = 30 * p10;
+    for (int i = 0; i < 6; i++) if (3 * ST[i] * p10 >= mx) { top = 3 * ST[i] * p10; break; }
+    if (me.ok && map_on()) {                      // on the map: this console in the middle, rings at a whole map zoom
+        double out = prefs()->km ? top / 1.609344 : top; if (mx <= 0) out = 9;
+        int z = hx_zoom_fit(me.la, out, 142, MAP_UNDER_ZMIN, map_under_zmax());
+        if (z >= 0 && map_under_show(2, me.la, me.lo, z, CX, CY - 24)) { mapped = true; R = out / hx_mi_px(me.la, 256.0 * (1u << z)); set_text_if(h_cred, map_credit()); }
+    }
+    for (int i = 0; i < 3 && (mx > 0 || !mapped); i++) { lv_obj_t *o = dot(h_comp, CX, CY, (int)lround((i + 1) * R * 2 / 3), mapped ? C_FAINT : C_LINE, true); lv_obj_set_style_border_width(o, 1, 0); lv_obj_set_style_bg_opa(o, LV_OPA_TRANSP, 0); }
+    show_if(h_cred, mapped);
+    if (!mapped) text(h_comp, &hx_mono12, C_DIM, CX - 4, CY - (int)R - 20, "N");
     if (!me.ok || mx <= 0) {
-        dot(h_comp, CX, CY, 12, C_MINE, false);
+        dot(h_comp, CX, CY, 12, mapped ? C_TEXT : C_MINE, false);
         wrap(h_comp, &hx_f14, C_MUTE, 0, 350, 358, !me.ok ? "Needs this console's GPS position." : "No positions known yet for who hears you.");
         return;
     }
-    // three rings at round distances: the step is 1, 1.5, 2, 3 or 5 x 10^n, the outer ring three steps out
-    static const double ST[] = {1, 1.5, 2, 3, 5, 10};
-    double p10 = pow(10, floor(log10(mx / 3))), top = 30 * p10;
-    for (int i = 0; i < 6; i++) if (3 * ST[i] * p10 >= mx) { top = 3 * ST[i] * p10; break; }
     for (int i = 0; i < 8; i++) {
         if (h_far[i] <= 0) continue;
         double a = i * M_PI / 4, r = h_far[i] * R / top;
@@ -1840,14 +1936,14 @@ static void compass_draw(pt_t me) {
         P->spoke[i][1] = { (lv_value_precise_t)(CX + r * sin(a)), (lv_value_precise_t)(CY - r * cos(a)) };
         seg(h_comp, P->spoke[i], C_ACC, 6, false);
     }
-    dot(h_comp, CX, CY, 12, C_MINE, false);
-    char t[48]; rx_dist(t, sizeof t, h_far[best] / 0.621371, true, true);
+    dot(h_comp, CX, CY, 12, mapped ? C_TEXT : C_MINE, false);
+    char t[48]; rx_dist(t, sizeof t, prefs()->km ? h_far[best] : h_far[best] / 0.621371, !prefs()->km, true);
     double a = best * M_PI / 4, r = h_far[best] * R / top;
     int lx = (int)(CX + r * sin(a)) + (sin(a) < -0.1 ? -70 : 8), ly = (int)(CY - r * cos(a)) - 18;
-    if (ly < CY - R - 6 && lx < CX + 24 && lx > CX - 80) lx = sin(a) < -0.1 ? CX - 86 : CX + 24;   // clear of the N
+    if (!mapped && ly < CY - R - 6 && lx < CX + 24 && lx > CX - 80) lx = sin(a) < -0.1 ? CX - 86 : CX + 24;   // clear of the N
     lv_obj_t *l = text(h_comp, &hx_mono12, C_SOFT, lx < 0 ? 0 : lx > 290 ? 290 : lx, ly < 0 ? 0 : ly, t); (void)l;
-    if (top >= 30) snprintf(t, sizeof t, "rings %.0f / %.0f / %.0f mi", top / 3, top * 2 / 3, top);   // %g turns 2000 into 2e+03
-    else snprintf(t, sizeof t, "rings %.3g / %.3g / %.3g mi", top / 3, top * 2 / 3, top);
+    if (top >= 30) snprintf(t, sizeof t, "rings %.0f / %.0f / %.0f %s", top / 3, top * 2 / 3, top, dist_unit());   // %g turns 2000 into 2e+03
+    else snprintf(t, sizeof t, "rings %.3g / %.3g / %.3g %s", top / 3, top * 2 / 3, top, dist_unit());
     text(h_comp, &hx_mono12, C_MUTE, 0, 350, t);
 }
 static void hears_draw(void) {
@@ -1929,7 +2025,10 @@ static void hears_draw(void) {
     if (no_server()) snprintf(f, sizeof f, "No server set: these lists come from this console only. %s", ASKN);
     else if (no_wifi()) snprintf(f, sizeof f, "No Wi-Fi: only this console's own answers for now. %s", ASKN);
     else if (mine_error(2)) { char e[120]; err_txt(e, sizeof e); snprintf(f, sizeof f, "Links: %s. %s", e, ASKN); }
-    else if (P->links_ok && !P->links.known) snprintf(f, sizeof f, "This console's path code isn't unique on %s, so its links can't be told apart from another node's.", P->res.host);
+    else if (P->links_ok && !P->links.known) {   // not a fault: a companion never repeats, so its code is in nobody's route; only the server's list is missing
+        uint8_t k[32]; my_key(k); hx_status_t st; hx_get_status(&st); char cd[8]; hexs(cd, sizeof cd, k, st.path_hash >= 1 && st.path_hash <= 3 ? st.path_hash : 2);
+        snprintf(f, sizeof f, "Nothing is wrong: the server can't tell path code %s apart, so it lists no links. This console never repeats, so messages aren't affected. Ask nearby still works.", cd);
+    }
     else if (P->links_ok) snprintf(f, sizeof f, "Links from the last %u day%s, from the server%s. %s", P->links.days, P->links.days == 1 ? "" : "s", P->links.partial ? " (busy node: a partial count)" : "", ASKN);
     else if (h_links_answered && !mine_busy(2)) snprintf(f, sizeof f, "Links: %s. %s", h_links_err[0] ? h_links_err : "That didn't work", ASKN);   // failed, then another tab's ask
     else snprintf(f, sizeof f, "Asking %s for links... %s", P->res.host, ASKN);
@@ -1974,7 +2073,10 @@ static void build_hears(lv_obj_t *b) {
         h_note[side] = text(c, &hx_mono12, C_MUTE, 0, 350, side ? "SNR here or times heard \xC2\xB7 distance" : "SNR there or times heard \xC2\xB7 distance"); one_line(h_note[side], 270);
     }
     lv_obj_t *k = hud_card(b, 624, 0, 380, 394, "HOW FAR, EACH WAY", true);
+    map_under_build(2, k, 0, 24, 358, 302);           // the map, under the rings
     h_comp = plain(k, 0, 0, 358, 372); no_click(h_comp);
+    h_cred = text(k, &hx_mono12, C_MUTE, 2, 310, ""); lv_obj_set_style_bg_color(h_cred, C_CARD, 0); lv_obj_set_style_bg_opa(h_cred, LV_OPA_80, 0);
+    lv_obj_set_style_pad_hor(h_cred, 3, 0); lv_obj_add_flag(h_cred, LV_OBJ_FLAG_HIDDEN);
     h_key = text(k, &hx_mono12, C_MUTE, 0, 332, ""); one_line(h_key, 358);
     lv_obj_t *f = hud_card(b, 20, 402, 984, 56, NULL, true);
     h_foot = text(f, &hx_f14, C_SOFT, 4, -4, ""); lv_obj_set_size(h_foot, 760, 38); lv_label_set_long_mode(h_foot, LV_LABEL_LONG_MODE_DOTS);
@@ -2034,7 +2136,7 @@ static void sent_draw(void) {
     }
     if (!ns) text(s_list, &hx_f16, C_MUTE, 4, 10, "Nothing sent yet since the console started.");
     else if (!y) text(s_list, &hx_f16, C_MUTE, 4, 10, "No echoes heard yet. Tap All to see every packet.");
-    char fd[32] = "-"; if (far >= 0) { char d[24]; rx_dist(d, sizeof d, far, true, true); snprintf(fd, sizeof fd, far_g ? "likely %s" : "%s", d); }
+    char fd[32] = "-"; if (far >= 0) { char d[24]; rx_dist(d, sizeof d, far, !prefs()->km, true); snprintf(fd, sizeof fd, far_g ? "likely %s" : "%s", d); }
     snprintf(t, sizeof t, "%d", ns);
     char st[200];
     snprintf(st, sizeof st, "SENT %s%s  \xC2\xB7  ECHO HEARD ON %d (%d%%)  \xC2\xB7  FARTHEST ECHO %s%s", t, ns >= RX_SENT_MAX ? " (newest 24 kept)" : "",
@@ -2158,7 +2260,7 @@ static void tr_res_draw(const hx_trace_t *t) {
         bool g; pt_t at = code_pt(t->path + 2 * k, 2, &g);
         double d = km_pt(prev, at);                // a hop's length: both ends placed (a shared code: likely)
         if (d >= 0) {
-            rx_dist(km, sizeof km, d, true, false); tot += d; tot_g = tot_g || g || prev_g;
+            rx_dist(km, sizeof km, d, !prefs()->km, false); tot += d; tot_g = tot_g || g || prev_g;
             lv_obj_t *kl = text(w, &hx_mono14, g ? C_MUTE : C_SOFT, 370, 12, km); one_line(kl, 72);
             if (g) text(w, &hx_mono12, C_MUTE, 370 + width_of(kl) + 2, 12, "?");
         } else { text(w, &hx_mono14, C_MUTE, 370, 12, "-"); tot_ok = false; }
@@ -2170,7 +2272,7 @@ static void tr_res_draw(const hx_trace_t *t) {
     }
     char m[300], lim[12]; rx_num1(lim, sizeof lim, fl);
     char len[64] = "";
-    if (tot_ok && tot > 0) { char d[24]; rx_dist(d, sizeof d, tot, true, true); snprintf(len, sizeof len, " \xC2\xB7 route %s%s one way", tot_g ? "likely " : "", d); }
+    if (tot_ok && tot > 0) { char d[24]; rx_dist(d, sizeof d, tot, !prefs()->km, true); snprintf(len, sizeof len, " \xC2\xB7 route %s%s one way", tot_g ? "likely " : "", d); }
     switch (t->state) {
     case HX_TR_WAIT:
         snprintf(m, sizeof m, "Trace sent: %d radio steps there and back. Waiting for it to come back...", N + 1);
@@ -2286,7 +2388,7 @@ static void tab_style(void) {
 }
 static bool g_follow_next;                         // reachpg_follow_pkt: a new packet is about to be set, don't ask about the old
 static void tab_show(int i) {                    // the server is asked about the followed packet only once it is looked at
-    g_cur = i; tab_style();
+    g_cur = i; map_under_hide(); tab_style();
     if (i == 0 && !g_follow_next && F.on && !F.got && !mine_busy(0) && !mine_error(0)) fol_ask();
     tab_draw(i);
 }
@@ -2295,7 +2397,7 @@ static void sent_row_cb(lv_event_t *e) {
     intptr_t i = (intptr_t)lv_event_get_user_data(e);
     if (!P || i < 0 || i >= P->ns) return;
     fol_from_sent(&P->sent[i]);
-    g_cur = 0; tab_style(); fol_start();
+    g_cur = 0; map_under_hide(); tab_style(); fol_start();
 }
 static void load_sent(void) {
     if (!P) return;
@@ -2360,7 +2462,7 @@ static void poll_cb(lv_timer_t *) {
     if (g_cur != 4 && TQ.posted) trace_tick();
 }
 static void reachpg_close(void) {
-    kb_hide(); play_stop();
+    kb_hide(); play_stop(); map_under_hide();
     lv_obj_add_flag(g_ov, LV_OBJ_FLAG_HIDDEN);
     if (g_tm) lv_timer_pause(g_tm);
     reach_set_open(false);

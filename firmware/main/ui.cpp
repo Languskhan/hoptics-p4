@@ -142,6 +142,8 @@ void ago(char *out, size_t n, uint32_t now, uint32_t t) {
     else if (d < 172800) snprintf(out, n, "%luh", (unsigned long)(d / 3600));
     else snprintf(out, n, "%lud", (unsigned long)(d / 86400));
 }
+double miles(double, double, double, double);
+double dist_shown(double la1, double lo1, double la2, double lo2) { return mi_to_unit(miles(la1, lo1, la2, lo2)); }
 double miles(double la1, double lo1, double la2, double lo2) {
     const double R = 3958.8, r = M_PI / 180;
     double a = sin((la2 - la1) * r / 2), b = sin((lo2 - lo1) * r / 2);
@@ -393,7 +395,7 @@ static void ops_update(const hx_status_t *st, uint64_t now_ms) {
 }
 
 void pkt_when(char *out, size_t n, const hx_status_t *st, uint32_t age_s) {
-    if (st->clock_set) { time_t t = st->clock - age_s; struct tm tm; localtime_r(&t, &tm); strftime(out, n, "%H:%M:%S", &tm); }
+    if (st->clock_set) { time_t t = st->clock - age_s; struct tm tm; localtime_r(&t, &tm); prefs_time(out, n, "%H:%M:%S", &tm); }
     else snprintf(out, n, "%lus ago", (unsigned long)age_s);
 }
 void pkt_line(char *out, size_t n, const hx_pkt_t *p, const hx_status_t *st, uint64_t now_ms, bool brief) {
@@ -572,7 +574,7 @@ static void refresh(lv_timer_t *) {
     int nn = hx_get_messages(nm, 16, s_seen_msg);
     for (int i = 0; i < nn; i++) {
         s_seen_msg = nm[i].id;
-        if (!nm[i].outgoing) tone_event(nm[i].kind == HX_MSG_DM ? TE_DM : TE_CHAN);   // respects the chime switch
+        if (!nm[i].outgoing && (nm[i].kind == HX_MSG_DM || !prefs()->dm_only)) tone_event(nm[i].kind == HX_MSG_DM ? TE_DM : TE_CHAN);   // respects the chime switch
     }
     if (c.second) { map_tick(); ops_update(&c.st, c.now_ms); devices_tick(); area_tick(); updates_tick(); backup_tick(); chasqui_tick(); }
     if (c.changed) mine_relay_pull(&c.st);
@@ -590,6 +592,7 @@ void ui_start(void) {
 #if LV_USE_PERF_MONITOR
     lv_sysmon_hide_performance(NULL);                  // LVGL 9.3 shows it as soon as the display exists; the Settings switch shows it
 #endif
+    prefs_load();                                      // units, clock, animations: read by everything below
     hx_theme_load();                                   // palette first: every widget reads it
     hx_fonts_init();                                   // before any label is created
     // ==== [C] LVGL widgets in the palette ====
