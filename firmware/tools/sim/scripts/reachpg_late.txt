@@ -119,4 +119,21 @@ expect_no_text No server is set
 expect_no_text observers on your chosen server
 shot late_contact_test
 tap 928 38
+# --- Test opened straight: its footer follows the server the feed learns late (no "No server set" under a set server),
+# and "No Wi-Fi" while it's down, gone once it's back
+reachpg 1
+wait 1500
+expect_text SERVER scope.example-mesh.net
+expect_no_text No server set
+tap 928 38
+set wifi 0
+reachpg 1
+wait 1500
+expect_text counts for now
+set wifi 1
+wait 4000
+expect_no_text counts for now
+expect_text Every number is the least it did
+shot late_test_footer
+tap 928 38
 set rxlate 0

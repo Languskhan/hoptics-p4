@@ -1525,7 +1525,11 @@ static void poll_cb(lv_timer_t *) {
     uint32_t s = reach_seq();
     if (s != g_seq) {
         g_seq = s; g_res_ms = now;
+        int was = srv_ok() ? 0 : no_server() ? 1 : 2;
         if (!reach_get(&P->res)) { P->res.state = RX_ST_NOSERVER; P->res.host[0] = 0; }
+        // the server or Wi-Fi came or went (the feed may learn them only after open): every tab's "no server" /
+        // "no Wi-Fi" wording is redrawn, not just the asking tab's
+        if (was != (srv_ok() ? 0 : no_server() ? 1 : 2)) for (int i = 0; i < RX_TABS; i++) g_dirty[i] = true;
         rx_result_t *r = &P->res;
         sub_line();
         if (r->state == RX_ST_DONE && r->kind == RX_Q_PACKET && F.on && !memcmp(r->pk.hash, F.hash, 8)) {
