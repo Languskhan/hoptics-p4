@@ -4,6 +4,9 @@ A native ESP-IDF MeshCore companion for the CrowPanel Advanced 10.1" (ESP32-P4 r
 
 **Status: beta.** Runs on boards V1.2 and V1.3 (ESP32-P4 chip revision v1.x).
 
+### New in 0.5.6
+- **Reach, clearer:** a packet shows what this console heard at once, while the server is still being asked. **Trace a route** lists the repeaters this console hears directly first, since a trace has to start with one, and shows one repeater once even when the mesh mixes short and long path codes. A test of this console now counts its own saved position.
+
 ### New in 0.5.5
 - **Reach on the web dashboard:** a **Reach** card with the same tools as the screen's Reach page: follow a packet across a map, test this console with one advert, see who hears it and which links are one-way, and trace a route step by step. It asks the CoreScope server set on the Region page, through the console, and nothing is asked until you scroll to it. With no server set it shows only what this console heard.
 
