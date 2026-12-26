@@ -66,3 +66,15 @@ SIM_NVS_IMPL(uint8_t, u8) SIM_NVS_IMPL(int8_t, i8) SIM_NVS_IMPL(uint16_t, u16) S
 SIM_NVS_IMPL(uint32_t, u32) SIM_NVS_IMPL(int32_t, i32) SIM_NVS_IMPL(uint64_t, u64) SIM_NVS_IMPL(int64_t, i64)
 extern "C" void sim_nvs_set_u8(const char *ns, const char *k, uint8_t v) { nvs_handle_t h; nvs_open(ns, NVS_READWRITE, &h); nvs_set_u8(h, k, v); }
 extern "C" void mbedtls_platform_zeroize(void *b, size_t n) { volatile uint8_t *p = (volatile uint8_t *)b; while (n--) *p++ = 0; }
+
+// ---- the map tile loader as a coroutine (SIM_TILES=1) ----
+#include <ucontext.h>
+static ucontext_t s_main_ctx, s_task_ctx; static void (*s_task_fn)(void *); static bool s_in_task;
+static void task_entry(void) { s_task_fn(NULL); s_task_fn = NULL; s_in_task = false; swapcontext(&s_task_ctx, &s_main_ctx); }
+extern "C" void sim_task_create(void (*fn)(void *), const char *name) {
+    if (strcmp(name, "maptiles") || !getenv("SIM_TILES")) return;
+    getcontext(&s_task_ctx); s_task_ctx.uc_stack.ss_size = 1 << 20; s_task_ctx.uc_stack.ss_sp = malloc(1 << 20); s_task_ctx.uc_link = NULL;
+    s_task_fn = fn; makecontext(&s_task_ctx, task_entry, 0);
+}
+extern "C" void sim_task_yield(void) { if (s_in_task) { s_in_task = false; swapcontext(&s_task_ctx, &s_main_ctx); } }
+extern "C" void sim_task_run(void) { if (s_task_fn && !s_in_task) { s_in_task = true; swapcontext(&s_main_ctx, &s_task_ctx); } }

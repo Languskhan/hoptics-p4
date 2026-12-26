@@ -26,6 +26,8 @@
 #include "net.h"
 #include "hw.h"
 #include "map.h"
+#include "prefs.h"
+#include "prefs_fmt.h"
 extern "C" void holo_open(void);   // ui_holo.cpp: the 3D terrain view
 void reachpg_open(int tab);         // ui_reachpg.cpp: the Reach page
 bool map_banner_busy(int x1, int y1, int x2, int y2);   // ui_home.cpp: the attention banner covers this box
@@ -53,26 +55,42 @@ static const msrc_t SRC[] = {
     { "USGS Imagery", "/sd/tiles_ui", "https://basemap.nationalmap.gov/arcgis/rest/services/USGSImageryOnly/MapServer/tile/%d/%d/%d", "USGS The National Map: Orthoimagery", true, 16 },   // (USGSImageryTopo was retired)
 };
 #define NSRC ((int)(sizeof SRC / sizeof SRC[0]))
-enum { LOOK_NORMAL = 0, LOOK_NV, LOOK_RED, LOOK_OPS, NLOOK };
+enum { LOOK_NORMAL = 0, LOOK_NV, LOOK_RED, LOOK_OPS, NLOOK,
+       LOOK_TH_LINE = NLOOK, LOOK_TH_PHOTO };       // behind Reach: the theme's own colours, dark (drawn maps inverted; photos not)
 static const char *LOOK_NAME[NLOOK] = { "Normal", "Night vision", "Red", "Ops dark" };
 static volatile int s_src, s_look;               // UI writes (LVGL lock), loader reads
 static volatile uint32_t s_gen;                  // +1 on a source/look change: tiles from before are dropped
 static bool s_grid, s_haz = true;                 // s_haz: quake and fire markers (Area desk data)
-static void prefs_load(void) {
+static void mprefs_load(void) {
     nvs_handle_t h; uint8_t a = 0, b = 0, g = 0, hz = 1;      // markers on unless turned off
     if (nvs_open("hxui", NVS_READONLY, &h) == ESP_OK) { nvs_get_u8(h, "msrc", &a); nvs_get_u8(h, "mlook", &b); nvs_get_u8(h, "mgrid", &g); nvs_get_u8(h, "mhaz", &hz); nvs_close(h); }
     s_src = a < NSRC ? a : 0; s_look = b < NLOOK ? b : 0; s_grid = g == 1; s_haz = hz != 0;
 }
-static void prefs_save(void) {
+static void mprefs_save(void) {
     nvs_handle_t h;
     if (nvs_open("hxui", NVS_READWRITE, &h) == ESP_OK) {
         nvs_set_u8(h, "msrc", (uint8_t)s_src); nvs_set_u8(h, "mlook", (uint8_t)s_look); nvs_set_u8(h, "mgrid", s_grid ? 1 : 0); nvs_set_u8(h, "mhaz", s_haz ? 1 : 0);
         nvs_commit(h); nvs_close(h);
     }
 }
+// Behind Reach's routes the map is only a backdrop: one dark ramp from the card colour towards the theme's soft text
+// colour, so it suits every theme (Night red stays all red) and lines, dots and names stay the brightest things.
+static uint16_t s_ramp[256];
+static void ramp_make(void) {
+    uint32_t a = hx_th()->card, b = hx_th()->soft;
+    for (int i = 0; i < 256; i++) {
+        unsigned c[3]; for (int k = 0; k < 3; k++) { int x = (a >> (16 - 8 * k)) & 255, y = (b >> (16 - 8 * k)) & 255; c[k] = (unsigned)(x + (y - x) * i / 420); }
+        s_ramp[i] = (uint16_t)(((c[0] >> 3) << 11) | ((c[1] >> 2) << 5) | (c[2] >> 3));
+    }
+}
 // one pixel through the look (Night red theme: always dim red, nothing else at night)
 static inline uint16_t look_px(unsigned r, unsigned g, unsigned b, int look) {
     unsigned l = (r * 77u + g * 150u + b * 29u) >> 8;
+    if (look == LOOK_TH_LINE) {                                    // pale land goes dark, water a step up, writing bright
+        unsigned v = (255u - l) * 7u / 4u + (b > r + 24u ? 40u : 0u);
+        return s_ramp[v > 255 ? 255 : v];
+    }
+    if (look == LOOK_TH_PHOTO) return s_ramp[l];
     if (hx_th()->night || look == LOOK_RED) return (uint16_t)(((l * 120u / 255u) >> 3) << 11);
     if (look == LOOK_NV) {                                         // phosphor green, a little extra contrast
         unsigned v = l * 5u / 4u; if (v > 255) v = 255;
@@ -98,16 +116,16 @@ static double px2lon(double x, int z) { return x / (TS << z) * 360.0 - 180.0; }
 static double px2lat(double y, int z) { double n = M_PI - 2.0 * M_PI * y / (TS << z); return 180.0 / M_PI * atan(sinh(n)); }
 
 // ---------------- tile cache (touched only with the LVGL lock held) ----------------
-typedef struct { int z, x, y; bool valid; uint32_t used; uint16_t *px; lv_image_dsc_t dsc; } tile_t;
+typedef struct { int z, x, y, look; bool valid; uint32_t used; uint16_t *px; lv_image_dsc_t dsc; } tile_t;
 static tile_t s_tiles[NCACHE];
 static uint32_t s_use_clock;
-static tile_t *cache_find(int z, int x, int y) {
-    for (int i = 0; i < NCACHE; i++) if (s_tiles[i].valid && s_tiles[i].z == z && s_tiles[i].x == x && s_tiles[i].y == y) return &s_tiles[i];
+static tile_t *cache_find(int z, int x, int y, int look) {
+    for (int i = 0; i < NCACHE; i++) if (s_tiles[i].valid && s_tiles[i].z == z && s_tiles[i].x == x && s_tiles[i].y == y && s_tiles[i].look == look) return &s_tiles[i];
     return NULL;
 }
 
 // ---------------- wanted list (UI writes, loader reads) ----------------
-typedef struct { int z, x, y; } tkey_t;
+typedef struct { int z, x, y, look; } tkey_t;
 static SemaphoreHandle_t s_wlock;
 static tkey_t s_want[NWANT]; static int s_want_n;
 typedef struct { tkey_t k; int64_t until; } fail_t;
@@ -125,6 +143,8 @@ static hx_contact_t *s_ct; static int s_ct_n;
 static volatile int s_loading;
 
 static void relayout(void);
+static void under_layout(void);
+static int s_ua = -1;                           // the Reach map being shown (index into s_un), -1 none
 static void grid_draw(double ox, double oy);
 static bool s_dragged;                          // the finger moved the map since it went down (not a tap)
 // map_focus / map_fit before map_build (no view size yet): kept and applied when the map is built
@@ -229,14 +249,14 @@ static void loader_task(void *) {
     for (int i = 0; i < 8 && !hw_sd_mount(); i++) vTaskDelay(pdMS_TO_TICKS(4000));
     if (!hw_sd_ok()) ESP_LOGW(TAG, "no SD card: map tiles won't be saved");
     for (;;) {
-        tkey_t k; bool have = false; int left = 0;
+        tkey_t k = {}; bool have = false; int left = 0;
         xSemaphoreTake(s_wlock, portMAX_DELAY);
         for (int i = 0; i < s_want_n; i++) if (!failed_recently(s_want[i])) { if (!have) { k = s_want[i]; have = true; } left++; }
         xSemaphoreGive(s_wlock);
         s_loading = left;
         if (!have) { vTaskDelay(pdMS_TO_TICKS(200)); continue; }
 
-        const int src = s_src, look = s_look; const uint32_t gen = s_gen;     // this tile's source and look
+        const int src = s_src, look = k.look; const uint32_t gen = s_gen;     // this tile's source and look
         const char *dir = SRC[src].dir, *ext = src == 0 ? "png" : "t";      // USGS tiles are JPEG or PNG ("t")
         char path[48]; snprintf(path, sizeof path, "%s/%d/%d/%d.%s", dir, k.z, k.x, k.y, ext);
         int n = -1; bool from_net = false;
@@ -246,7 +266,7 @@ static void loader_task(void *) {
         }
         if (n <= 0) {
             net_status_t ns; net_get_status(&ns);
-            if (!ns.connected) { mark_failed(k, 15); continue; }
+            if (!ns.connected || !prefs()->maps) { mark_failed(k, 15); continue; }   // Options > Map pictures: saved ones only
             n = fetch(k, src, png, MAX_PNG); from_net = true;
             if (n <= 0) { mark_failed(k, 60); continue; }
         }
@@ -263,18 +283,18 @@ static void loader_task(void *) {
         }
         // hand the pixels to the cache: swap buffers with the least recently used slot
         if (lvgl_port_lock(1000)) {
-            if (gen == s_gen && !cache_find(k.z, k.x, k.y)) {          // not if the source or look changed meanwhile
+            if (gen == s_gen && !cache_find(k.z, k.x, k.y, look)) {          // not if the source or look changed meanwhile
                 tile_t *t = &s_tiles[0];
                 for (int i = 0; i < NCACHE; i++) { if (!s_tiles[i].valid) { t = &s_tiles[i]; break; } if (s_tiles[i].used < t->used) t = &s_tiles[i]; }
                 if (t->valid) lv_image_cache_drop(&t->dsc);
                 uint16_t *old = t->px; t->px = scratch; scratch = old;
                 if (!scratch) scratch = (uint16_t *)heap_caps_malloc(TS * TS * 2, MALLOC_CAP_SPIRAM);
-                t->z = k.z; t->x = k.x; t->y = k.y; t->valid = true; t->used = ++s_use_clock;
+                t->z = k.z; t->x = k.x; t->y = k.y; t->look = look; t->valid = true; t->used = ++s_use_clock;
                 memset(&t->dsc, 0, sizeof t->dsc);
                 t->dsc.header.magic = LV_IMAGE_HEADER_MAGIC; t->dsc.header.cf = LV_COLOR_FORMAT_RGB565;
                 t->dsc.header.w = TS; t->dsc.header.h = TS; t->dsc.header.stride = TS * 2;
                 t->dsc.data_size = TS * TS * 2; t->dsc.data = (const uint8_t *)t->px;
-                if (s_visible) relayout();
+                if (s_ua >= 0) under_layout(); else if (s_visible) relayout();
             }
             lvgl_port_unlock();
         }
@@ -417,7 +437,7 @@ static void cq_place(double ox, double oy, int world) {
     }
 }
 static void relayout(void) {
-    if (!s_view) return;
+    if (!s_view || s_ua >= 0) return;                // Reach covers this page and has the loader and the tile cache
     const int world = TS << s_z;
     double ox = s_cx - s_w / 2.0, oy = s_cy - s_h / 2.0;
     // Panning or zooming moves 16 tiles and up to 160 markers, each invalidating its old and new spot; past 32 dirty
@@ -436,7 +456,7 @@ static void relayout(void) {
         int sx = (int)lround(tx * (double)TS - ox), sy = (int)lround(ty * (double)TS - oy);
         if (ty < 0 || ty >= (1 << s_z) || sx >= s_w || sy >= s_h || sx + TS <= 0 || sy + TS <= 0) { lv_obj_add_flag(im, LV_OBJ_FLAG_HIDDEN); continue; }
         int wx = ((tx % (1 << s_z)) + (1 << s_z)) % (1 << s_z);
-        tile_t *t = cache_find(s_z, wx, ty);
+        tile_t *t = cache_find(s_z, wx, ty, s_look);
         lv_obj_set_pos(im, sx, sy);
         if (t) {
             t->used = ++s_use_clock;
@@ -444,7 +464,7 @@ static void relayout(void) {
             vis(im, true);
         } else {
             lv_obj_add_flag(im, LV_OBJ_FLAG_HIDDEN);
-            if (nw < NWANT) want[nw++] = {s_z, wx, ty};
+            if (nw < NWANT) want[nw++] = {s_z, wx, ty, s_look};
         }
     }
     xSemaphoreTake(s_wlock, portMAX_DELAY); memcpy(s_want, want, sizeof(tkey_t) * nw); s_want_n = nw; xSemaphoreGive(s_wlock);
@@ -663,7 +683,7 @@ static void style_changed(void) {
     memset(s_fail, 0, sizeof s_fail);
     while (s_z > SRC[s_src].zmax) zoom(-1);
     lv_label_set_text(s_credit, SRC[s_src].credit);
-    prefs_save(); relayout();
+    mprefs_save(); relayout();
 }
 static void style_marks(void) {
     for (int i = 0; i < NSRC; i++) { bool on = i == s_src; lv_obj_set_style_border_color(s_srcb[i], on ? MC(0x5CC8F0, acc) : MC(0x1F2C3A, line), 0); lv_obj_set_style_border_width(s_srcb[i], on ? 3 : 1, 0); }
@@ -695,11 +715,11 @@ static void build_panel(lv_obj_t *page, int w) {
     lv_obj_t *t3 = lv_label_create(s_panel); lv_label_set_text(t3, "MGRS grid and tap for grid reference");
     lv_obj_set_pos(t3, 0, 218); lv_obj_set_style_text_font(t3, &hx_f16, 0); lv_obj_set_style_text_color(t3, MC(0xFFFFFF, text), 0);
     s_gridsw = lv_switch_create(s_panel); lv_obj_set_pos(s_gridsw, 330, 210); lv_obj_set_size(s_gridsw, 64, 34); lv_obj_set_ext_click_area(s_gridsw, 6);
-    lv_obj_add_event_cb(s_gridsw, [](lv_event_t *) { s_grid = lv_obj_has_state(s_gridsw, LV_STATE_CHECKED); prefs_save(); relayout(); }, LV_EVENT_VALUE_CHANGED, NULL);
+    lv_obj_add_event_cb(s_gridsw, [](lv_event_t *) { s_grid = lv_obj_has_state(s_gridsw, LV_STATE_CHECKED); mprefs_save(); relayout(); }, LV_EVENT_VALUE_CHANGED, NULL);
     lv_obj_t *t4 = lv_label_create(s_panel); lv_label_set_text(t4, "Quakes and fires (Area desk)");
     lv_obj_set_pos(t4, 0, 262); lv_obj_set_style_text_font(t4, &hx_f16, 0); lv_obj_set_style_text_color(t4, MC(0xFFFFFF, text), 0);
     s_hazsw = lv_switch_create(s_panel); lv_obj_set_pos(s_hazsw, 330, 254); lv_obj_set_size(s_hazsw, 64, 34); lv_obj_set_ext_click_area(s_hazsw, 6);
-    lv_obj_add_event_cb(s_hazsw, [](lv_event_t *) { s_haz = lv_obj_has_state(s_hazsw, LV_STATE_CHECKED); prefs_save(); relayout(); }, LV_EVENT_VALUE_CHANGED, NULL);
+    lv_obj_add_event_cb(s_hazsw, [](lv_event_t *) { s_haz = lv_obj_has_state(s_hazsw, LV_STATE_CHECKED); mprefs_save(); relayout(); }, LV_EVENT_VALUE_CHANGED, NULL);
     lv_obj_t *n = lv_label_create(s_panel); lv_label_set_text(n, "USGS maps cover the US only. Quakes and fires come from the Area desk (Alerts).");
     lv_obj_set_width(n, 396); lv_label_set_long_mode(n, LV_LABEL_LONG_MODE_WRAP);
     lv_obj_set_pos(n, 0, 298); lv_obj_set_style_text_font(n, &hx_f14, 0); lv_obj_set_style_text_color(n, MC(0x7A8A9A, dim), 0);
@@ -708,7 +728,7 @@ static void build_panel(lv_obj_t *page, int w) {
 
 extern "C" void map_build(lv_obj_t *page, int w, int h) {
     s_wlock = xSemaphoreCreateMutex();
-    prefs_load();
+    mprefs_load(); ramp_make();
     s_w = w; s_h = h; s_cols = w / TS + 2; s_rows = h / TS + 2;
     s_ct = (hx_contact_t *)heap_caps_calloc(HX_CONTACTS_MAX, sizeof(hx_contact_t), MALLOC_CAP_SPIRAM);
     s_img = (lv_obj_t **)heap_caps_calloc(s_cols * s_rows, sizeof(lv_obj_t *), MALLOC_CAP_SPIRAM);
@@ -769,7 +789,8 @@ extern "C" void map_build(lv_obj_t *page, int w, int h) {
     s_mg = lv_label_create(page); lv_obj_set_style_text_font(s_mg, &hx_mono16, 0);   // grid reference (bottom left)
     lv_obj_set_style_text_color(s_mg, lv_color_hex(hx_th()->text), 0); lv_obj_set_style_bg_color(s_mg, lv_color_hex(hx_th()->bg), 0);
     lv_obj_set_style_bg_opa(s_mg, LV_OPA_80, 0); lv_obj_set_style_pad_all(s_mg, 6, 0);
-    lv_label_set_text(s_mg, ""); lv_obj_align_to(s_mg, s_view, LV_ALIGN_BOTTOM_RIGHT, -4, -84);   // above the credit and the attention banner lv_obj_add_flag(s_mg, LV_OBJ_FLAG_HIDDEN);
+    lv_label_set_text(s_mg, ""); lv_obj_align_to(s_mg, s_view, LV_ALIGN_BOTTOM_RIGHT, -4, -84);   // above the credit and the attention banner
+    lv_obj_add_flag(s_mg, LV_OBJ_FLAG_HIDDEN);
     build_panel(page, w);
     if (s_z > SRC[s_src].zmax) s_z = SRC[s_src].zmax;
 
@@ -778,6 +799,65 @@ extern "C" void map_build(lv_obj_t *page, int w, int h) {
     if (s_pend) { s_pend = false; if (s_pend_fit) map_fit(s_pend_ll[0], s_pend_ll[1], s_pend_ll[2], s_pend_ll[3]); else map_focus(s_pend_ll[0], s_pend_ll[1]); }
     xTaskCreatePinnedToCore(loader_task, "maptiles", 8192, NULL, 2, NULL, 0);
 }
+
+// ---------------- a map behind another drawing (Reach) ----------------
+// Reach asks for "this place at this pixel, this zoom" in one of its three boxes; the tiles come from the same loader,
+// SD card folders, source and credit as the Map page. One box is live at a time. While one is, the Map page (which
+// Reach covers) gives up the loader and the tile cache, so a tile on screen is never replaced under it.
+#define UN_COLS 4                                    // the widest box is 578 px: 578 / 256 + 2
+#define UN_ROWS 4
+static struct { lv_obj_t *box, *img[UN_COLS * UN_ROWS]; int w, h; } s_un[MAP_UNDER_N];
+static double s_uox, s_uoy; static int s_uz;         // world pixel at the box's top left, zoom
+extern "C" void map_under_build(int i, lv_obj_t *parent, int x, int y, int w, int h) {
+    if (i < 0 || i >= MAP_UNDER_N || s_un[i].box) return;
+    if (w > (UN_COLS - 1) * TS) w = (UN_COLS - 1) * TS;
+    if (h > (UN_ROWS - 1) * TS) h = (UN_ROWS - 1) * TS;
+    lv_obj_t *b = lv_obj_create(parent); lv_obj_remove_style_all(b);
+    lv_obj_set_pos(b, x, y); lv_obj_set_size(b, w, h);
+    lv_obj_remove_flag(b, (lv_obj_flag_t)(LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE)); lv_obj_add_flag(b, LV_OBJ_FLAG_HIDDEN);
+    for (int k = 0; k < UN_COLS * UN_ROWS; k++) { s_un[i].img[k] = lv_image_create(b); lv_obj_add_flag(s_un[i].img[k], LV_OBJ_FLAG_HIDDEN); }
+    s_un[i].box = b; s_un[i].w = w; s_un[i].h = h;
+}
+static void want_none(void) { xSemaphoreTake(s_wlock, portMAX_DELAY); s_want_n = 0; xSemaphoreGive(s_wlock); }
+static void under_layout(void) {
+    if (s_ua < 0) return;
+    const auto &u = s_un[s_ua];
+    const int look = s_src == 2 ? LOOK_TH_PHOTO : LOOK_TH_LINE, n = 1 << s_uz;
+    int tx0 = (int)floor(s_uox / TS), ty0 = (int)floor(s_uoy / TS), nw = 0;
+    tkey_t want[UN_COLS * UN_ROWS];
+    for (int r = 0; r < UN_ROWS; r++) for (int c = 0; c < UN_COLS; c++) {
+        lv_obj_t *im = u.img[r * UN_COLS + c];
+        int tx = tx0 + c, ty = ty0 + r, sx = (int)lround(tx * (double)TS - s_uox), sy = (int)lround(ty * (double)TS - s_uoy);
+        if (ty < 0 || ty >= n || sx >= u.w || sy >= u.h || sx + TS <= 0 || sy + TS <= 0) { vis(im, false); continue; }
+        int wx = ((tx % n) + n) % n;
+        tile_t *t = cache_find(s_uz, wx, ty, look);
+        if (!t) { vis(im, false); want[nw++] = {s_uz, wx, ty, look}; continue; }
+        t->used = ++s_use_clock;
+        lv_obj_set_pos(im, sx, sy);
+        if (lv_image_get_src(im) != &t->dsc) lv_image_set_src(im, &t->dsc); else lv_obj_invalidate(im);   // same slot, maybe new pixels
+        vis(im, true);
+    }
+    xSemaphoreTake(s_wlock, portMAX_DELAY); memcpy(s_want, want, sizeof(tkey_t) * nw); s_want_n = nw; xSemaphoreGive(s_wlock);
+}
+extern "C" bool map_under_show(int i, double lat, double lon, int z, int px, int py) {
+    if (i < 0 || i >= MAP_UNDER_N || !s_un[i].box || !s_view || z < ZMIN || z > map_under_zmax() || !isfinite(lat) || !isfinite(lon)) { map_under_hide(); return false; }
+    if (s_ua != i) { if (s_ua >= 0) vis(s_un[s_ua].box, false); s_ua = i; }
+    double world = (double)(TS << z);
+    s_uz = z; s_uox = hx_mx(lon) * world - px; s_uoy = hx_my(lat) * world - py;
+    under_layout(); vis(s_un[i].box, true);
+    return true;
+}
+extern "C" void map_under_pan(int dx, int dy) {       // while a finger drags: the drawing over it moves by the same
+    if (s_ua < 0) return;
+    s_uox -= dx; s_uoy -= dy; under_layout();
+}
+extern "C" void map_under_hide(void) {
+    if (s_ua < 0) return;
+    vis(s_un[s_ua].box, false); s_ua = -1;
+    if (s_visible) relayout(); else want_none();
+}
+extern "C" int map_under_zmax(void) { return SRC[s_src].zmax < 16 ? SRC[s_src].zmax : 16; }
+extern "C" const char *map_credit(void) { return SRC[s_src].credit; }
 
 extern "C" void map_show(bool v) {
     s_visible = v;
@@ -826,6 +906,7 @@ extern "C" void map_tick(void) {
     char b[96];
     int left = s_loading;
     if (!hw_sd_ok() && !ns.connected) snprintf(b, sizeof b, "No SD card and no Wi-Fi: map tiles can't load");
+    else if (left && !prefs()->maps) snprintf(b, sizeof b, "Map downloads are off (Settings > Options): only saved tiles show");
     else if (left && !ns.connected) snprintf(b, sizeof b, "Offline: only saved tiles show");
     else if (left) snprintf(b, sizeof b, "Loading %d tiles...", left);
     else snprintf(b, sizeof b, "Zoom %d%s", s_z, hw_sd_ok() ? "" : "  (no SD card: tiles aren't saved)");
@@ -838,7 +919,7 @@ extern "C" bool map_debug_center(uint16_t *out, int *z, int *x, int *y) {
     if (!s_view || !lvgl_port_lock(1000)) return false;
     int tx = (int)floor(s_cx / TS), ty = (int)floor(s_cy / TS), n = 1 << s_z;
     tx = ((tx % n) + n) % n;
-    tile_t *t = cache_find(s_z, tx, ty);
+    tile_t *t = cache_find(s_z, tx, ty, s_look);
     if (t && t->px) { memcpy(out, t->px, TS * TS * 2); *z = s_z; *x = tx; *y = ty; ok = true; }
     lvgl_port_unlock();
     return ok;

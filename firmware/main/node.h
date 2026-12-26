@@ -133,6 +133,10 @@ bool hx_cmd_send_dm(const uint8_t pub6[6], const char *text);
 void hx_cmd_add_hashtag(const char *tag);     // "#test" -> channel keyed by the tag, MeshCore style
 bool hx_cmd_add_private(const char *name, const uint8_t key[16]);   // private channel with this 128-bit key (replaces the key if the name exists)
 bool hx_cmd_remove_channel(const char *name);                       // empties that channel's slot (saved)
+// A new key pair (path code no contact uses), saved for the next start. false: queue full. Restart only once the state is SAVED.
+enum { HX_NEWID_IDLE = 0, HX_NEWID_BUSY, HX_NEWID_SAVED, HX_NEWID_FAILED };
+bool hx_cmd_new_id(void);
+int  hx_new_id_state(void);
 void hx_cmd_save_now(void);
 void hx_node_pubkey(uint8_t out[32]);
 void hx_node_sign(const uint8_t *msg, int len, uint8_t sig[64]);   // Ed25519 with the node key (key never leaves)                  // flush contacts/channels to NVS now (before a restart)

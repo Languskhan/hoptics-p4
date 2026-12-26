@@ -283,6 +283,8 @@ extern "C" bool hx_cmd_send_dm(const uint8_t pub6[6], const char *text) {
     hx_msg_t *m = msg_add(HX_MSG_DM, 0, -1, true, "", text, 0); memcpy(m->peer, pub6, 6); m->state = HX_ST_SENDING; chat_take(m); return true;
 }
 extern "C" void hx_cmd_add_hashtag(const char *tag) { sim_note("hx_cmd_add_hashtag(\"%s\")", tag); }
+extern "C" bool hx_cmd_new_id(void) { sim_note("hx_cmd_new_id()"); return true; }
+extern "C" int hx_new_id_state(void) { return HX_NEWID_SAVED; }
 extern "C" void hx_cmd_save_now(void) { sim_note("hx_cmd_save_now()"); }
 extern "C" bool hx_cmd_resend(uint32_t id, bool reset) { sim_note("hx_cmd_resend(%u, reset_path=%d)%s", id, reset, g_knobs.busy ? ": queue full" : ""); return !g_knobs.busy; }
 

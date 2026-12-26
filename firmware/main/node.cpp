@@ -317,12 +317,28 @@ public:
         MemStream ms(b, sizeof b, n);
         return self_id.readFrom(ms);
     }
-    void saveIdentity() {
+    void saveIdentity() { saveIdentity(self_id); }
+    // A new key pair whose 2-byte path code no known contact uses (and, when one turns up in a few tries, no shared 1-byte
+    // code either), saved for the next start. The running node keeps its old one; the screen restarts once this says saved.
+    bool newIdentity() {
+        mesh::LocalIdentity best; int bc = 1 << 20;
+        for (int i = 0; i < 64 && bc && (i < 8 || bc >= 1000); i++) {
+            mesh::LocalIdentity k(getRNG());
+            if (k.pub_key[0] == 0x00 || k.pub_key[0] == 0xFF || !memcmp(k.pub_key, self_id.pub_key, 2)) continue;   // reserved, or the same code again
+            int c = 0; ContactsIterator it = startContactsIterator(); ContactInfo ci;
+            while (it.hasNext(this, ci)) if (ci.id.pub_key[0] == k.pub_key[0]) c += ci.id.pub_key[1] == k.pub_key[1] ? 1000 : 1;
+            if (c < bc) { bc = c; best = k; }
+            vTaskDelay(1);                                               // key maths is slow: let other tasks in
+        }
+        return bc < (1 << 20) && saveIdentity(best);
+    }
+    bool saveIdentity(mesh::LocalIdentity &id) {
         uint8_t b[160]; MemStream ms(b, sizeof b, 0);
-        if (!self_id.writeTo(ms)) return;
-        nvs_handle_t h; if (nvs_open("hx", NVS_READWRITE, &h) != ESP_OK) return;
-        nvs_set_blob(h, "id", b, ms.used()); nvs_commit(h); nvs_close(h);
+        if (!id.writeTo(ms)) return false;
+        nvs_handle_t h; bool ok = false;
+        if (nvs_open("hx", NVS_READWRITE, &h) == ESP_OK) { ok = nvs_set_blob(h, "id", b, ms.used()) == ESP_OK && nvs_commit(h) == ESP_OK; nvs_close(h); }
         memset(b, 0, sizeof b);
+        return ok;
     }
     void loadName() {
         nvs_handle_t h; size_t n = sizeof node_name;
@@ -902,7 +918,7 @@ static SimpleMeshTables s_tables;
 static HxMesh *s_mesh;
 
 // ---------------- commands from the UI ----------------
-enum { C_ADVERT, C_NAME, C_CHAN, C_DM, C_TAG, C_SAVE, C_PRIV, C_CHDEL };
+enum { C_ADVERT, C_NAME, C_CHAN, C_DM, C_TAG, C_SAVE, C_PRIV, C_CHDEL, C_NEWID };
 typedef struct { uint8_t op; int8_t chan; bool flag; uint8_t pub[6]; uint8_t key[16]; char text[HX_TEXT_MAX]; } cmd_t;
 static QueueHandle_t s_q;
 
@@ -912,6 +928,9 @@ extern "C" void hx_cmd_set_name(const char *n) { cmd_t c = {}; c.op = C_NAME; cl
 extern "C" bool hx_cmd_send_chan(int ch, const char *t) { cmd_t c = {}; c.op = C_CHAN; c.chan = (int8_t)ch; clean_text(c.text, sizeof c.text, t); return post(c); }
 extern "C" bool hx_cmd_send_dm(const uint8_t p[6], const char *t) { cmd_t c = {}; c.op = C_DM; memcpy(c.pub, p, 6); clean_text(c.text, sizeof c.text, t); return post(c); }
 extern "C" void hx_cmd_add_hashtag(const char *t) { cmd_t c = {}; c.op = C_TAG; clean_text(c.text, HX_NAME_MAX, t); post(c); }
+static volatile uint8_t s_newid;                     // HX_NEWID_*: UI sets BUSY, the mesh task the result
+extern "C" bool hx_cmd_new_id(void) { cmd_t c = {}; c.op = C_NEWID; s_newid = HX_NEWID_BUSY; if (post(c)) return true; s_newid = HX_NEWID_IDLE; return false; }
+extern "C" int hx_new_id_state(void) { return s_newid; }
 extern "C" void hx_cmd_save_now(void) { cmd_t c = {}; c.op = C_SAVE; post(c); }
 extern "C" bool hx_cmd_add_private(const char *name, const uint8_t key[16]) {
     cmd_t c = {}; c.op = C_PRIV; clean_text(c.text, HX_NAME_MAX, name); memcpy(c.key, key, 16);
@@ -1287,6 +1306,7 @@ static void handle(const cmd_t &c) {
     case C_TAG: s_mesh->addHashtag(text); if (s_mesh->channels_dirty) s_mesh->saveChannels(); break;
     case C_PRIV: s_mesh->addPrivate(text, c.key); if (s_mesh->channels_dirty) s_mesh->saveChannels(); break;
     case C_CHDEL: s_mesh->removeChannel(text); if (s_mesh->channels_dirty) s_mesh->saveChannels(); break;
+    case C_NEWID: s_newid = s_mesh->newIdentity() ? HX_NEWID_SAVED : HX_NEWID_FAILED; break;
     case C_SAVE: if (s_mesh->contacts_dirty) s_mesh->saveContacts(); if (s_mesh->channels_dirty) s_mesh->saveChannels(); break;
     case C_CHAN: if (text[0]) { if (chat_take()) send_chan_msg(c.chan, text, 0, 0); else chat_refused(HX_MSG_CHAN, c.chan, NULL, text); } break;   // [B]
     case C_DM: if (text[0]) { if (chat_take()) send_dm_msg(c.pub, text, 0, 0); else chat_refused(HX_MSG_DM, 0, c.pub, text); } break;

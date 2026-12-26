@@ -2,7 +2,7 @@
 
 Runs the real console UI (`main/ui*.cpp`, `theme.cpp`, `fonts.cpp`, `fonts/*`, `hx_logo.c`, `map.cpp`) on a Linux
 host against LVGL 9.3, with a headless 1024x600 RGB565 display (partial rendering, like the panel), a scripted touch
-screen and fake node data. It renders every page and pop-up in all five themes to PNG and checks that taps land.
+screen and fake node data. It renders every page and pop-up in every theme to PNG and checks that taps land.
 Nothing in `main/` is changed for it: every ESP-IDF, FreeRTOS, NVS and node API the UI calls has a stand-in here.
 
 ## Run it
@@ -37,6 +37,7 @@ Options (environment variables):
 | `BUILD` | `/tmp/hx_sim_build_<hash>` | object files (hash of FW, LVGL version, sim_kconfig.h, Makefile) |
 | `THEMES` | `0 1 2 3 4` | themes for scripts without a `#@ themes` line |
 | `JOBS` | `2` | compile jobs |
+| `SIM_TILES` | unset | `1`: run the map's real tile loader on tiles in `/sd/tiles` on this PC (`gen_tiles.py` draws stand-ins) |
 
 Run your own script in every theme instead of the defaults: `bash run.sh /tmp/out my_script.txt`.
 Or one theme by hand: `$BUILD/hx_sim --theme 1 --out /tmp/out --script my_script.txt`.

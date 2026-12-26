@@ -43,7 +43,7 @@ static void b_fill(void) {
         if (s.state == BKS_SAVED) rows_fill();
         if (s.state == BKS_READY) {
             char when[40] = "at an unknown time", m[300];
-            if (s.info.created) { time_t t = s.info.created; struct tm lt; localtime_r(&t, &lt); strftime(when, sizeof when, "%a %d %b %Y, %H:%M", &lt); }
+            if (s.info.created) { time_t t = s.info.created; struct tm lt; localtime_r(&t, &lt); prefs_time(when, sizeof when, "%a %d %b %Y, %H:%M", &lt); }
             snprintf(m, sizeof m, "%s\nMade %s with firmware %s, %u settings.\n\nEverything in this console's settings is replaced: node identity, contacts, "
                      "channels, Wi-Fi, passwords. It then restarts.", s.file, when, s.info.fw, (unsigned)s.info.count);
             confirm_danger("Restore this backup?", m, "Restore and restart", ready_yes);

@@ -15,7 +15,7 @@ static void marks(void) {
 static void now_text(void) {
     hx_status_t st; hx_get_status(&st);
     char b[96], t[40] = "";
-    if (st.clock_set) { time_t u = (time_t)st.clock; struct tm tm; localtime_r(&u, &tm); strftime(t, sizeof t, "%H:%M, %a %d %b %Y", &tm); }
+    if (st.clock_set) { time_t u = (time_t)st.clock; struct tm tm; localtime_r(&u, &tm); prefs_time(t, sizeof t, "%H:%M, %a %d %b %Y", &tm); }
     snprintf(b, sizeof b, "%s: %s", HX_TZ[tz_current()].name, t[0] ? t : "waiting for GPS or Wi-Fi to set the clock");
     set_text_if(k_now, b);
 }

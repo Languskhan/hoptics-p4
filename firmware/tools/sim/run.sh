@@ -1,15 +1,15 @@
 #!/bin/bash
-# Hoptics P4 UI simulator: build, run every script in scripts/ (all 5 themes unless the script says otherwise), check
+# Hoptics P4 UI simulator: build, run every script in scripts/ (every theme unless the script says otherwise), check
 # the taps, make contact sheets, and print PASS/FAIL per script. Exit code 0 only if every script passed.
 #   bash firmware/tools/sim/run.sh [outdir] [script ...]       (no scripts given: every scripts/*.txt)
 # A script can steer how it is run with lines at the top:
 #   #@ themes 0                    run only in these themes (default: $THEMES)
 #   #@ each RG_MODE 1 2 3 4        run once per value with that environment variable set; shots get a _<value> suffix
-# Env: FW, LVGL_DIR, BUILD, THEMES ("0 1 2 3 4"), JOBS.
+# Env: FW, LVGL_DIR, BUILD, THEMES ("0 1 2 3 4 5"), JOBS.
 set -u
 SIM="$(cd "$(dirname "$0")" && pwd)"; FW="$(cd "${FW:-$SIM/../..}" && pwd)"
 OUT="${1:-/tmp/hx_sim_out}"; shift || true
-LVGL_DIR="${LVGL_DIR:-/tmp/p4b/deps/lvgl__lvgl}"; THEMES="${THEMES:-0 1 2 3 4}"; JOBS="${JOBS:-2}"
+LVGL_DIR="${LVGL_DIR:-/tmp/p4b/deps/lvgl__lvgl}"; THEMES="${THEMES:-0 1 2 3 4 5}"; JOBS="${JOBS:-2}"
 [ -f "$LVGL_DIR/lvgl.h" ] || { echo "LVGL 9.3 not found at $LVGL_DIR (set LVGL_DIR)"; exit 2; }
 # Build dir keyed on the firmware path AND what every object depends on globally (LVGL version, the LVGL Kconfig
 # stand-in, the Makefile's flags), so another LVGL or config never reuses stale objects. -MMD covers header edits.

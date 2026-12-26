@@ -251,6 +251,7 @@ static uint32_t c_t[CHART_N], c_el[CHART_N]; static int c_n;
 static uint32_t l_last = UINT32_MAX, l_seq = UINT32_MAX, l_gen;
 
 // ---- summary ----
+static lv_obj_t *l_unit, *l_lhead;               // the distance unit under the tile and in the list head
 static lv_obj_t *u_val[8], *u_sub[8], *u_note, *u_chart, *u_t0, *u_t1;
 #define SUM_CW (FACE_W - 24 - 34)                              // summary chart plot width
 #define SUM_N 120                                               // summary chart points (a session is bucketed down to this)
@@ -478,14 +479,14 @@ enum { T_UP, T_DN, T_SUCC, T_EL, T_DIST, T_NEXT };
 static void build_live(lv_obj_t *p) {
     static const char *cap[6] = {"UP", "DOWN", "SUCCESS", "ELAPSED", "FROM START", "NEXT PING"};
     static const char *sub[6] = {"they hear me", "I hear them", "", "", "", ""};
-    static const char *unit[6] = {"dB", "dB", NULL, NULL, "mi", NULL};
+    static const char *unit[6] = {"dB", "dB", NULL, NULL, "mi", NULL};       // [4]: miles or km, set when shown
     for (int i = 0; i < 6; i++) {
         lv_obj_t *t = hud_card(p, i * (TILE_W + 8), 0, TILE_W, 104, cap[i], true);
         lv_obj_t *row = plain(t, 0, 20, TILE_W - 24, 42);                // value, then its unit on the same baseline
         lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW); lv_obj_set_flex_align(row, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_END);
         lv_obj_set_style_pad_column(row, 4, 0);
         l_val[i] = text(row, &hx_ox32, i < 2 ? C_MUTE : C_TEXT, 0, 0, "-");
-        if (unit[i]) { lv_obj_t *u = text(row, &hx_f14, C_DIM, 0, 0, unit[i]); lv_obj_set_style_pad_bottom(u, 6, 0); }
+        if (unit[i]) { lv_obj_t *u = text(row, &hx_f14, C_DIM, 0, 0, unit[i]); if (i == 4) l_unit = u; lv_obj_set_style_pad_bottom(u, 6, 0); }
         l_sub[i] = text(t, &hx_f14, C_DIM, 0, 62, sub[i]); one_line(l_sub[i], TILE_W - 24);
     }
 
@@ -505,7 +506,7 @@ static void build_live(lv_obj_t *p) {
 
     // sample list: whole rows only (its height is a multiple of the row height, and scrolling snaps to rows)
     lv_obj_t *lc = hud_card(p, 528, 112, 376, 274, "SAMPLES \xC2\xB7 NEWEST FIRST", true);
-    text(lc, &hx_mono14, C_MUTE, 0, 24, "#    TIME        UP  DOWN     MI HRD");
+    l_lhead = text(lc, &hx_mono14, C_MUTE, 0, 24, "");
     l_list = lv_obj_create(lc);
     lv_obj_remove_style_all(l_list); lv_obj_set_pos(l_list, 0, 46); lv_obj_set_size(l_list, 352, ROW_H * LIST_ROWS);
     lv_obj_set_flex_flow(l_list, LV_FLEX_FLOW_COLUMN);
@@ -526,7 +527,7 @@ static void build_live(lv_obj_t *p) {
 }
 static void q1(char *o, size_t n, int v4) { snprintf(o, n, "%+.1f", v4 / 4.0); }
 static void when(char *o, size_t n, const ft_sample_t *s) {
-    if (s->t) { time_t t = s->t; struct tm tm; localtime_r(&t, &tm); strftime(o, n, "%H:%M:%S", &tm); }
+    if (s->t) { time_t t = s->t; struct tm tm; localtime_r(&t, &tm); prefs_time(o, n, "%H:%M:%S", &tm); }
     else snprintf(o, n, "+%lu:%02lu", (unsigned long)(s->el_s / 60), (unsigned long)(s->el_s % 60));
 }
 static void dur(char *o, size_t n, uint32_t s) {
@@ -541,9 +542,9 @@ static void list_add(const ft_sample_t *s, const ft_status_t &st) {
     if (s->trace == FT_TR_OK) { char a[8], b[8]; q1(a, sizeof a, s->up4); q1(b, sizeof b, s->down4); snprintf(snr, sizeof snr, "%5s %5s", a, b); }
     else if (s->ok && ft_link4(s, &v)) { char a[8]; q1(a, sizeof a, v); snprintf(snr, sizeof snr, "%5s %5s", a, "-"); }   // who hears me: best answer
     else snprintf(snr, sizeof snr, "%-11s", s->trace == FT_TR_NOROUTE ? "no route" : "no reply");
-    if (s->fix && st.have_start) snprintf(d, sizeof d, "%.2f", ft_dist_mi(st.lat0, st.lon0, s->lat, s->lon));
+    if (s->fix && st.have_start) snprintf(d, sizeof d, "%.2f", mi_to_unit(ft_dist_mi(st.lat0, st.lon0, s->lat, s->lon)));
     if (s->heard_total != 0xFF) snprintf(hb, sizeof hb, "%u", s->heard_total);
-    snprintf(row, sizeof row, "%-4lu %-8s %s %6s %3s", (unsigned long)s->idx, w, snr, d, hb);
+    snprintf(row, sizeof row, "%-4lu %-9s%s %6s %3s", (unsigned long)s->idx, w, snr, d, hb);
     lv_obj_t *l = text(l_list, &hx_mono14, s->ok ? C_TEXT : C_DIM, 0, 0, row);
     lv_obj_set_height(l, ROW_H); lv_obj_set_style_pad_top(l, 2, 0);
     if (s->ok && ft_link4(s, &v)) text_color_if(l, snr_color(v / 4.0f));
@@ -649,7 +650,8 @@ static void live_tick(const ft_status_t &st, const hx_status_t &hs) {
     snprintf(b, sizeof b, "%lu of %lu back", (unsigned long)st.ok, (unsigned long)st.n); set_text_if(l_sub[T_SUCC], st.n ? b : "no pings yet");
     dur(b, sizeof b, st.el_s); set_text_if(l_val[T_EL], b);
     snprintf(b, sizeof b, "%lu sample%s", (unsigned long)st.n, st.n == 1 ? "" : "s"); set_text_if(l_sub[T_EL], b);
-    if (st.have_start) snprintf(b, sizeof b, "%.2f", st.dist_mi); else snprintf(b, sizeof b, "-");
+    set_text_if(l_unit, dist_unit()); set_text_if(l_lhead, prefs()->km ? "#    TIME        UP  DOWN     KM HRD" : "#    TIME        UP  DOWN     MI HRD");
+    if (st.have_start) snprintf(b, sizeof b, "%.2f", mi_to_unit(st.dist_mi)); else snprintf(b, sizeof b, "-");
     set_text_if(l_val[T_DIST], b);
     if (hs.gps_fix) snprintf(b, sizeof b, "GPS \xC2\xB7 %u sats", hs.sats); else snprintf(b, sizeof b, hs.gps_data ? "no GPS fix" : "no GPS data");
     set_text_if(l_sub[T_DIST], b); text_color_if(l_sub[T_DIST], hs.gps_fix ? C_DIM : C_WARN);
@@ -696,7 +698,7 @@ static void sum_point(int i, const ft_sample_t *s, const ft_status_t &st, float 
     if (!s) { set_text_if(u_val[i], "-"); set_text_if(u_sub[i], ""); text_color_if(u_val[i], C_TEXT); return; }
     snprintf(b, sizeof b, "%+.1f dB", db); set_text_if(u_val[i], b); text_color_if(u_val[i], snr_color(db));
     when(w, sizeof w, s);
-    if (s->fix && st.have_start) snprintf(d, sizeof d, " \xC2\xB7 %.2f mi", ft_dist_mi(st.lat0, st.lon0, s->lat, s->lon));
+    if (s->fix && st.have_start) snprintf(d, sizeof d, " \xC2\xB7 %.2f %s", mi_to_unit(ft_dist_mi(st.lat0, st.lon0, s->lat, s->lon)), dist_unit());
     snprintf(b, sizeof b, "sample #%lu at %s%s", (unsigned long)s->idx, w, d); set_text_if(u_sub[i], b);
 }
 // Summary chart: n samples into at most SUM_N buckets; a bucket shows the mean link of its replies, or a no-reply
@@ -744,7 +746,7 @@ static void sum_tick(const ft_status_t &st) {
     sum_point(4, s.best >= 0 ? &all[s.best] : NULL, st, s.best_db);
     sum_point(5, s.worst >= 0 ? &all[s.worst] : NULL, st, s.worst_db);
     if (s.far >= 0) {
-        snprintf(b, sizeof b, "%.2f mi", s.far_mi); set_text_if(u_val[6], b);
+        snprintf(b, sizeof b, "%.2f %s", mi_to_unit(s.far_mi), dist_unit()); set_text_if(u_val[6], b);
         char w[16]; when(w, sizeof w, &all[s.far]); snprintf(b, sizeof b, "from the start, sample #%lu at %s", (unsigned long)all[s.far].idx, w);
         set_text_if(u_sub[6], b);
     } else { set_text_if(u_val[6], "-"); set_text_if(u_sub[6], st.have_start ? "no reply with a GPS fix" : "no GPS fix during the test"); }

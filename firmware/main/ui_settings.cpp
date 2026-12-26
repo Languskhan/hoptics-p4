@@ -41,8 +41,13 @@ static void bright_cb(lv_event_t *e) {
     if (done) pref_save_u8("bri", v);
 }
 static void sound_cb(lv_event_t *e) {
-    s_sound = lv_obj_has_state((lv_obj_t *)lv_event_get_target(e), LV_STATE_CHECKED); if (s_sound) hw_beep(1200, 80);
-    pref_save_u8("snd", s_sound ? 1 : 0);
+    sound_set(lv_obj_has_state((lv_obj_t *)lv_event_get_target(e), LV_STATE_CHECKED)); if (s_sound) hw_beep(1200, 80);
+}
+void sound_set(bool on) { if (s_sound != on) { s_sound = on; pref_save_u8("snd", on ? 1 : 0); } }
+static lv_obj_t *s_sound_sw;
+void settings_sound_sync(void) {                         // changed on the Options page: the switch here follows
+    if (s_sound == lv_obj_has_state(s_sound_sw, LV_STATE_CHECKED)) return;
+    if (s_sound) lv_obj_add_state(s_sound_sw, LV_STATE_CHECKED); else lv_obj_remove_state(s_sound_sw, LV_STATE_CHECKED);
 }
 // ---- theme picker: saved now, used from the next start (restyling every widget live would cost far more) ----
 static lv_obj_t *s_th_chip[8], *s_th_note;
@@ -82,6 +87,24 @@ static void theme_cb(lv_event_t *e) {
     if (hx_theme_at(i) == hx_th()) { toast("Back to the theme in use"); return; }
     if (update_checking()) { toast("Saved. The new update is still checking itself: tap the theme again in a minute to restart"); return; }
     confirm("Restart now to apply?", "The new colours need a restart. Contacts and settings are saved first; it takes about 15 seconds.", "Restart", restart_do);
+}
+// ---- a new node ID (key pair): for a path code that another node also uses ----
+static void newid_do(void) {
+    static lv_timer_t *t;
+    if (t) return;                                       // one is being made already
+    if (!hx_cmd_new_id()) { toast("Busy, try again"); return; }
+    toast("Making a new ID...");
+    t = lv_timer_create([](lv_timer_t *) {               // restart only when the key is really saved
+        int st = hx_new_id_state();
+        if (st == HX_NEWID_BUSY) return;
+        lv_timer_delete(t); t = NULL;
+        if (st == HX_NEWID_SAVED) restart_do(); else toast("The new ID could not be saved. Nothing changed.");
+    }, 200, NULL);
+}
+static void newid_cb(lv_event_t *) {
+    if (update_checking()) { toast("The new update is still checking itself. Try again in a minute."); return; }
+    confirm_danger("Make a new node ID?", "Other nodes will see a brand-new node: contacts must add you again, and repeaters or teams that know this ID won't know the new one. "
+                   "Make a Backup first: restoring it is the only way back. Your name, contacts and channels stay. The console restarts.", "New ID", newid_do);
 }
 // ---- frame rate overlay (LVGL performance monitor, built in with CONFIG_LV_USE_PERF_MONITOR) ----
 static bool s_fps;
@@ -152,7 +175,7 @@ void build_settings(lv_obj_t *pg) {
     lv_obj_t *tb = button(c3, 186, 70, 130, 40, LV_SYMBOL_AUDIO " Tones", [](lv_event_t *) { tones_open(); }, NULL, false);
     lv_obj_set_style_text_font(lv_obj_get_child(tb, 0), &hx_f16, 0); lv_obj_set_ext_click_area(tb, 4);
     s_sound = pref_get_u8("snd", 1) != 0;
-    mk_switch(c3, 336, 70, s_sound, sound_cb);
+    s_sound_sw = mk_switch(c3, 336, 70, s_sound, sound_cb);
     lv_obj_t *bb = button(c3, 186, 114, 130, 40, LV_SYMBOL_CLOSE " Blocked", block_open, NULL, false);   // blocked senders
     lv_obj_set_style_text_font(lv_obj_get_child(bb, 0), &hx_f16, 0); lv_obj_set_ext_click_area(bb, 4);
     text(c3, &hx_f16, C_TEXT, 0, 122, "Show frame rate");
@@ -163,11 +186,13 @@ void build_settings(lv_obj_t *pg) {
 
     lv_obj_t *c5 = box(pg, 464, 126, 440, 182, C_CARD);
     hud_label(c5, 0, 0, "THEME");
+    lv_obj_t *ob = button(c5, 412 - 128, -8, 128, 40, "Options " LV_SYMBOL_RIGHT, [](lv_event_t *) { options_open(); }, NULL, false);   // units, clock, maps, chime
+    lv_obj_set_style_text_font(lv_obj_get_child(ob, 0), &hx_f16, 0); lv_obj_set_ext_click_area(ob, 4);
     int n = hx_theme_count(); if (n > 8) n = 8;
     for (int i = 0; i < n; i++) {
         const hx_theme_t *t = hx_theme_at(i);
         lv_obj_t *b = lv_button_create(c5);
-        lv_obj_set_pos(b, (i % 3) * 138, 26 + (i / 3) * 52); lv_obj_set_size(b, 130, 44);
+        lv_obj_set_pos(b, (i % 3) * 138, 36 + (i / 3) * 50); lv_obj_set_size(b, 130, 44);
         lv_obj_set_style_radius(b, 6, 0); lv_obj_set_style_shadow_width(b, 0, 0); lv_obj_set_style_pad_all(b, 0, 0);
         lv_obj_set_style_border_width(b, 1, 0); lv_obj_set_style_bg_color(b, lv_color_mix(C_ACC, C_CARD, 50), 0);
         lv_obj_t *sw = lv_obj_create(b);                            // swatch: that theme's background with its accent
@@ -189,9 +214,11 @@ void build_settings(lv_obj_t *pg) {
     lv_obj_set_style_text_font(lv_obj_get_child(dv, 0), &hx_f16, 0); lv_obj_set_ext_click_area(dv, 4);
     lv_obj_t *up = button(c4, 412 - 128 - 136, -8, 128, 40, "Updates " LV_SYMBOL_RIGHT, [](lv_event_t *) { updates_open(); }, NULL, false);
     lv_obj_set_style_text_font(lv_obj_get_child(up, 0), &hx_f16, 0); lv_obj_set_ext_click_area(up, 4);
-    lv_obj_t *bk = button(c4, 412 - 128, 140, 128, 40, "Backup " LV_SYMBOL_RIGHT, [](lv_event_t *) { backup_open(); }, NULL, false);
+    lv_obj_t *ni = button(c4, 412 - 128 - 108, 156, 100, 40, "New ID", newid_cb, NULL, false);
+    lv_obj_set_style_text_font(lv_obj_get_child(ni, 0), &hx_f16, 0); lv_obj_set_ext_click_area(ni, 4);
+    lv_obj_t *bk = button(c4, 412 - 128, 156, 128, 40, "Backup " LV_SYMBOL_RIGHT, [](lv_event_t *) { backup_open(); }, NULL, false);
     lv_obj_set_style_text_font(lv_obj_get_child(bk, 0), &hx_f16, 0); lv_obj_set_ext_click_area(bk, 4);
-    s_about = text(c4, &hx_f14, C_TEXT, 0, 24, "");
+    s_about = text(c4, &hx_f14, C_TEXT, 0, 36, "");          // clear of the buttons above and below
     lv_obj_set_width(s_about, 412); lv_label_set_long_mode(s_about, LV_LABEL_LONG_MODE_WRAP);
 }
 

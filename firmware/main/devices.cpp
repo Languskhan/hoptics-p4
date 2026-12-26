@@ -1,4 +1,5 @@
 #include "devices.h"
+#include "prefs.h"
 #include "devices_calc.h"
 #include <string.h>
 #include <stdio.h>
@@ -100,7 +101,7 @@ static void clock_tick(int i, uint8_t a, bool first, int64_t *last_save) {
         if (pcf8563_encode((uint32_t)now, w + 1) && wr(a, w, 8)) { *last_save = us; valid = true; t = (uint32_t)now; ESP_LOGI(TAG, "clock chip set"); }
     }
     if (!valid) snprintf(v, sizeof v, "Lost its time (battery?). GPS or Wi-Fi will set it");
-    else { time_t tt = (time_t)t; struct tm lt; localtime_r(&tt, &lt); strftime(v, sizeof v, "%H:%M:%S  %d %b %Y", &lt); }
+    else { time_t tt = (time_t)t; struct tm lt; localtime_r(&tt, &lt); prefs_time(v, sizeof v, "%H:%M:%S  %d %b %Y", &lt); }
     set_val(i, valid, v);
 }
 

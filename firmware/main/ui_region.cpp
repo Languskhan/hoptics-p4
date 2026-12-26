@@ -146,7 +146,7 @@ static void detail_fill(void) {
     snprintf(v[4], sizeof v[4], "%u", n->observers);
     snprintf(v[5], sizeof v[5], "%u", n->relay_obs);
     strlcpy(v[6], n->best_obs[0] ? n->best_obs : "-", sizeof v[6]);
-    if (n->pos_ok && hs.gps_fix) snprintf(v[7], sizeof v[7], "%.1f mi", miles(hs.lat, hs.lon, n->lat, n->lon));
+    if (n->pos_ok && hs.gps_fix) snprintf(v[7], sizeof v[7], "%.1f %s", dist_shown(hs.lat, hs.lon, n->lat, n->lon), dist_unit());
     else snprintf(v[7], sizeof v[7], n->pos_ok ? "no GPS fix here" : "no position");
     for (int i = 0; i < 8; i++) set_text_if(g_val[i], v[i]);
     text_color_if(g_val[2], n->snr_ok ? snr_color(n->snr) : C_MUTE);

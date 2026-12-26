@@ -87,6 +87,22 @@ bool reach_get(rx_result_t *out);                   // copy of the newest state/
 }
 #endif
 
+// ---------------- Verified mark (Settings > Options): how many observers heard a message you sent ----------------
+// The chat gives the hash of each message sent in the last 15 minutes; the Region task asks the same server for that
+// packet's reports, five times at most, never while the Reach page is using it. Off, or no server: nothing is asked.
+#define RX_VFY_MAX 24
+#define RX_VFY_WINDOW_MS 900000u
+#ifdef __cplusplus
+extern "C" {
+#endif
+void reach_verify_track(const uint8_t hash[8], uint32_t age_ms, int need);   // again for the same hash: nothing new
+void reach_verify_mine(const uint8_t (*keys)[6], int n);           // your own nodes don't count
+int reach_verify_count(const uint8_t hash[8]);                     // observers so far; 0 none or not tracked
+uint32_t reach_verify_version(void);
+#ifdef __cplusplus
+}
+#endif
+
 // ---------------- this console's sent log (node.cpp fills) ----------------
 // A repeater that picked our packet up straight from us (the first code of a repeat we heard): its path code (hs = 1
 // or 2 bytes are real; a 1-byte code is shared by many repeaters, so it is a guess), and the best SNR x4 we heard it

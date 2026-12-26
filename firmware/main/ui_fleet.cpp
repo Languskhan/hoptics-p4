@@ -192,8 +192,8 @@ static void row_fill(krow_t *r, int idx) {
     snprintf(b, sizeof b, "%s \xC2\xB7 %02X%02X \xC2\xB7 %s", type_name(c->type), c->pub[0], c->pub[1], route);
     set_text_if(r->sub, b);
     if (k_st.gps_fix && pos_ok(c->lat, c->lon)) {
-        double mi = miles(k_st.lat, k_st.lon, c->lat / 1e6, c->lon / 1e6);
-        if (mi < 100) snprintf(b, sizeof b, "%.1f mi", mi); else if (mi < 100000) snprintf(b, sizeof b, "%.0f mi", mi); else snprintf(b, sizeof b, "-");
+        double mi = dist_shown(k_st.lat, k_st.lon, c->lat / 1e6, c->lon / 1e6);
+        if (mi < 100) snprintf(b, sizeof b, "%.1f %s", mi, dist_unit()); else if (mi < 100000) snprintf(b, sizeof b, "%.0f %s", mi, dist_unit()); else snprintf(b, sizeof b, "-");
     } else snprintf(b, sizeof b, "-");
     set_text_if(r->dist, b);
     if (a.relayed_h) {                                               // only the hour is known
@@ -273,8 +273,8 @@ static void drawer_fill(void) {
     char route[16], dist[16] = "";
     route_txt(route, sizeof route, c->path_len);
     if (k_st.gps_fix && d_pos) {
-        double mi = miles(k_st.lat, k_st.lon, d_lat, d_lon);
-        if (mi < 100) snprintf(dist, sizeof dist, " \xC2\xB7 %.1f mi", mi); else if (mi < 100000) snprintf(dist, sizeof dist, " \xC2\xB7 %.0f mi", mi);
+        double mi = dist_shown(k_st.lat, k_st.lon, d_lat, d_lon);
+        if (mi < 100) snprintf(dist, sizeof dist, " \xC2\xB7 %.1f %s", mi, dist_unit()); else if (mi < 100000) snprintf(dist, sizeof dist, " \xC2\xB7 %.0f %s", mi, dist_unit());
     }
     snprintf(b, sizeof b, "%02X%02X%02X%02X%02X%02X \xC2\xB7 %s%s", c->pub[0], c->pub[1], c->pub[2], c->pub[3], c->pub[4], c->pub[5], route, dist);
     set_text_if(d_key, b);

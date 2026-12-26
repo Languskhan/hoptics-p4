@@ -180,7 +180,7 @@ void chrome_tick(const ui_ctx_t *c) {
     }
 
     char tb[8] = "--:--";
-    if (st.clock_set) { time_t t = st.clock; struct tm tm; localtime_r(&t, &tm); strftime(tb, sizeof tb, "%H:%M", &tm); }
+    if (st.clock_set) { time_t t = st.clock; struct tm tm; localtime_r(&t, &tm); prefs_time(tb, sizeof tb, "%H:%M", &tm); }
     set_text_if(s_clock, tb);
     // name and sub line end where the chips start (the chips grow with "WIFI JOINING", MQTT, big RX counts)
     int32_t cx = lv_obj_get_x(s_clock);                                // leftmost shown chip (layout from the last tick)

@@ -2,7 +2,7 @@
 // finds nodes and a node's adverts. There is no default server: with none set nothing is asked (RX_ST_NOSERVER).
 // Every request runs on the Region feed's task through region_fetch() (same HTTPS client settings, CA check, no
 // redirects, reply deadline, size cap, low-memory check), so there is never a second TLS connection. One ask at a
-// time and only while the Reach page is open; a newer ask replaces a queued or running one. At least RX_GAP_US
+// time and only while the Reach page is open (the Verified mark's small checks run only while it is closed); a newer ask replaces a queued or running one. At least RX_GAP_US
 // between asks, doubling back-off after failures (10 s up to 2 min, shown as wait_s). Replies are parsed by
 // reach_parse.h. Nothing here transmits on the mesh.
 //
@@ -23,6 +23,9 @@
 #include "region.h"
 #include "reach.h"
 #include "reach_parse.h"
+#include "reach_calc.h"
+#include "node.h"
+#include "prefs.h"
 
 static const char *TAG = "REACH";
 
@@ -142,6 +145,30 @@ extern "C" bool reach_get(rx_result_t *out) {
     return ok;
 }
 
+// ---------------- Verified mark ----------------
+typedef struct { uint8_t hash[8]; int64_t t0; int64_t next; uint8_t tries, n, need; bool used; } vfy_t;   // next 0 = done
+static vfy_t s_v[RX_VFY_MAX]; static uint32_t s_vver; static uint8_t s_vm[16][6]; static int s_vmn;   // under s_mx
+static vfy_t *vfy_find(const uint8_t *h) { for (auto &v : s_v) if (v.used && !memcmp(v.hash, h, 8)) return &v; return NULL; }
+extern "C" void reach_verify_track(const uint8_t hash[8], uint32_t age_ms, int need) {
+    if (!s_mx || age_ms >= RX_VFY_WINDOW_MS) return;
+    LOCK();
+    vfy_t *v = vfy_find(hash);
+    if (!v) {
+        v = &s_v[0];
+        for (auto &x : s_v) { if (!x.used) { v = &x; break; } if (x.t0 < v->t0) v = &x; }        // a free slot, else the oldest
+        memset(v, 0, sizeof *v); v->used = true; memcpy(v->hash, hash, 8);
+        v->t0 = esp_timer_get_time() - (int64_t)age_ms * 1000; v->next = v->t0 + (int64_t)rx_vfy_due_ms(0) * 1000;
+    }
+    v->need = (uint8_t)need;
+    UNLOCK();
+}
+extern "C" void reach_verify_mine(const uint8_t (*keys)[6], int n) {
+    if (!s_mx) return;
+    LOCK(); s_vmn = n < 0 ? 0 : n > 16 ? 16 : n; if (s_vmn) memcpy(s_vm, keys, (size_t)s_vmn * 6); UNLOCK();
+}
+extern "C" int reach_verify_count(const uint8_t hash[8]) { if (!s_mx) return 0; LOCK(); vfy_t *v = vfy_find(hash); int n = v ? v->n : 0; UNLOCK(); return n; }
+extern "C" uint32_t reach_verify_version(void) { if (!s_mx) return 0; LOCK(); uint32_t v = s_vver; UNLOCK(); return v; }
+
 // ---------------- the feed task's side ----------------
 static bool still(uint32_t gen) {      // page open and this ask still the newest
     LOCK(); bool ok = s_res && s_gen == gen; UNLOCK();
@@ -227,12 +254,52 @@ static __attribute__((noinline)) int do_adverts(const rx_ask_t *a, rx_work_t *w,
     return 1;
 }
 
+// One waiting check, if any is due. Runs on the feed task, only while the Reach page is closed.
+static __attribute__((noinline)) void verify_service(char *buf, int cap) {
+    if (!prefs()->verify) return;
+    int64_t now = esp_timer_get_time(); uint8_t hash[8]; bool have = false;
+    static int64_t s_vnext;                                          // task only: gap between checks, longer after a failure
+    if (now < s_vnext) return;
+    LOCK();
+    for (auto &v : s_v) if (v.used && v.next && now >= v.next && !have) { memcpy(hash, v.hash, 8); have = true; }
+    UNLOCK();
+    if (!have) return;
+    char url[RG_URL_MAX + 1], code[RG_CODE_MAX + 1];
+    region_get_cfg(url, sizeof url, code, sizeof code);
+    net_status_t ns; net_get_status(&ns);
+    if (!url[0] || !ns.connected) return;
+    s_vnext = now + 5 * 1000000LL;
+    rx_work_t *w = (rx_work_t *)heap_caps_calloc(1, sizeof *w, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!w) return;
+    char h[17]; rx_hash_hex(hash, h);
+    snprintf(w->u, sizeof w->u, "%s/api/traces/%s", url, h);
+    int n = get(w, buf, cap > RX_BODY_MAX ? RX_BODY_MAX : cap), cnt = 0;
+    bool ok = n >= 0;
+    if (n > 0) {
+        ok = rx_parse_traces(buf, (size_t)n, &w->r.pk);
+        char skip[17][13]; uint8_t me[32]; hx_node_pubkey(me);
+        LOCK(); int ns2 = s_vmn; for (int i = 0; i <= ns2; i++) { const uint8_t *k = i ? s_vm[i - 1] : me; for (int b = 0; b < 6; b++) snprintf(skip[i] + 2 * b, 3, "%02X", k[b]); } UNLOCK();
+        if (ok) cnt = rx_vfy_count(w->r.pk.r, w->r.pk.nr, skip, ns2 + 1);
+    }
+    heap_caps_free(w);
+    if (!ok) s_vnext = esp_timer_get_time() + 60 * 1000000LL;
+    LOCK();
+    vfy_t *v = vfy_find(hash);
+    if (v) {
+        if (cnt > v->n) { v->n = (uint8_t)(cnt > 255 ? 255 : cnt); s_vver++; }
+        v->tries++;                                                  // a failed one counts too: never more than five asks a message
+        uint32_t due = v->n >= v->need ? 0 : rx_vfy_due_ms(v->tries);
+        v->next = due ? v->t0 + (int64_t)due * 1000 : 0;
+    }
+    UNLOCK();
+}
+
 // Called by the Region feed task every loop (about once a second, sooner when woken). Returns at once while the
 // page is closed; otherwise keeps the NOSERVER / NOWIFI state current and runs the waiting ask when it's due.
 extern "C" void reach_service(char *buf, int cap) {
     if (!s_mx || !buf) return;
     LOCK(); bool open = s_res != NULL; UNLOCK();
-    if (!open) return;
+    if (!open) { verify_service(buf, cap); return; }
     char url[RG_URL_MAX + 1], code[RG_CODE_MAX + 1];
     region_get_cfg(url, sizeof url, code, sizeof code);
     net_status_t ns; net_get_status(&ns);

@@ -792,7 +792,7 @@ static void t_fill(void) {
     tm_status_t st; tm_get_status(&st);
     char b[160], tb[40];
     uint32_t show = t_replay ? (uint32_t)t_ct : now;
-    if (show) { time_t tt = show; struct tm lt; localtime_r(&tt, &lt); strftime(tb, sizeof tb, t_replay ? "%a %d %b  %H:%M:%S" : "LIVE  %H:%M:%S", &lt); }
+    if (show) { time_t tt = show; struct tm lt; localtime_r(&tt, &lt); prefs_time(tb, sizeof tb, t_replay ? "%a %d %b  %H:%M:%S" : "LIVE  %H:%M:%S", &lt); }
     else snprintf(tb, sizeof tb, "LIVE");
     if (strcmp(lv_label_get_text(t_time), tb)) lv_label_set_text(t_time, tb);
     lv_obj_set_style_text_color(t_time, t_replay ? lv_color_hex(0xFFC46B) : C_ACC, 0);
