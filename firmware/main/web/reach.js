@@ -29,6 +29,17 @@ const HxReach = (() => {
     return { name: best.name || '', lat: placed(best) ? best.lat : null, lon: placed(best) ? best.lon : null, guess: !(sure && list.length === 1) };
   }
 
+  // The repeaters heard directly, most heard first. codes: last hop code -> times; nodes: nearest first. A code that fits
+  // more than one is a guess (the nearest); one that fits none keeps its code as its name.
+  function lastHops(codes, nodes) {
+    const out = [];
+    for (const [c] of [...codes].sort((a, b) => b[1] - a[1])) {
+      const fit = nodes.filter((n) => n.key.toUpperCase().startsWith(c)), n = fit.find((x) => x.heard) || fit[0] || { key: c, name: '', lat: null, lon: null };
+      if (!out.some((o) => o.key === n.key)) out.push(fit.length > 1 ? { ...n, guess: true } : n);
+    }
+    return out;
+  }
+
   // A packet's reports -> the tree of repeaters that carried it and the observers at its ends.
   //   reports  [{o: observer key, n: name, s: snr, p: [hop codes]}]
   //   look     (code) -> { list: [{name, lat, lon}], sure } for a hop code
@@ -393,7 +404,8 @@ const HxReach = (() => {
         const own = sent && sent.hash === hash && !sent.path.length ? { name: m.name, key: m.key, lat: m.lat, lon: m.lon } : null;
         const put = (pk, note) => { if (ok()) { const o = own || pk?.origin || null, t = pk ? pk.type : type, w = pk?.at || at; const f = build(pk, local, o); view.replaceChildren(head(typeName(t) + (w ? `, ${ago(w)}` : '')), note ? el('p', { class: 'mu', text: note }) : '', f.hops.length || f.observers.length ? stage(f, ME()) : el('p', { text: 'Nobody was seen passing this one on yet. That is normal, and it doesn\'t mean it was lost.' }), el('p', { class: 'mu', text: `Every number is the least it did.${f.hops.some((n) => n.guess) ? ' A dashed line or box is a likely guess: that short code fits more than one repeater.' : ''}` })); } };
         if (!A.server()) return put(null, 'No server is set, so this shows only what this radio heard. A server adds the full trip.');
-        view.replaceChildren(head('Looking it up…'), el('p', { class: 'mu', text: `Asking ${A.server()}. A busy server can take a while.` }));
+        if (local.length) put(null, `Asking ${A.server()} for the rest of the trip. Until it answers, this is only what this radio heard.`);
+        else view.replaceChildren(head('Looking it up…'), el('p', { class: 'mu', text: `Asking ${A.server()}. A busy server can take a while.` }));
         try { const pk = await lookup(hash); put(pk, pk ? pk.flood ? '' : 'This packet was sent along a set route, so it doesn\'t list who carried it. Only its observers are shown.' : 'The server hasn\'t seen this packet, so this shows only what this radio heard.'); } catch (e) { put(null, `The server didn't help: ${e.message} This shows only what this radio heard.`); }
       };
       const fill = async () => {
@@ -424,7 +436,7 @@ const HxReach = (() => {
         const me = ME(), beside = f ? f.observers.filter((o) => o.direct && o.km != null && o.km < 0.25).length : 0, asked = !!A.server(), v = testVerdict(f, { sf: me.sf, local, server: asked, beside }), l = testLine(f, local, beside), id = target.key.slice(0, 12), all = store.get(TESTS, {}), was = isObj(all) && isObj(all[id]) ? all[id] : null, cmp = was && was.asked === asked;
         const cell = (k, t) => { const x = l[k], o = cmp && typeof was[k] === 'number' && x != null ? x - was[k] : null, sh = (n) => (k === 'km' ? dist(n) : String(n)); return el('div', null, el('b', { text: x == null ? '–' : sh(x) }), el('span', { text: t }), o == null ? null : el('span', { class: o > 0 ? 'ok' : o < 0 ? 'no' : '', text: o ? `${o > 0 ? '+' : '−'}${sh(Math.abs(o))}` : 'same' })); };
         right.replaceChildren(...[el('p', { class: 'mu', text: target.name }), el('p', { class: `vd ${v.tone === 'good' ? 'ok' : v.tone === 'warn' ? 'wn' : 'no'}`, text: v.title }), el('div', { class: 'cm' }, cell('direct', 'heard directly'), cell('repeats', 'repeaters'), cell('observers', 'observers'), cell('km', 'farthest')), was ? el('p', { class: 'mu', text: cmp ? `Compared with your test ${ago(count(was.t))}.` : "Can't compare with your last test: only one of the two asked a server." }) : null,
-          f?.direct.length ? el('ul', null, f.direct.slice(0, 20).map((d) => el('li', null, el('span', { text: d.name + (d.guess ? ' ?' : '') }), el('span', { class: 'mu', text: dist(d.km) }), el('span', { class: d.snr == null ? 'mu' : tone(d.snr, me.sf), text: d.snr == null ? 'repeated it' : `${d.snr.toFixed(1)} dB` })))) : null,
+          f?.direct.length ? el('ul', null, f.direct.slice(0, 20).map((d) => el('li', null, el('span', { text: d.name + (d.guess ? ' ?' : '') }), el('span', { class: 'mu', text: dist(d.km) + (d.snr != null && d.km != null && d.km < 0.25 ? ', too close to count' : '') }), el('span', { class: d.snr == null ? 'mu' : tone(d.snr, me.sf), text: d.snr == null ? 'repeated it' : `${d.snr.toFixed(1)} dB` })))) : null,
           v.tips.length ? el('ul', { class: 'tp' }, v.tips.map((t) => el('li', { text: t }))) : null, f && (f.hops.length || f.observers.length) ? stage(f, ME()) : null].filter(Boolean));
         if (isObj(all)) { delete all[id]; all[id] = { ...l, asked, t: Math.round(Date.now() / 1000) }; for (const k of Object.keys(all).slice(0, -20)) delete all[k]; store.set(TESTS, all); }
       };
@@ -445,7 +457,7 @@ const HxReach = (() => {
           }
           const full = KEY.test(target.key), srv = !!A.server() && full, old = new Set(srv ? parseAdverts(await ask('adverts', target.key), target.key) : []), t0 = Date.now(), from = t0 / 1000 - 3;
           if (!ok()) return;
-          if (self) { say.textContent = 'Sending one advert…'; await A.advert(); }
+          if (self) { say.textContent = 'Sending one advert…'; await A.advert(); if (!ok()) return; say.textContent = 'The advert is sent. Listening for who picked it up…'; }
           const LONG = srv ? 120 : 30, AFTER = 45;
           let hash = '', first = 0, pk = null, local = [], near = null;
           while (ok()) {
@@ -486,7 +498,7 @@ const HxReach = (() => {
           if (!ok()) return;
           const L = r && parseLinks(r);
           if (!L) { msg.textContent = r === null ? `The server doesn't know ${t.name} yet.` : 'The server\'s reply wasn\'t understood.'; return; }
-          msg.textContent = L.links.length ? '' : 'No links in that time.'; if (L.links.length) paint(L, t, days);
+          msg.textContent = L.links.length ? '' : `The server has no direct links for ${t.name} in the last ${days === 1 ? 'day' : `${days} days`}.`; if (L.links.length) paint(L, t, days);
         } catch (e) { if (ok()) msg.textContent = `That didn't work: ${e.message}`; }
       };
       function paint(L, t, days) {
@@ -513,7 +525,17 @@ const HxReach = (() => {
     // -------------------------------------------- trace a route
     function traceTab(body, live) {
       let way = [], busy = false;
-      const me = ME(), reps = A.nodes().filter((n) => n.repeater && n.heard && n.key.length >= 2).sort((a, b) => (kmBetween(me, a) ?? 1e9) - (kmBetween(me, b) ?? 1e9)).slice(0, 40), nm = (n) => txt(n.name, 32) || n.key.slice(0, 4).toUpperCase();
+      const me = ME(), all = A.nodes().filter((n) => n.repeater && n.key.length >= 2).sort((a, b) => (kmBetween(me, a) ?? 1e9) - (kmBetween(me, b) ?? 1e9)), nm = (n) => (txt(n.name, 32) || n.key.slice(0, 4).toUpperCase()) + (n.guess ? ' ?' : '');
+      let reps = all.filter((n) => n.heard).slice(0, 40);
+      // the last code on a packet's route is the repeater this radio heard it from: those come first, a trace has to start with one
+      async function nearby() {
+        const codes = new Map();
+        for (const p of A.packets().filter((q) => !q.tx && q.flood).slice(-30)) { const r = await bytes(p), c = r?.path[r.path.length - 1]; if (!live()) return; if (c && !r.cut && !me.key.startsWith(c)) codes.set(c, (codes.get(c) || 0) + 1); }
+        const first = lastHops(codes, all);
+        reps = [...first, ...reps.filter((n) => !first.some((f) => f.key === n.key))].slice(0, 40);
+        way = way.map((n) => reps.find((r) => r.key === n.key)).filter(Boolean);
+        paint();
+      }
       const chips = el('div', { class: 'rw', style: 'margin:10px 0;max-height:300px;overflow:auto' }), say = el('p', { class: 'mu', 'aria-live': 'polite' }), legs = el('ul'), send = el('button', { class: 'go', type: 'button', text: 'Send one trace' });
       const paint = () => { chips.replaceChildren(...reps.map((n) => { const i = way.indexOf(n); return el('button', { type: 'button', 'aria-pressed': i >= 0, text: (i >= 0 ? `${i + 1}. ` : '') + nm(n), onclick: () => { if (busy) return; if (i >= 0) way.splice(i, 1); else if (way.length < 6) way.push(n); paint(); } }); })); send.disabled = busy || !way.length; if (!busy) say.textContent = way.length ? `You, ${way.map(nm).join(', ')}, and back.` : reps.length ? 'Pick a repeater to begin.' : 'No repeater has been heard yet.'; };
       send.addEventListener('click', async () => {
@@ -527,7 +549,7 @@ const HxReach = (() => {
           say.textContent = `It made the whole trip. Weakest step: ${low.toFixed(2)} dB, ${(low - SNR_LIMIT[sf]).toFixed(1)} dB above what SF${sf} can read.`;
         } catch (e) { busy = false; paint(); say.textContent = `That didn't work: ${e.message}`; }
       });
-      body.append(el('div', { class: 'h' }, el('div', { class: card + ' hxc' }, el('h3', { text: 'Trace a route' }), el('p', { class: 'mu', text: 'Pick up to 6 repeaters in order. One small packet goes out along them and back.' }), chips, el('div', { class: 'rw' }, send, el('button', { type: 'button', text: 'Clear', onclick: () => { if (!busy) { way = []; legs.replaceChildren(); paint(); } } }))), el('div', { class: card + ' hxc' }, el('h3', { text: 'Signal at every step' }), say, legs))); paint();
+      body.append(el('div', { class: 'h' }, el('div', { class: card + ' hxc' }, el('h3', { text: 'Trace a route' }), el('p', { class: 'mu', text: 'Pick up to 6 repeaters in order. One small packet goes out along them and back. Start with one near the front of the list: those were heard directly.' }), chips, el('div', { class: 'rw' }, send, el('button', { type: 'button', text: 'Clear', onclick: () => { if (!busy) { way = []; legs.replaceChildren(); paint(); } } }))), el('div', { class: card + ' hxc' }, el('h3', { text: 'Signal at every step' }), say, legs))); paint(); nearby();
     }
 
     // -------------------------------------------- the shell
@@ -548,6 +570,6 @@ const HxReach = (() => {
     }
     return { show() { if (open) return; open = true; paint(); }, hide() { open = false; token++; map?.stop(); }, follow(hash) { if (HASH.test(hash)) { picked = hash; tab = 'follow'; if (open) paint(); } } };
   }
-  return { mount, follow, testVerdict, testLine, kmBetween, bearing, choose, SNR_LIMIT, SERVERS, readPacket, parsePath, parseReports, parsePlaces, parsePacket, parseAdverts, parseLinks, parseObservers, parseNode };
+  return { mount, follow, lastHops, testVerdict, testLine, kmBetween, bearing, choose, SNR_LIMIT, SERVERS, readPacket, parsePath, parseReports, parsePlaces, parsePacket, parseAdverts, parseLinks, parseObservers, parseNode };
 })();
 if (typeof module !== 'undefined') module.exports = HxReach;
