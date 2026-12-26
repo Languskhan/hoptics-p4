@@ -4,7 +4,7 @@ A native ESP-IDF MeshCore companion for the CrowPanel Advanced 10.1" (ESP32-P4 r
 
 **Status: beta.** Runs on boards V1.2 and V1.3 (ESP32-P4 chip revision v1.x).
 
-### Coming next
+### New in 0.5.4
 - **A map behind Reach.** Follow a packet, Test a node and Who hears you now draw on a real map, dark and in your theme's colours, so you can see where a route goes. On Follow a packet: drag to move, **+** and **-** to zoom, the round arrow to fit everything, the picture button for map or plain rings. It uses the Map page's source, saved tiles and credit.
 - **Options page** (Settings > Theme card > **Options**), with the choices Hoptics Scope has: miles or kilometres, 12 or 24-hour clock, reduced animations, map pictures (download, or saved ones only), the map in Reach, the message chime (all, direct only, off), and the Verified mark with how many observers it takes. All are saved and included in backups.
 - **Verified mark**, as on Hoptics Scope: a message you sent shows how many different observers on your Region server heard it, once there are enough (2 unless you change it). This console and the nodes you marked as yours don't count. On by default; it needs a server set on the Region page. The console asks that server about each message at most five times in 15 minutes, and never while Reach is open.
