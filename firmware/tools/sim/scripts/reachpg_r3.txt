@@ -46,12 +46,12 @@ tap 928 38
 # --- no server: a repeater that answered nearby is not listed again as a direct contact
 set rx 1
 reachpg 2
-expect_text direct route
+expect_text direct ·
 shot rx3_alone_before
 tap 899 560
 expect_tap click
 wait 4000
-expect_no_text direct route
+expect_no_text direct ·
 shot rx3_alone_merged
 tap 928 38
 # --- Trace: the result is shown again after close and reopen; a route never sent reopens with the plain hint
@@ -67,7 +67,7 @@ expect_text Answered
 tap 928 38
 reachpg 4
 expect_text Answered
-expect_text weakest
+expect_text Weakest step
 shot rx3_trace_reopen
 tap 285 244
 tap 928 38
@@ -80,7 +80,7 @@ tap 900 244
 tap 928 38
 reachpg 4
 wait 3000
-expect_text weakest
+expect_text Weakest step
 shot rx3_trace_reopen_wait
 tap 928 38
 close

@@ -66,9 +66,17 @@ wait 4000
 shot rx_hears_nearby
 tap 899 560
 expect_tap noclick
-# 4 Sent log: tap a row to follow it
+# 4 Sent log: Only echoes hides the rows with no echo, All brings them back; tap a row to follow it
 tap 761 98
 shot rx_sent
+expect_text FARTHEST ECHO
+tap 922 161
+expect_tap click
+expect_text No echo is normal
+shot rx_sent_echoes
+tap 800 161
+expect_tap click
+expect_text no echo (normal for a direct message)
 tap 500 245
 expect_tap click
 wait 2500
@@ -88,6 +96,7 @@ wait 600
 shot rx_trace_wait
 wait 2500
 expect_text Answered
+expect_text Weakest step (
 shot rx_trace_done
 tap 900 244
 expect_tap noclick

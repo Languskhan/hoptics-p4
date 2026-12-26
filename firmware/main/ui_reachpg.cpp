@@ -1109,8 +1109,27 @@ static void build_test(lv_obj_t *b) {
     t_foot = text(v, &hx_mono12, C_MUTE, 24, 436, ""); one_line(t_foot, 548);
 }
 
+// ---- shared by Who hears you, Sent log and Trace ----
+// An SNR coloured by how far it is above the weakest signal the mesh's spreading factor can read (rx_snr_limit, as
+// Scope): green 10 dB or more to spare, amber 5 to 10, red under 5. Not finite: muted.
+static lv_color_t margin_col(float snr, int sf) {
+    if (!isfinite(snr)) return C_MUTE;
+    double m = snr - rx_snr_limit(sf);
+    return m >= 10 ? C_GOOD : m >= 5 ? C_WARN : C_BAD;
+}
+// The place of the first contact using this path code (hs 1..3 bytes); *guess when the code doesn't name one
+// repeater for sure (1-byte, or shared by several contacts), as code_name() marks it.
+static pt_t code_pt(const uint8_t *c, int hs, bool *guess) {
+    if (hs < 1 || hs > 3) hs = 1;
+    if (guess) *guess = hs < 2 || ui_prefix_users(c, hs) != 1;
+    for (int i = 0; i < s_oc_n; i++) if (!memcmp(s_oc[i].pub, c, hs)) return contact_pt(&s_oc[i]);
+    return mk_pt(false, 0, 0);
+}
+// "8.1 mi" from here to q (rounded down: the least), "" when either end isn't placed.
+static void km_txt(char *o, size_t n, pt_t a, pt_t b) { double d = km_pt(a, b); if (d < 0) { if (n) o[0] = 0; } else rx_dist(o, n, d, true, false); }
+
 // ================= 3. Who hears you =================
-static lv_obj_t *h_list[2], *h_note[2], *h_comp, *h_foot, *h_ask;
+static lv_obj_t *h_list[2], *h_note[2], *h_comp, *h_foot, *h_ask, *h_key;
 static uint32_t h_disc_seq = (uint32_t)-1, h_asked_ms;
 static bool h_asked_links, h_links_answered;     // answered: the server replied to our links ask (links or an error)
 static char h_links_err[72];                     // its error, kept so another tab's ask never hides why there are no links
@@ -1144,7 +1163,7 @@ static void compass_draw(pt_t me) {
     text(h_comp, &hx_mono12, C_DIM, CX - 4, CY - R - 20, "N");
     if (!me.ok || mx <= 0) {
         dot(h_comp, CX, CY, 12, C_MINE, false);
-        wrap(h_comp, &hx_f14, C_MUTE, 0, 334, 358, !me.ok ? "Needs this console's GPS position." : "No positions known yet for who hears you.");
+        wrap(h_comp, &hx_f14, C_MUTE, 0, 350, 358, !me.ok ? "Needs this console's GPS position." : "No positions known yet for who hears you.");
         return;
     }
     // three rings at round distances: the step is 1, 1.5, 2, 3 or 5 x 10^n, the outer ring three steps out
@@ -1173,8 +1192,8 @@ static void hears_draw(void) {
     for (int i = 0; i < 2; i++) lv_obj_clean(h_list[i]);
     hx_get_discover(&P->disc);
     pt_t me = my_pos(); memset(h_far, 0, sizeof h_far);
-    int y[2] = {0, 0};
-    char sub[48], val[16];
+    int y[2] = {0, 0}, sf = sf_now(); bool any_listen = false;
+    char sub[64], val[16], km[16];
     int nd = P->disc.n < HX_DISC_MAX ? P->disc.n : HX_DISC_MAX;
     bool links = srv_ok() && P->links_ok, seen[RX_LINKS_MAX] = {false};
     rx_links_t *L = &P->links;
@@ -1188,11 +1207,13 @@ static void hears_draw(void) {
         for (int j = 0; j < n && li < 0; j++) if (L->l[j].key[0] ? !strncmp(L->l[j].key, k8, 8) : !strcmp(L->l[j].name, nm)) li = j;   // a name alone only when the server gave no key
         if (li >= 0) seen[li] = true;
         float th = d->their4 / 4.0f, us = d->our4 / 4.0f;
-        if (li >= 0) snprintf(sub, sizeof sub, "nearby \xC2\xB7 heard you %lux", (unsigned long)L->l[li].they); else snprintf(sub, sizeof sub, "nearby answer (not signed)");
-        snprintf(val, sizeof val, "%+.1f", th); hrow(h_list[0], y[0], nm, sub, val, snr_color(th)); y[0] += 54;
-        if (li >= 0) snprintf(sub, sizeof sub, "just now \xC2\xB7 you heard %lux", (unsigned long)L->l[li].we); else snprintf(sub, sizeof sub, "answered just now");
-        snprintf(val, sizeof val, "%+.1f", us); hrow(h_list[1], y[1], nm, sub, val, snr_color(us)); y[1] += 54;
-        far_add(me, contact_pt(c));
+        pt_t at = contact_pt(c); km_txt(km, sizeof km, me, at);
+        const char *dot = km[0] ? " \xC2\xB7 " : "";
+        if (li >= 0) snprintf(sub, sizeof sub, "nearby \xC2\xB7 %lux%s%s", (unsigned long)L->l[li].they, dot, km); else snprintf(sub, sizeof sub, "nearby, not signed%s%s", dot, km);
+        snprintf(val, sizeof val, "%+.1f", th); hrow(h_list[0], y[0], nm, sub, val, margin_col(th, sf)); y[0] += 54;
+        if (li >= 0) snprintf(sub, sizeof sub, "just now \xC2\xB7 %lux%s%s", (unsigned long)L->l[li].we, dot, km); else snprintf(sub, sizeof sub, "answered just now%s%s", dot, km);
+        snprintf(val, sizeof val, "%+.1f", us); hrow(h_list[1], y[1], nm, sub, val, margin_col(us, sf)); y[1] += 54;
+        far_add(me, at);
     }
     if (links) {
         int nd2 = L->nd < 8 ? L->nd : 8;
@@ -1204,19 +1225,24 @@ static void hears_draw(void) {
                 const rx_link_t *l = &L->l[ix[j]];
                 uint32_t c = side ? l->we : l->they; lv_color_t vc = C_SOFT;
                 bool listen = !side && l->obs && !l->we;   // an observer that repeats nothing: nothing to hear back
-                if (listen) snprintf(sub, sizeof sub, "listening only");
-                else snprintf(sub, sizeof sub, side ? "you heard it %lu time%s" : "heard you %lu time%s", (unsigned long)c, c == 1 ? "" : "s");
+                if (listen) any_listen = true;
+                km_txt(km, sizeof km, me, mk_pt(l->placed, l->lat, l->lon));
+                const char *dot = km[0] ? " \xC2\xB7 " : "";
+                if (listen) snprintf(sub, sizeof sub, "listening only%s%s", dot, km);
+                else snprintf(sub, sizeof sub, side ? "you heard it %lux%s%s" : "heard you %lux%s%s", (unsigned long)c, dot, km);
                 snprintf(val, sizeof val, "%lux", (unsigned long)c);
-                if (!side) for (int d = 0; d < nd2; d++) if (!strncmp(L->d[d].name, l->name, RX_NAME_MAX) && L->d[d].has_snr) {
-                    snprintf(val, sizeof val, "%+.1f", L->d[d].snr); vc = snr_color(L->d[d].snr); }
+                if (!side) for (int d = 0; d < nd2; d++) if (!strncmp(L->d[d].name, l->name, RX_NAME_MAX) && L->d[d].has_snr && isfinite(L->d[d].snr)) {
+                    snprintf(val, sizeof val, "%+.1f", L->d[d].snr); vc = margin_col(L->d[d].snr, sf); }
                 hrow(h_list[side], y[side], l->name, sub, val, vc); y[side] += 54;
                 if (!side) far_add(me, mk_pt(l->placed, l->lat, l->lon));   // how far it gets out: those that heard us
             }
         }
         if (L->more) {
             char m[48]; snprintf(m, sizeof m, "+%u more not shown", L->more);
-            for (int s = 0; s < 2; s++) { lv_obj_t *t = text(h_list[s], &hx_f14, C_MUTE, 0, y[s] + 8, m); one_line(t, 260); }
+            for (int s = 0; s < 2; s++) { lv_obj_t *t = text(h_list[s], &hx_f14, C_MUTE, 0, y[s] + 8, m); one_line(t, 260); y[s] += 30; }
         }
+        if (any_listen) wrap(h_list[0], &hx_f14, C_MUTE, 0, y[0] + 8, 256, "Listening only: an observer that wasn't seen "
+                             "repeating anything in this time, so there is nothing to hear back from it.");
     } else if (!srv_ok()) {                       // alone: repeaters and rooms this console reaches on a direct route
         hx_status_t st; hx_get_status(&st);
         for (int i = 0; i < s_oc_n && y[1] < 54 * 24; i++) {
@@ -1224,7 +1250,8 @@ static void hears_draw(void) {
             bool dup = false; for (int j = 0; j < nd && !dup; j++) dup = !memcmp(P->disc.r[j].pre, s_oc[i].pub, 6);   // its row is above
             if (dup) continue;
             char a[12]; ago(a, sizeof a, st.clock, s_oc[i].last_heard);
-            snprintf(sub, sizeof sub, "direct route \xC2\xB7 %s ago", a);
+            km_txt(km, sizeof km, me, contact_pt(&s_oc[i]));
+            snprintf(sub, sizeof sub, "direct \xC2\xB7 %s ago%s%s", a, km[0] ? " \xC2\xB7 " : "", km);
             hrow(h_list[1], y[1], s_oc[i].name, sub, "", C_TEXT); y[1] += 54;
             far_add(me, contact_pt(&s_oc[i]));
         }
@@ -1233,6 +1260,7 @@ static void hears_draw(void) {
     if (!y[0]) wrap(h_list[0], &hx_f14, C_MUTE, 0, 4, 260, busy ? "Asking the server..." : srv_ok() ? "Nobody reported hearing you yet." : "No answers yet. Tap Ask nearby now.");
     if (!y[1]) wrap(h_list[1], &hx_f14, C_MUTE, 0, 4, 260, busy ? "Asking the server..." : "Nothing heard directly yet.");
     compass_draw(me);
+    char kt[64]; snprintf(kt, sizeof kt, "SF%d: green 10+ dB to spare, amber 5-10, red <5", sf); set_text_if(h_key, kt);
     char f[260];                                  // the server's name is in the page header: a long one here would cut the limits off
     static const char ASKN[] = "Ask nearby asks the repeaters in direct range how well they hear you: once a minute at most, and their answers aren't signed.";
     if (no_server()) snprintf(f, sizeof f, "No server set: these lists come from this console only. %s", ASKN);
@@ -1280,51 +1308,90 @@ static void build_hears(lv_obj_t *b) {
     for (int side = 0; side < 2; side++) {
         lv_obj_t *c = hud_card(b, 20 + side * 302, 0, 292, 394, side ? "YOU HEAR THEM" : "THEY HEAR YOU", true);
         h_list[side] = vlist(c, 0, 28, 272, 312);
-        h_note[side] = text(c, &hx_mono12, C_MUTE, 0, 350, side ? "SNR here, or times heard" : "SNR at their end, or times heard"); one_line(h_note[side], 270);
+        h_note[side] = text(c, &hx_mono12, C_MUTE, 0, 350, side ? "SNR here or times heard \xC2\xB7 distance" : "SNR there or times heard \xC2\xB7 distance"); one_line(h_note[side], 270);
     }
     lv_obj_t *k = hud_card(b, 624, 0, 380, 394, "HOW FAR, EACH WAY", true);
     h_comp = plain(k, 0, 0, 358, 372); no_click(h_comp);
+    h_key = text(k, &hx_mono12, C_MUTE, 0, 332, ""); one_line(h_key, 358);
     lv_obj_t *f = hud_card(b, 20, 402, 984, 56, NULL, true);
     h_foot = text(f, &hx_f14, C_SOFT, 4, -4, ""); lv_obj_set_size(h_foot, 760, 38); lv_label_set_long_mode(h_foot, LV_LABEL_LONG_MODE_DOTS);
     h_ask = button(f, 774, -6, 190, 44, LV_SYMBOL_WIFI " Ask nearby now", ask_nearby_cb, NULL, false);
 }
 
 // ================= 4. Sent log =================
-static lv_obj_t *s_list;
+// Each row: the repeaters heard picking it up straight from this console (SNR here, coloured by margin) and, when
+// both places are known, how far each one is (a 1-byte or shared code: "likely"). Only echoes hides the rest.
+static lv_obj_t *s_list, *s_stat, *s_seg[2];
+static bool s_only;                                // Only echoes
 static void sent_row_cb(lv_event_t *e);
+static void sent_seg_style(void) {
+    for (int i = 0; i < 2; i++) {
+        bool on = (i == 1) == s_only;
+        lv_obj_set_style_bg_color(s_seg[i], on ? C_ACC : C_BG, 0);
+        lv_obj_set_style_border_color(s_seg[i], on ? C_ACC : C_LINE, 0);
+        lv_obj_set_style_text_color(s_seg[i], on ? C_ON_ACC : C_TEXT, 0);
+    }
+}
 static void sent_draw(void) {
     if (!P) return;
-    lv_obj_clean(s_list);
-    char t[64];
-    for (int i = 0; i < P->ns; i++) {
+    lv_obj_clean(s_list); sent_seg_style();
+    char t[64], km[24];
+    pt_t me = my_pos(); int sf = sf_now(), y = 0, echoed = 0, ns = P->ns < RX_SENT_MAX ? P->ns : RX_SENT_MAX;
+    double far = -1; bool far_g = false;
+    for (int i = 0; i < ns; i++) {
         const rx_sent_t *s = &P->sent[i];
-        lv_obj_t *r = tap_row(s_list, i * 56, 950, 54, sent_row_cb, i);
+        int n = s->n_by < RX_BY_MAX ? s->n_by : RX_BY_MAX;
+        if (n) echoed++;
+        for (int j = 0; j < n; j++) {               // the farthest echo of the whole log (a sure one beats a likely one)
+            bool g; double d = km_pt(me, code_pt(s->by[j].code, s->by[j].hs == 1 ? 1 : 2, &g));
+            if (d >= 0 && (far < 0 || (far_g && !g) || (far_g == g && d > far))) { far = d; far_g = g; }
+        }
+        if (s_only && !n) continue;
+        lv_obj_t *r = tap_row(s_list, y, 950, 54, sent_row_cb, i); y += 56;
         clock_or_ago(t, sizeof t, s->t, s->t_ms); lv_obj_t *a = text(r, &hx_mono14, C_TEXT, 0, 16, t); one_line(a, 90);
         ctext(r, &hx_f16, C_TEXT, 96, 14, 210, s->what);
-        int x = 316, n = s->n_by < RX_BY_MAX ? s->n_by : RX_BY_MAX;
-        if (!n) text(r, &hx_f14, C_MUTE, x, 16, s->route >= 2 ? "No echo heard (normal for a direct message)" : "No echo heard (normal for a quiet moment)");
+        int x = 316;
+        if (!n) text(r, &hx_f14, C_MUTE, x, 16, s->route >= 2 ? "no echo (normal for a direct message)" : "no echo heard");
         for (int j = 0; j < n; j++) {               // chips end before the arrow; room is kept for "+N more" while more follow
             int hs = s->by[j].hs == 1 ? 1 : 2;
             char nm[48]; bool g; code_name(nm, sizeof nm, s->by[j].code, hs, &g, 16);
-            float sn = s->by[j].snr4 / 4.0f;
-            if (s->by[j].snr4 != -128) snprintf(t, sizeof t, "%s  %+.1f", nm, sn); else snprintf(t, sizeof t, "%s", nm);
-            lv_obj_t *ch = chip(r, x, 12, t, s->by[j].snr4 != -128 ? snr_color(sn) : C_MUTE, g);   // no SNR (grey): only heard further on
+            float sn = s->by[j].snr4 / 4.0f; bool has = s->by[j].snr4 != -128;
+            if (has) snprintf(t, sizeof t, "%s  %+.1f", nm, sn); else snprintf(t, sizeof t, "%s", nm);
+            lv_obj_t *ch = chip(r, x, 2, t, has ? margin_col(sn, sf) : C_MUTE, g);   // no SNR (grey): only heard further on
             int w = width_of(ch);
-            if (x + w > (j + 1 < n ? 820 : 910)) { lv_obj_delete(ch); snprintf(t, sizeof t, "+%d more", n - j); chip(r, x, 12, t, C_LINE, false); break; }
+            if (x + w > (j + 1 < n ? 820 : 910)) { lv_obj_delete(ch); snprintf(t, sizeof t, "+%d more", n - j); chip(r, x, 2, t, C_LINE, false); break; }
+            bool pg; km_txt(km, sizeof km, me, code_pt(s->by[j].code, hs, &pg));
+            if (km[0]) {                            // under its chip, never wider than it
+                char d[40]; snprintf(d, sizeof d, pg ? "likely %s" : "%s", km);
+                lv_obj_t *l = text(r, &hx_mono12, pg ? C_MUTE : C_DIM, x + 4, 34, d); one_line(l, w - 4);
+            }
             x += w + 8;
         }
         text(r, &hx_f20, C_MUTE, 922, 12, LV_SYMBOL_RIGHT);
     }
-    if (!P->ns) text(s_list, &hx_f16, C_MUTE, 4, 10, "Nothing sent yet since the console started.");
+    if (!ns) text(s_list, &hx_f16, C_MUTE, 4, 10, "Nothing sent yet since the console started.");
+    else if (!y) text(s_list, &hx_f16, C_MUTE, 4, 10, "No echoes heard yet. Tap All to see every packet.");
+    char fd[32] = "-"; if (far >= 0) { char d[24]; rx_dist(d, sizeof d, far, true, true); snprintf(fd, sizeof fd, far_g ? "likely %s" : "%s", d); }
+    snprintf(t, sizeof t, "%d", ns);
+    char st[200];
+    snprintf(st, sizeof st, "SENT %s%s  \xC2\xB7  ECHO HEARD ON %d (%d%%)  \xC2\xB7  FARTHEST ECHO %s%s", t, ns >= RX_SENT_MAX ? " (newest 24 kept)" : "",
+             echoed, ns ? echoed * 100 / ns : 0, fd, me.ok ? "" : " (needs GPS)");
+    set_text_if(s_stat, st);
 }
+static void sent_seg_cb(lv_event_t *e) { s_only = (intptr_t)lv_event_get_user_data(e) != 0; sent_draw(); }
 static void build_sent(lv_obj_t *b) {
     lv_obj_t *c = hud_card(b, 20, 0, 984, 458, NULL, true);
-    wrap(c, &hx_f14, C_SOFT, 4, 0, 950, "What this console sent, and the repeaters it heard pick each one up from it in the "
-         "first 30 s. It is a companion and never repeats, so only its own packets are listed. Tap a row to follow it.");
-    static const char *const hd[] = { "TIME", "WHAT", "PICKED UP BY" };
+    wrap(c, &hx_f14, C_SOFT, 4, 0, 690, "What this console sent, and the repeaters it heard pick each one up straight from it "
+         "in the first 30 s. Only its own packets: it never repeats. Tap a row to follow it.");
+    s_seg[0] = button(c, 724, -2, 90, 40, "All", sent_seg_cb, (void *)(intptr_t)0, false);
+    s_seg[1] = button(c, 820, -2, 144, 40, "Only echoes", sent_seg_cb, (void *)(intptr_t)1, false);
+    s_stat = text(c, &hx_mono12, C_SOFT, 4, 46, ""); one_line(s_stat, 956);
+    static const char *const hd[] = { "TIME", "WHAT", "PICKED UP BY  (SNR HERE \xC2\xB7 DISTANCE)" };
     static const int hx[] = { 4, 100, 320 };
-    for (int i = 0; i < 3; i++) text(c, &hx_mono12, C_DIM, hx[i], 54, hd[i]);
-    s_list = vlist(c, 4, 76, 960, 360);
+    for (int i = 0; i < 3; i++) text(c, &hx_mono12, C_DIM, hx[i], 68, hd[i]);
+    s_list = vlist(c, 4, 86, 960, 318);
+    wrap(c, &hx_f14, C_MUTE, 4, 408, 956, "No echo is normal: it means this console didn't hear a repeat, not that the packet "
+         "was lost. ? and \"likely\" mark a guess (a shared path code). Every distance is the least it got.");
 }
 
 // ================= 5. Trace =================
@@ -1332,8 +1399,9 @@ static void build_sent(lv_obj_t *b) {
 // shared with the field test and the packet details, so the page follows only its own trace (send time and path).
 static uint8_t tr_code[TRACE_ROUTE_MAX][2]; static int tr_n;
 static struct { bool posted, have0; uint8_t path[HX_TRACE_MAX * 2]; int n; uint32_t seq0, t_post, start0, seen; } TQ;
-static lv_obj_t *tr_chips, *tr_send, *tr_rows, *tr_sum, *tr_pick, *tr_plist, *tr_add;
+static lv_obj_t *tr_chips, *tr_send, *tr_rows, *tr_sum, *tr_pick, *tr_plist, *tr_add, *tr_wbox, *tr_wt, *tr_wb, *tr_key;
 static void trace_tick(void);
+static void tr_weak(lv_color_t c, const char *title, const char *body);
 static void tr_route_draw(void) {
     lv_obj_clean(tr_chips);
     int x = 0; char nm[48], t[64];
@@ -1350,6 +1418,8 @@ static void tr_route_draw(void) {
     else text(tr_chips, &hx_f14, C_MUTE, x, 6, "Add the repeaters in order, nearest first.");
     lv_obj_update_layout(tr_chips); lv_obj_scroll_to_x(tr_chips, LV_COORD_MAX, LV_ANIM_OFF);   // the newest end in view
     enable(tr_add, tr_n < TRACE_ROUTE_MAX);
+    snprintf(t, sizeof t, "SF%d: green 10+ dB to spare, amber 5-10, red <5", sf_now());
+    char k[160]; snprintf(k, sizeof k, "%s \xC2\xB7 ? likely (shared code) \xC2\xB7 only the route's repeaters see a trace", t); set_text_if(tr_key, k);
     if (P) trace_tick();                           // Send's state follows the route at once, not on the next poll
 }
 static void tr_pick_close(void) { lv_obj_clean(tr_plist); lv_obj_add_flag(tr_pick, LV_OBJ_FLAG_HIDDEN); }
@@ -1388,16 +1458,20 @@ static void tr_send_cb(lv_event_t *) {
     TQ.seq0 = t.seq; TQ.t_post = now; TQ.posted = true; TQ.have0 = false; TQ.seen = (uint32_t)-1;
     hx_cmd_trace(TQ.path, TQ.n, 2);
     lv_obj_clean(tr_rows);
-    set_text_if(tr_sum, "Sending the trace...");
+    set_text_if(tr_sum, "Sending the trace..."); tr_weak(C_LINE, "Weakest step", "Shown when the trace comes back.");
 }
-static void step_names(const hx_trace_t *t, int k, char *ca, char *cb, size_t n) {
-    if (k) code_name(ca, n, t->path + 2 * (k - 1), 2, NULL, 24); else snprintf(ca, n, "You");
-    code_name(cb, n, t->path + 2 * k, 2, NULL, 24);
+static void step_names(const hx_trace_t *t, int k, char *ca, char *cb, size_t n, int maxc = 24) {
+    if (k) code_name(ca, n, t->path + 2 * (k - 1), 2, NULL, maxc); else snprintf(ca, n, "You");
+    code_name(cb, n, t->path + 2 * k, 2, NULL, maxc);
+}
+static void tr_weak(lv_color_t c, const char *title, const char *body) {   // the right-hand box: the weakest step
+    lv_obj_set_style_border_color(tr_wbox, c, 0); lv_obj_set_style_bg_color(tr_wbox, c, 0);
+    set_text_if(tr_wt, title); lv_obj_set_style_text_color(tr_wt, c, 0); set_text_if(tr_wb, body);
 }
 static void tr_res_draw(const hx_trace_t *t) {
     lv_obj_clean(tr_rows);
     int N = t->n, n = (N + 1) / 2; float wv = 1e9f; int wk = -1;
-    if (t->hs != 2 || N < 1 || N > HX_TRACE_MAX) return;
+    if (t->hs != 2 || N < 1 || N > HX_TRACE_MAX) { tr_weak(C_LINE, "", ""); return; }
     float out[HX_TRACE_MAX], back[HX_TRACE_MAX]; bool ho[HX_TRACE_MAX], hb[HX_TRACE_MAX], wb = false;
     for (int k = 0; k < n; k++) {                  // step k: node k-1 (you at -1) to node k; back: index 2n-1-k
         int bi = 2 * n - 1 - k;
@@ -1407,33 +1481,61 @@ static void tr_res_draw(const hx_trace_t *t) {
         if (ho[k] && out[k] < wv) { wv = out[k]; wk = k; wb = false; }
         if (hb[k] && back[k] < wv) { wv = back[k]; wk = k; wb = true; }
     }
-    char ca[48], cb[48], l[100], v[16];
+    int sf = sf_now(); double fl = rx_snr_limit(sf);
+    char ca[48], cb[48], l[112], v[16], km[24];
+    pt_t prev = my_pos(); double tot = 0; bool tot_ok = true, tot_g = false, prev_g = false;
     for (int k = 0; k < n; k++) {
-        lv_obj_t *w = row(tr_rows, k * 48, 950); lv_obj_set_height(w, 46);
-        step_names(t, k, ca, cb, sizeof ca);
-        snprintf(l, sizeof l, "%s \xE2\x86\x92 %s", ca, cb);
-        lv_obj_t *s = text(w, &hx_f16, C_TEXT, 0, 12, l); one_line(s, 500);
-        const char *none = t->state == HX_TR_WAIT ? "..." : "-";
-        if (ho[k]) { snprintf(v, sizeof v, "%+.1f", out[k]); text(w, &hx_mono16, snr_color(out[k]), 520, 12, v); } else text(w, &hx_mono16, C_MUTE, 520, 12, none);
-        if (hb[k]) { snprintf(v, sizeof v, "%+.1f", back[k]); text(w, &hx_mono16, snr_color(back[k]), 720, 12, v); } else text(w, &hx_mono16, C_MUTE, 720, 12, none);
-        if (k == wk) chip(w, 840, 9, "weakest", C_BAD, false);
-    }
-    char m[300]; int sf = sf_now(); double fl = rx_snr_limit(sf);
-    switch (t->state) {
-    case HX_TR_WAIT: snprintf(m, sizeof m, "Trace sent: %d radio steps. Waiting for it to come back...", N + 1); break;
-    case HX_TR_DONE: {
-        int o = snprintf(m, sizeof m, "Answered in %.1f s.", t->rtt_ms / 1000.0);
-        if (wk >= 0 && o > 0 && o < (int)sizeof m) {
-            step_names(t, wk, ca, cb, sizeof ca);
-            double spare = wv - fl; char lim[12], sp[40]; rx_num1(lim, sizeof lim, fl);
-            if (spare < 3) snprintf(sp, sizeof sp, "is little to spare"); else snprintf(sp, sizeof sp, "is %d dB to spare", (int)floorf(spare));
-            snprintf(m + o, sizeof m - o, " The weakest step is %s to %s (%.1f dB). SF%d stops working near %s dB, so there %s.",
-                     wb ? cb : ca, wb ? ca : cb, wv, sf, lim, sp);
+        lv_obj_t *w = row(tr_rows, k * 42, 610); lv_obj_set_height(w, 40);
+        if (k == wk) {                             // the weakest step: tinted in its margin colour
+            lv_obj_set_style_bg_color(w, margin_col(wv, sf), 0); lv_obj_set_style_bg_opa(w, LV_OPA_10, 0);
         }
+        step_names(t, k, ca, cb, sizeof ca, 16);
+        snprintf(l, sizeof l, "%s \xE2\x86\x92 %s", ca, cb);
+        lv_obj_t *s = text(w, &hx_f16, C_TEXT, 4, 10, l); one_line(s, 360);
+        bool g; pt_t at = code_pt(t->path + 2 * k, 2, &g);
+        double d = km_pt(prev, at);                // a hop's length: both ends placed (a shared code: likely)
+        if (d >= 0) {
+            rx_dist(km, sizeof km, d, true, false); tot += d; tot_g = tot_g || g || prev_g;
+            lv_obj_t *kl = text(w, &hx_mono14, g ? C_MUTE : C_SOFT, 370, 12, km); one_line(kl, 72);
+            if (g) text(w, &hx_mono12, C_MUTE, 370 + width_of(kl) + 2, 12, "?");
+        } else { text(w, &hx_mono14, C_MUTE, 370, 12, "-"); tot_ok = false; }
+        prev_g = g; prev = at;
+        const char *none = t->state == HX_TR_WAIT ? "..." : "-";
+        if (ho[k]) { snprintf(v, sizeof v, "%+.1f", out[k]); text(w, &hx_mono16, margin_col(out[k], sf), 455, 10, v); } else text(w, &hx_mono16, C_MUTE, 455, 10, none);
+        if (hb[k]) { snprintf(v, sizeof v, "%+.1f", back[k]); text(w, &hx_mono16, margin_col(back[k], sf), 535, 10, v); } else text(w, &hx_mono16, C_MUTE, 535, 10, none);
+        if (k == wk) dot(w, wb ? 528 : 448, 20, 6, margin_col(wv, sf), false);   // which way was weakest
+    }
+    char m[300], lim[12]; rx_num1(lim, sizeof lim, fl);
+    char len[64] = "";
+    if (tot_ok && tot > 0) { char d[24]; rx_dist(d, sizeof d, tot, true, true); snprintf(len, sizeof len, " \xC2\xB7 route %s%s one way", tot_g ? "likely " : "", d); }
+    switch (t->state) {
+    case HX_TR_WAIT:
+        snprintf(m, sizeof m, "Trace sent: %d radio steps there and back. Waiting for it to come back...", N + 1);
+        tr_weak(C_LINE, "Weakest step", "Shown when the trace comes back.");
+        break;
+    case HX_TR_DONE: {
+        snprintf(m, sizeof m, "Answered in %.1f s \xC2\xB7 %d repeater%s, %d radio steps%s.", t->rtt_ms / 1000.0, n, n == 1 ? "" : "s", N + 1, len);
+        if (wk < 0) { tr_weak(C_LINE, "Weakest step", "No signal numbers came back."); break; }
+        step_names(t, wk, ca, cb, sizeof ca, 24);
+        double spare = wv - fl; lv_color_t c = margin_col(wv, sf);
+        char tt[48], bd[320];
+        snprintf(tt, sizeof tt, "Weakest step (%s)", wb ? "on the way back" : "on the way out");
+        const char *say = spare >= 10 ? "Plenty to spare: this route is solid."
+                        : spare >= 5 ? "Some to spare, but rain, leaves or a moved antenna could take it."
+                        : "Close to the edge: this is the step most likely to drop.";
+        snprintf(bd, sizeof bd, "%s \xE2\x86\x92 %s\n%+.1f dB. SF%d reads down to %s dB, so %d dB to spare. %s", wb ? cb : ca, wb ? ca : cb,
+                 wv, sf, lim, spare > 0 ? (int)floor(spare) : 0, say);
+        tr_weak(c, tt, bd);
         break;
     }
-    case HX_TR_TIMEOUT: snprintf(m, sizeof m, "It didn't come back within %lu s. One missed step ends a trace: try once more, then try the first repeater alone.", (unsigned long)(t->timeout_ms / 1000)); break;
-    default: snprintf(m, sizeof m, "This route can't be traced (too long, or a code is not 1 or 2 bytes)."); break;
+    case HX_TR_TIMEOUT:
+        snprintf(m, sizeof m, "It didn't come back within %lu s. One missed step ends a trace: try once more, then try the first repeater alone.", (unsigned long)(t->timeout_ms / 1000));
+        tr_weak(C_BAD, "No answer", "A trace shows nothing about a step that missed it: any one of them could be the gap.");
+        break;
+    default:
+        snprintf(m, sizeof m, "This route can't be traced (too long, or a code is not 1 or 2 bytes).");
+        tr_weak(C_LINE, "", "");
+        break;
     }
     set_text_if(tr_sum, m);
 }
@@ -1461,11 +1563,12 @@ static void trace_tick(void) {
 // last answered one (same route, same send) is shown again; anything else starts clean, so the summary never speaks
 // of steps that aren't listed.
 static const char TR_HINT[] = "Pick a route above, then Send one trace.";
+static const char TR_WEAK0[] = "The step with the least signal decides whether a trace, or a message, gets through. Send one to see it.";
 static void tr_reopen(void) {
     if (TQ.posted) { TQ.seen = (uint32_t)-1; return; }
     hx_trace_t t; hx_get_trace(&t);
     bool ours = TQ.have0 && TQ.n && t.hs == 2 && t.n == TQ.n && t.t_start_ms == TQ.start0 && !memcmp(t.path, TQ.path, (size_t)TQ.n * 2);
-    if (!ours) { set_text_if(tr_sum, TR_HINT); return; }
+    if (!ours) { set_text_if(tr_sum, TR_HINT); tr_weak(C_LINE, "Weakest step", TR_WEAK0); return; }
     tr_res_draw(&t);
 }
 static void build_trace(lv_obj_t *b) {
@@ -1477,13 +1580,20 @@ static void build_trace(lv_obj_t *b) {
     tr_send = button(c, 776, 78, 188, 48, LV_SYMBOL_SHUFFLE " Send one trace", tr_send_cb, NULL, true);
     text(c, &hx_mono12, C_DIM, 330, 94, "one trace per 15 s \xC2\xB7 up to 6 repeaters, there and back");
     lv_obj_t *r = hud_card(b, 20, 158, 984, 300, "SIGNAL AT EVERY STEP", true);
-    static const char *const hd[] = { "STEP", "OUT", "BACK" };
-    static const int hx[] = { 0, 520, 720 };
-    for (int i = 0; i < 3; i++) text(r, &hx_mono12, C_DIM, hx[i], 32, hd[i]);
-    tr_rows = vlist(r, 0, 50, 964, 150);
-    tr_sum = wrap(r, &hx_f14, C_SOFT, 0, 206, 950, TR_HINT);
+    static const char *const hd[] = { "STEP", "HOP", "OUT", "BACK" };
+    static const int hx[] = { 4, 370, 455, 535 };
+    for (int i = 0; i < 4; i++) text(r, &hx_mono12, C_DIM, hx[i], 32, hd[i]);
+    tr_rows = vlist(r, 0, 50, 620, 168);
+    tr_wbox = plain(r, 636, 30, 328, 188); no_click(tr_wbox);
+    lv_obj_set_style_radius(tr_wbox, 4, 0); lv_obj_set_style_border_width(tr_wbox, 1, 0); lv_obj_set_style_bg_opa(tr_wbox, LV_OPA_10, 0);
+    lv_obj_set_style_pad_all(tr_wbox, 10, 0);
+    tr_wt = text(tr_wbox, &hx_f16, C_TEXT, 0, 0, ""); one_line(tr_wt, 306);
+    tr_wb = wrap(tr_wbox, &hx_f14, C_SOFT, 0, 28, 306, "");
+    lv_obj_set_height(tr_wb, 138); lv_label_set_long_mode(tr_wb, LV_LABEL_LONG_MODE_DOTS);
+    tr_weak(C_LINE, "Weakest step", TR_WEAK0);
+    tr_sum = wrap(r, &hx_f14, C_SOFT, 0, 222, 960, TR_HINT);
     lv_obj_set_height(tr_sum, 40); lv_label_set_long_mode(tr_sum, LV_LABEL_LONG_MODE_DOTS);
-    text(r, &hx_mono12, C_MUTE, 0, 256, "A trace goes along exactly this route and back. Repeaters on the route see it; nothing else changes.");
+    tr_key = text(r, &hx_mono12, C_MUTE, 0, 264, ""); one_line(tr_key, 960);
     tr_pick = hud_card(b, 20, 0, 984, 458, "ADD A REPEATER", true);
     button(tr_pick, 964 - 110, -6, 110, 44, "Close", [](lv_event_t *) { tr_pick_close(); }, NULL, false);
     tr_plist = vlist(tr_pick, 0, 44, 964, 392);
