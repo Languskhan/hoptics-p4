@@ -72,8 +72,8 @@ expect_text PICK A PACKET
 tap 553 222
 expect_tap click
 expect_no_text PICK A PACKET
-tap 578 228
-tap 578 228
+tap 91 561
+tap 91 561
 expect_tap click
 wait 3000
 # --- Sent log: every row opens Follow

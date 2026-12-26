@@ -64,7 +64,7 @@ expect_tap click
 wait 1000
 expect_asks 1 1 1
 wait 2500
-expect_text WHO HEARD IT
+expect_text ROUTE TO
 shot late_from_details
 tap 928 38
 reachfollow 2

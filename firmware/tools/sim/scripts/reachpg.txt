@@ -2,9 +2,22 @@
 reachpg 0
 expect_text SERVER scope.example-mesh.net
 wait 2500
-expect_text Rocklin Obs
+expect_text Yuba City Obs
+expect_text Longest hop
 shot rx_follow
-tap 578 228
+# Route to: pick another observer, then drag the replay scrubber back
+tap 817 253
+expect_tap click
+expect_text Rocklin Obs
+shot rx_follow_routeto
+tap 700 354
+expect_tap click
+expect_no_text Elk Grove Obs
+shot rx_follow_rocklin
+drag 452 561 300 561
+wait 300
+shot rx_follow_scrub
+tap 91 561
 expect_tap click
 wait 900
 shot rx_follow_replay

@@ -7,7 +7,7 @@ reachpg 0
 wait 2500
 expect_text Not on the map
 shot rxg_follow_nogps
-tap 578 228
+tap 91 561
 wait 3000
 shot rxg_follow_replay
 set gps 1
@@ -45,7 +45,7 @@ tap 928 38
 expect_objs_same
 reachpg 0
 wait 2500
-tap 578 228
+tap 91 561
 wait 3000
 tap 561 98
 wait 2500

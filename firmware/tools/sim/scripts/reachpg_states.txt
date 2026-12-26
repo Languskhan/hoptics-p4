@@ -72,10 +72,10 @@ expect_text The server is busy
 # the server side's sentence keeps one full stop when the page adds its own
 expect_no_text busy..
 shot rxs_error_follow
-tap 490 228
+tap 557 235
 expect_tap noclick
 wait 31000
-tap 490 228
+tap 557 235
 expect_tap click
 wait 500
 shot rxs_error_retry

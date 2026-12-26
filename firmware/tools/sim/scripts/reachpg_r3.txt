@@ -8,7 +8,7 @@ shot rx3_sent_chips
 tap 500 299
 expect_tap click
 wait 2500
-expect_text WHO HEARD IT
+expect_text ROUTE TO
 shot rx3_follow_nosnr
 tap 761 98
 tap 500 243

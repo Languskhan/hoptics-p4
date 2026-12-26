@@ -18,6 +18,7 @@
 #define TOP 132                                   // content starts under the title and tabs
 #define CH (600 - TOP - 10)
 #define SEG_MAX 72                                // lines drawn on the follow map (route + observers)
+#define SEG_HL (RX_RPATH_MAX + 1)                  // follow map: the picked observer's route, drawn again on top
 #define PTS_MAX (RX_HOPS_MAX + RX_REPORTS_MAX + 2)
 #define TEST_WAIT_MS 120000u                      // listen this long for a first report (Scope: TEST_WAIT)
 #define TEST_AFTER_MS 45000u                      // then this long after the first one (Scope: TEST_AFTER)
@@ -45,7 +46,7 @@ typedef struct {
     int8_t sel[RX_HOPS_MAX], up[RX_HOPS_MAX];     // follow map: chosen place, hop it came from
     uint8_t edge[SEG_MAX][2]; int nedge;
     double pla[PTS_MAX], plo[PTS_MAX];
-    lv_point_precise_t seg[SEG_MAX][2], spoke[8][2];
+    lv_point_precise_t seg[SEG_MAX + SEG_HL][2], spoke[8][2];
 } pg_t;
 static pg_t *P;
 
@@ -231,9 +232,13 @@ static void err_txt(char *o, size_t n) {
 }
 
 // ================= 1. Follow a packet =================
-static struct { bool on, mine, has_pk, has_s, got, nf, asked; uint8_t hash[8]; hx_pkt_t pk; rx_sent_t s; } F;   // asked: the server was asked about it
-static lv_obj_t *f_title, *f_sub, *f_layer, *f_stat, *f_retry, *f_tile[4], *f_list, *f_pick, *f_plist, *f_scale, *f_scalel, *f_note;
+// asked: the server was asked about it. osel/oseli: the observer picked under Route to (its key, its row; "" = farthest)
+static struct { bool on, mine, has_pk, has_s, got, nf, asked; uint8_t hash[8]; hx_pkt_t pk; rx_sent_t s; char osel[13]; int8_t oseli; } F;
+static lv_obj_t *f_title, *f_sub, *f_sum, *f_layer, *f_stat, *f_retry, *f_tile[4], *f_list, *f_pick, *f_plist, *f_scale, *f_scalel, *f_note;
+static lv_obj_t *f_rt, *f_rtl, *f_long1, *f_long2, *f_opick, *f_olist, *f_slider, *f_step1, *f_step2;
 static int g_play_d, g_play_max;
+// Route to: one report per observer (farthest first) and the picked row; observers reached by each replay step
+static uint8_t f_obs[RX_REPORTS_MAX], f_at[RX_RPATH_MAX + 2]; static int f_nobs; static bool f_srv;
 
 // Candidates for a path code from this console's own contacts (the no-server view): the first RX_CAND_MAX matches.
 static void cand_from_contacts(rx_hop_t *h, const uint8_t *code, int hs) {
@@ -384,6 +389,7 @@ static void route_txt(char *o, size_t n, const rx_follow_t *f, const rx_report_t
 }
 static void tile_set(int i, const char *v) { set_text_if(lv_obj_get_child(f_tile[i], 1), v); }
 static void fol_status(void);
+static void play_show(int d);
 static void play_stop(void) { if (g_play_tm) lv_timer_pause(g_play_tm); g_play_d = 0; }
 static void line_pts(int k, int x1, int y1, int x2, int y2) {
     P->seg[k][0] = { (lv_value_precise_t)x1, (lv_value_precise_t)y1 }; P->seg[k][1] = { (lv_value_precise_t)x2, (lv_value_precise_t)y2 };
@@ -396,12 +402,204 @@ static lv_obj_t *map_label(int x, int y, const char *s, lv_color_t c) {
     lv_obj_set_style_pad_hor(t, 2, 0);
     return t;
 }
+// A name from a fixed-size field (never trusted to end in a NUL), cleaned and cut to maxc characters.
+static void field_name(char *o, size_t n, const char *s, size_t cap, int maxc) {
+    char raw[RX_NAME_MAX]; size_t k = cap < sizeof raw ? cap : sizeof raw; memcpy(raw, s, k); raw[k - 1] = 0;
+    short_name(o, n, raw, maxc);
+}
+// A repeater as a person reads it: the name of the place chosen for its code (the first one offered when none is
+// placed), else the code; "?" when the code is a guess.
+static void hop_name(char *o, size_t n, const rx_follow_t *f, int h, int maxc) {
+    if (h < 0 || h >= f->nh || h >= RX_HOPS_MAX) { snprintf(o, n, "?"); return; }
+    const rx_hop_t *hp = &f->hop[h]; int nc = hp->nc < RX_CAND_MAX ? hp->nc : RX_CAND_MAX, s = P->sel[h];
+    char nm[RX_NAME_MAX + 8] = "";
+    if (nc > 0) field_name(nm, sizeof nm, hp->c[s >= 0 && s < nc ? s : 0].name, RX_NAME_MAX, maxc);
+    if (!nm[0]) hexs(nm, sizeof nm, hp->code, code_hs(hp));
+    snprintf(o, n, "%s%s", nm, hop_guess(hp) ? "?" : "");
+}
+static bool is_me(const rx_report_t *r) { return !strncmp(r->key, "ME", sizeof r->key); }
+static pt_t obs_pt(const rx_report_t *r) { return mk_pt(r->placed, r->lat, r->lon); }
+// Route to: each observer once, by its shortest route (this console's own rows each name another repeater), farthest
+// from ref first, no place last.
+static void obs_list(const rx_follow_t *f, pt_t ref) {
+    int nr = f->nr < RX_REPORTS_MAX ? f->nr : RX_REPORTS_MAX; double km[RX_REPORTS_MAX]; f_nobs = 0;
+    for (int k = 0; k < nr; k++) {
+        bool me = is_me(&f->r[k]);
+        if (!me && rep_seen(f, k, false)) continue;
+        int best = k;
+        for (int j = k + 1; j < nr && !me; j++) if (!strncmp(f->r[j].key, f->r[k].key, sizeof f->r[k].key) && f->r[j].np < f->r[best].np) best = j;
+        double d = me ? -1 : km_pt(ref, obs_pt(&f->r[best]));
+        int i = f_nobs++;
+        while (i > 0 && km[i - 1] < d) { f_obs[i] = f_obs[i - 1]; km[i] = km[i - 1]; i--; }
+        f_obs[i] = (uint8_t)best; km[i] = d;
+    }
+}
+static int obs_pick(const rx_follow_t *f) {      // the picked observer if it is still there, else the farthest
+    int sel = -1;
+    if (F.osel[0]) for (int i = 0; i < f_nobs; i++) if (!strncmp(f->r[f_obs[i]].key, F.osel, sizeof F.osel) && (sel < 0 || i == F.oseli)) sel = i;
+    return sel >= 0 ? sel : f_nobs ? 0 : -1;
+}
+// One line under the title: only what the reports show.
+static void fol_summary(char *o, size_t n, const rx_follow_t *f, bool server) {
+    int nh = f->nh < RX_HOPS_MAX ? f->nh : RX_HOPS_MAX, nr = f->nr < RX_REPORTS_MAX ? f->nr : RX_REPORTS_MAX;
+    if (!server) {
+        if (F.has_s) {
+            if (nh) snprintf(o, n, "This console heard %d repeater%s pass it on.", nh, nh == 1 ? "" : "s");
+            else snprintf(o, n, "No repeater heard passing it on here yet.");
+        } else {
+            int np = nr ? (f->r[0].np < RX_RPATH_MAX ? f->r[0].np : RX_RPATH_MAX) : 0;
+            if (!f->flood) snprintf(o, n, "It came on a set route: its path doesn't name who carried it.");
+            else if (np) snprintf(o, n, "It came here over %d%s repeater%s.", np, f->cut ? "+" : "", np == 1 && !f->cut ? "" : "s");
+            else snprintf(o, n, "Heard here straight from the sender.");
+        }
+        return;
+    }
+    int tot = obs_count(f);
+    if (!tot) { snprintf(o, n, "No observer reported it yet."); return; }
+    if (!f->flood) { snprintf(o, n, "%d observer%s reported it. A set route doesn't name who carried it.", tot, tot == 1 ? "" : "s"); return; }
+    int best = -1, bn = 0;                       // the first repeater the most observers' routes start with
+    for (int h = 0; h < nh; h++) {
+        int c = 0;
+        for (int k = 0; k < nr; k++) {
+            if (is_me(&f->r[k]) || rep_seen(f, k, false)) continue;          // each observer once
+            bool via = false;
+            for (int j = k; j < nr && !via; j++) via = !strncmp(f->r[j].key, f->r[k].key, sizeof f->r[k].key) && f->r[j].np && f->r[j].p[0] == h;
+            c += via;
+        }
+        if (c > bn) { bn = c; best = h; }
+    }
+    if (best < 0) { snprintf(o, n, "%d observer%s heard it straight from %s.", tot, tot == 1 ? "" : "s", F.mine ? "you" : "the sender"); return; }
+    char nm[48]; hop_name(nm, sizeof nm, f, best, 22);
+    const char *who = F.mine ? "your" : "its";
+    if (tot == 1) snprintf(o, n, "The only observer got it through %s first repeater, %s.", who, nm);
+    else if (bn == tot) snprintf(o, n, "All %d observers got it through %s first repeater, %s.", tot, who, nm);
+    else snprintf(o, n, "%d of %d observers got it through %s first repeater, %s.", bn, tot, who, nm);
+}
+// Distance rings round the sender (or this console): a round step so about three fit the farthest point.
+static void fol_rings(const proj_t *pj, pt_t c, int npt) {
+    if (!c.ok || !(pj->s > 0)) return;
+    int cx, cy; proj(pj, c.la, c.lo, &cx, &cy);
+    double mpp = 69.05 / pj->s, ext = 60, corner = 0;
+    for (int i = 0; i < npt && i < PTS_MAX; i++) { int x, y; proj(pj, P->pla[i], P->plo[i], &x, &y); ext = fmax(ext, hypot(x - cx, y - cy)); }
+    for (int i = 0; i < 4; i++) corner = fmax(corner, hypot((i & 1 ? 578 : 0) - cx, (i & 2 ? 304 : 0) - cy));
+    double want = ext * mpp / 3, p10 = pow(10, floor(log10(want))), step = p10;
+    if (!isfinite(want) || want <= 0) return;
+    if (want >= 5 * p10) step = 5 * p10; else if (want >= 2.5 * p10) step = 2.5 * p10; else if (want >= 2 * p10) step = 2 * p10;
+    for (int k = 1, drawn = 0; k <= 12 && drawn < 6; k++) {
+        double r = k * step / mpp;
+        if (r > corner || r > 2000) break;
+        if (r < 14) continue;
+        int ri = (int)lround(r);
+        lv_obj_t *o = plain(f_layer, cx - ri, cy - ri, 2 * ri, 2 * ri); no_click(o);
+        lv_obj_set_style_radius(o, LV_RADIUS_CIRCLE, 0); lv_obj_set_style_border_width(o, 1, 0);
+        lv_obj_set_style_border_color(o, C_LINE, 0); drawn++;
+        char t[16]; snprintf(t, sizeof t, "%g mi", k * step);
+        int ly = cy - ri + 2 >= 40 ? cy - ri + 2 : cy + ri - 16 <= 264 ? cy + ri - 16 : -1;
+        if (ly >= 0 && cx + 4 < 540) text(f_layer, &hx_mono12, C_MUTE, cx + 4, ly, t);
+    }
+}
+// A card in the hop chain under Route to.
+static int chain_card(int y, const char *title, const char *sub, const char *right, lv_color_t rc, bool hl) {
+    lv_obj_t *c = plain(f_list, 0, y, 340, 38); no_click(c);
+    lv_obj_set_style_border_width(c, 1, 0); lv_obj_set_style_border_color(c, hl ? C_GOOD : C_LINE, 0); lv_obj_set_style_radius(c, 4, 0);
+    bool r = right && right[0];
+    lv_obj_t *t = text(c, &hx_f16, C_TEXT, 10, 1, title); one_line(t, r ? 222 : 318);
+    if (r) { lv_obj_t *l = text(c, &hx_mono12, rc, 0, 4, right); lv_obj_align(l, LV_ALIGN_TOP_RIGHT, -8, 4); }
+    lv_obj_t *s = text(c, &hx_mono12, C_DIM, 10, 20, sub); one_line(s, 318);
+    return y + 38;
+}
+static int chain_link(int y) {
+    lv_obj_t *l = plain(f_list, 18, y, 2, 6); no_click(l);
+    lv_obj_set_style_bg_color(l, C_ACC, 0); lv_obj_set_style_bg_opa(l, LV_OPA_COVER, 0);
+    return y + 6;
+}
+// The picked observer's hops: who repeated it, each hop's length where both ends have a place, and the longest one.
+// The signal at each hop isn't known here (only the observer's own), so none is shown.
+static int fol_chain(const rx_follow_t *f, pt_t org, int osel, bool server) {
+    char a[64], b[80], c[24], d1[16], l1[120], l2[100];
+    if (osel < 0 || osel >= f_nobs) {
+        text(f_list, &hx_f14, C_MUTE, 0, 6, server ? "No observer reported it." : "Nothing heard yet.");
+        set_text_if(f_long1, "Longest hop: -"); set_text_if(f_long2, "No route to measure yet.");
+        return 30;
+    }
+    const rx_report_t *r = &f->r[f_obs[osel]];
+    int nh = f->nh < RX_HOPS_MAX ? f->nh : RX_HOPS_MAX, np = r->np < RX_RPATH_MAX ? r->np : RX_RPATH_MAX, y;
+    char from[32];
+    if (F.mine) { snprintf(b, sizeof b, "YOU \xC2\xB7 this console sent it"); snprintf(from, sizeof from, "you"); }
+    else {
+        a[0] = 0; if (f->has_origin) field_name(a, sizeof a, f->origin.name, sizeof f->origin.name, 26);
+        snprintf(b, sizeof b, "%s \xC2\xB7 sent it", a[0] ? a : "The sender (not named)");
+        from[0] = 0; if (f->has_origin) field_name(from, sizeof from, f->origin.name, sizeof f->origin.name, 18);
+        if (!from[0]) snprintf(from, sizeof from, "sender");
+    }
+    lv_obj_t *st = text(f_list, &hx_f14, C_SOFT, 4, 2, b); one_line(st, 330); y = 22;
+    pt_t pa = org; bool pok = org.ok, pg = false;
+    double best = -1; char bfrom[32] = "", bto[32] = ""; bool bguess = false; int unk = 0;
+    for (int i = 0; i <= np; i++) {
+        bool last = i == np;
+        int h = last ? -1 : r->p[i];
+        if (!last && h >= nh) break;
+        const rx_hop_t *hp = last ? NULL : &f->hop[h];
+        bool g = hp && hop_guess(hp);
+        pt_t q = mk_pt(false, 0, 0); bool qok;
+        if (last) { q = is_me(r) ? my_pos() : obs_pt(r); qok = q.ok; }
+        else qok = place_of(f, h, &q);
+        double km = pok && qok ? km_pt(pa, q) : -1;
+        c[0] = 0;
+        if (km >= 0) { rx_dist(d1, sizeof d1, km, true, false); snprintf(c, sizeof c, "%s hop%s", d1, g || pg ? "?" : ""); } else unk++;
+        char nm[32];
+        if (last) {
+            if (is_me(r)) snprintf(a, sizeof a, "This console"); else field_name(a, sizeof a, r->name, sizeof r->name, 26);
+            if (!a[0]) snprintf(a, sizeof a, "?");
+            snprintf(nm, sizeof nm, "%s", is_me(r) ? "this console" : "");
+            if (!nm[0]) field_name(nm, sizeof nm, r->name, sizeof r->name, 18);
+            char s[24] = ""; if (r->has_snr && isfinite(r->snr) && fabsf(r->snr) < 100) snprintf(s, sizeof s, " at %+.1f dB", r->snr);
+            snprintf(b, sizeof b, "%s%s", is_me(r) ? "this console \xC2\xB7 heard it" : "observer \xC2\xB7 reported it", s);
+        } else {
+            hop_name(a, sizeof a, f, h, 26); hop_name(nm, sizeof nm, f, h, 18);
+            char cd[8]; hexs(cd, sizeof cd, hp->code, code_hs(hp));
+            if (!hp->nc) snprintf(b, sizeof b, "%s \xC2\xB7 repeated it \xC2\xB7 repeater not known", cd);
+            else if (hp->nc > 1) snprintf(b, sizeof b, "%s? \xC2\xB7 repeated it \xC2\xB7 %u share the code", cd, (unsigned)hp->nc);
+            else if (g) snprintf(b, sizeof b, "%s? \xC2\xB7 repeated it \xC2\xB7 short code, likely", cd);
+            else snprintf(b, sizeof b, "%s \xC2\xB7 repeated it", cd);
+        }
+        if (km > best) { best = km; snprintf(bfrom, sizeof bfrom, "%s", from); snprintf(bto, sizeof bto, "%s", nm); bguess = g || pg; }
+        y = chain_link(y); y = chain_card(y, a, b, c, g || pg ? C_SOFT : C_TEXT, last);
+        snprintf(from, sizeof from, "%s", nm); pa = q; pok = qok; pg = g;
+    }
+    if (best >= 0) {
+        rx_dist(d1, sizeof d1, best, true, false);
+        snprintf(l1, sizeof l1, "%s: %s%s", unk ? "Longest placed hop" : "Longest hop", d1, bguess ? ", likely" : "");
+        snprintf(l2, sizeof l2, "%s \xE2\x86\x92 %s", bfrom, bto);
+    } else { snprintf(l1, sizeof l1, "Longest hop: unknown"); snprintf(l2, sizeof l2, "No hop on this route has both ends placed."); }
+    set_text_if(f_long1, l1); set_text_if(f_long2, l2);
+    return y;
+}
+// Route to's picker rows (only while it is open): name, distance, the signal at the observer
+static void orow_cb(lv_event_t *e);
+static void opick_rows(const rx_follow_t *f, pt_t ref, int osel) {
+    lv_obj_clean(f_olist);
+    char a[64], t[48], d1[16];
+    for (int i = 0; i < f_nobs; i++) {
+        const rx_report_t *r = &f->r[f_obs[i]];
+        lv_obj_t *w = tap_row(f_olist, i * 48, 334, 46, orow_cb, i);
+        if (is_me(r)) { char h[40]; hop_name(h, sizeof h, f, r->np ? r->p[0] : -1, 14); snprintf(a, sizeof a, "This console%s%s", F.mine && r->np ? " \xC2\xB7 via " : "", F.mine && r->np ? h : ""); }
+        else field_name(a, sizeof a, r->name, sizeof r->name, 30);
+        lv_obj_t *l = text(w, &hx_f16, i == osel ? C_ACC : C_TEXT, 6, 3, a[0] ? a : "?"); one_line(l, 230);
+        double km = is_me(r) ? -1 : km_pt(ref, obs_pt(r));
+        if (km >= 0) { rx_dist(d1, sizeof d1, km, true, false); lv_obj_t *k = text(w, &hx_mono12, C_SOFT, 0, 6, d1); lv_obj_align(k, LV_ALIGN_TOP_RIGHT, -6, 6); }
+        int np = r->np < RX_RPATH_MAX ? r->np : RX_RPATH_MAX;
+        char s[20] = "no SNR"; if (r->has_snr && isfinite(r->snr) && fabsf(r->snr) < 100) snprintf(s, sizeof s, "%+.1f dB", r->snr);
+        if (np) snprintf(t, sizeof t, "%s \xC2\xB7 %d hop%s", s, np, np == 1 ? "" : "s"); else snprintf(t, sizeof t, "%s \xC2\xB7 heard it directly", s);
+        lv_obj_t *u = text(w, &hx_mono12, C_DIM, 6, 25, t); one_line(u, 320);
+    }
+}
 static void fol_draw(void) {
     if (!P) return;
     play_stop();
     lv_obj_clean(f_layer); lv_obj_clean(f_list);
     const rx_follow_t *f = cur_follow();
-    char t[96], h[20];
+    char t[160], h[20];
     hexs(h, sizeof h, F.hash, 8);
     if (!F.on) { set_text_if(f_title, "No packet picked"); set_text_if(f_sub, "Tap Pick packet"); }
     else {
@@ -418,20 +616,32 @@ static void fol_draw(void) {
     fol_status();
     if (!f) {
         for (int i = 0; i < 4; i++) tile_set(i, "-");
-        set_text_if(f_note, ""); show_if(f_scale, false); show_if(f_scalel, false);
+        set_text_if(f_note, ""); set_text_if(f_sum, ""); show_if(f_scale, false); show_if(f_scalel, false);
+        f_nobs = 0; g_play_max = 0; memset(f_at, 0, sizeof f_at); play_show(0);
+        set_text_if(f_rtl, "No observer yet"); enable(f_rt, false); lv_obj_add_flag(f_opick, LV_OBJ_FLAG_HIDDEN);
         text(f_list, &hx_f14, C_MUTE, 0, 6, F.on ? "Nothing heard yet." : "Pick a packet to see who heard it.");
+        set_text_if(f_long1, "Longest hop: -"); set_text_if(f_long2, "No route to measure yet.");
         return;
     }
     pt_t me = my_pos(), org = F.mine ? me : f->has_origin ? mk_pt(f->origin.placed, f->origin.lat, f->origin.lon) : mk_pt(false, 0, 0);
     int depth = resolve(f, org);
     int nh = f->nh < RX_HOPS_MAX ? f->nh : RX_HOPS_MAX, nr = f->nr < RX_REPORTS_MAX ? f->nr : RX_REPORTS_MAX;
+    bool server = F.got && !F.nf; f_srv = server;
+    pt_t ref = org.ok ? org : me;
+    obs_list(f, ref);
+    int osel = obs_pick(f);
+    const rx_report_t *sr = osel >= 0 ? &f->r[f_obs[osel]] : NULL;
+    fol_summary(t, sizeof t, f, server); set_text_if(f_sum, t);
     // fit every known place: the sender, the chosen repeater places, the observers, this console
     int n = 0;
     if (org.ok) { P->pla[n] = org.la; P->plo[n++] = org.lo; }
     for (int i = 0; i < nh; i++) { pt_t q; if (place_of(f, i, &q)) { P->pla[n] = q.la; P->plo[n++] = q.lo; } }
-    for (int i = 0; i < nr && n < PTS_MAX - 1; i++) { pt_t q = mk_pt(f->r[i].placed, f->r[i].lat, f->r[i].lon); if (q.ok) { P->pla[n] = q.la; P->plo[n++] = q.lo; } }
+    for (int i = 0; i < nr && n < PTS_MAX - 1; i++) { pt_t q = obs_pt(&f->r[i]); if (q.ok) { P->pla[n] = q.la; P->plo[n++] = q.lo; } }
     if (me.ok && n < PTS_MAX) { P->pla[n] = me.la; P->plo[n++] = me.lo; }
-    proj_t pj; proj_fit(&pj, n, 500, 240, 284, 192);
+    proj_t pj; proj_fit(&pj, n, 520, 196, 289, 154);
+    fol_rings(&pj, ref, n);
+    bool rings = lv_obj_get_child_count(f_layer) > 0;
+    int base = (int)lv_obj_get_child_count(f_layer);
     // lines: every step a report really showed (solid when both ends name one repeater, dashed when either is a guess)
     P->nedge = 0; int ns = 0, unplaced = 0, unobs = 0;
     for (int k = 0; k < nr; k++) {
@@ -450,9 +660,9 @@ static void fol_draw(void) {
     }
     for (int k = 0; k < nr && ns < SEG_MAX; k++) {                               // observers hang off the last repeater
         const rx_report_t *r = &f->r[k];
-        if (F.mine && !strcmp(r->key, "ME")) continue;                           // our own echo: the route line says it
+        if (F.mine && is_me(r)) continue;                                        // our own echo: the route line says it
         int np = r->np < RX_RPATH_MAX ? r->np : RX_RPATH_MAX, last = np ? r->p[np - 1] : -1;
-        pt_t a = org, b = mk_pt(r->placed, r->lat, r->lon);
+        pt_t a = org, b = obs_pt(r);
         bool oka = last < 0 ? org.ok : place_of(f, last, &a);
         if (!oka || !b.ok || last >= nh) continue;
         int x1, y1, x2, y2; proj(&pj, a.la, a.lo, &x1, &y1); proj(&pj, b.la, b.lo, &x2, &y2);
@@ -460,15 +670,36 @@ static void fol_draw(void) {
         lv_obj_t *l = seg(f_layer, P->seg[ns++], C_GOOD, 1, last >= 0 && hop_guess(&f->hop[last]), LV_OPA_60);   // from a guess: a guess
         lv_obj_set_user_data(l, (void *)(intptr_t)(np + 1));
     }
+    // the picked observer's route again, bright and on top (its own SEG_HL slots: never crowded out)
+    int nl = ns; uint32_t onroute = 0;
+    if (sr) {
+        int np = sr->np < RX_RPATH_MAX ? sr->np : RX_RPATH_MAX, k = SEG_MAX; pt_t a = org; bool oka = org.ok, ga = false;
+        for (int i = 0; i <= np && k < SEG_MAX + SEG_HL; i++) {
+            bool last = i == np; int to = last ? -1 : sr->p[i];
+            if (!last && to >= nh) break;
+            if (last && F.mine && is_me(sr)) break;
+            pt_t b = mk_pt(false, 0, 0); bool okb = last ? (b = obs_pt(sr)).ok : place_of(f, to, &b), g = !last && hop_guess(&f->hop[to]);
+            if (!last) onroute |= 1u << to;
+            if (oka && okb) {
+                int x1, y1, x2, y2; proj(&pj, a.la, a.lo, &x1, &y1); proj(&pj, b.la, b.lo, &x2, &y2);
+                line_pts(k, x1, y1, x2, y2);
+                lv_obj_t *l = seg(f_layer, P->seg[k++], C_GOOD, last ? 2 : 4, g || ga); nl++;
+                lv_obj_set_user_data(l, (void *)(intptr_t)(i + 1));
+            }
+            a = b; oka = okb; ga = g;
+        }
+    }
     g_play_max = depth + 1;
     for (int k = 0; k < nr; k++) {
-        if (!strcmp(f->r[k].key, "ME")) continue;                                // this console is the YOU dot
-        pt_t b = mk_pt(f->r[k].placed, f->r[k].lat, f->r[k].lon); if (!b.ok) { unobs++; continue; }
+        if (is_me(&f->r[k])) continue;                                           // this console is the YOU dot
+        pt_t b = obs_pt(&f->r[k]); if (!b.ok) { unobs++; continue; }
         int x, y; proj(&pj, b.la, b.lo, &x, &y);
+        if (sr && !strncmp(f->r[k].key, sr->key, sizeof sr->key)) dot(f_layer, x, y, 20, C_GOOD, true);
         lv_obj_t *d = dot(f_layer, x, y, 10, C_GOOD, false); lv_obj_set_style_radius(d, 2, 0);
     }
     // code labels: one is left out where it would sit on a label already placed (YOU and FROM go first)
-    lv_area_t lab[24]; int nlab = 0; lv_obj_t *labo[24]; int nlo = 0;
+    lv_area_t lab[24]; int nlab = 0; lv_obj_t *labo[RX_HOPS_MAX + 24]; int nlo = 0;
+    const int LABO = (int)(sizeof labo / sizeof labo[0]);
     if (me.ok) { int x, y; proj(&pj, me.la, me.lo, &x, &y); lab[nlab++] = { x + 12, y - 8, x + 42, y + 8 }; }
     if (org.ok && !F.mine && nlab < 24) { int x, y; proj(&pj, org.la, org.lo, &x, &y); lab[nlab++] = { x + 12, y - 8, x + 50, y + 8 }; }
     int16_t hx[RX_HOPS_MAX], hy[RX_HOPS_MAX]; bool hon[RX_HOPS_MAX];         // repeater dots, so no code sits on one
@@ -477,36 +708,46 @@ static void fol_draw(void) {
         if (!hon[i]) { unplaced++; continue; }
         int x = hx[i], y = hy[i];
         bool g = hop_guess(&f->hop[i]);
-        dot(f_layer, x, y, 14, C_ACC, g);
+        dot(f_layer, x, y, 14, (onroute >> i) & 1 ? C_GOOD : C_ACC, g);
         char cd[12]; hexs(cd, sizeof cd, f->hop[i].code, code_hs(&f->hop[i])); if (g) strcat(cd, "?");
-        lv_area_t r = { x + 8, y - 21, x + 10 + 8 * (int)strlen(cd), y - 5 };
+        int lw = 2 + 8 * (int)strlen(cd), lx = x + 8 + lw > 576 ? x - 8 - lw : x + 8;   // at the right edge: on the left
+        lv_area_t r = { lx, y - 21, lx + lw, y - 5 };
         bool clash = nlab >= 24;
         for (int k = 0; k < nlab && !clash; k++) clash = r.x1 <= lab[k].x2 && r.x2 >= lab[k].x1 && r.y1 <= lab[k].y2 && r.y2 >= lab[k].y1;
         for (int k = 0; k < nh && !clash; k++) clash = k != i && hon[k] && r.x1 <= hx[k] + 7 && r.x2 >= hx[k] - 7 && r.y1 <= hy[k] + 7 && r.y2 >= hy[k] - 7;
         if (clash) continue;
         lab[nlab++] = r;
-        lv_obj_t *t = map_label(x + 8, y - 20, cd, g ? C_SOFT : C_TEXT);
-        if (nlo < 24) labo[nlo++] = t;
+        lv_obj_t *t2 = map_label(lx, y - 20, cd, g ? C_SOFT : C_TEXT);
+        if (nlo < LABO) labo[nlo++] = t2;
     }
-    if (org.ok && !F.mine) { int x, y; proj(&pj, org.la, org.lo, &x, &y); dot(f_layer, x, y, 18, C_MINE, true); lv_obj_t *t = map_label(x + 12, y - 6, "FROM", C_TEXT); if (nlo < 24) labo[nlo++] = t; }
-    if (me.ok) { int x, y; proj(&pj, me.la, me.lo, &x, &y); dot(f_layer, x, y, 18, C_TEXT, false); lv_obj_t *t = map_label(x + 12, y - 6, "YOU", C_TEXT); if (nlo < 24) labo[nlo++] = t; }
-    // names go right above the lines (the first ns children) and under every dot: a line never crosses a name, and a
-    // name's patch never hides a dot
-    for (int i = 0; i < nlo; i++) lv_obj_move_to_index(labo[i], ns);
-    if (!n) text(f_layer, &hx_f16, C_MUTE, 120, 170, "No positions known: nothing to place on the map.");
-    // scale bar: a round distance about 100 px long (miles per pixel from the projection)
+    if (sr) {                                                                    // the picked route's hops, numbered
+        int np = sr->np < RX_RPATH_MAX ? sr->np : RX_RPATH_MAX; uint32_t done = 0;
+        for (int i = 0; i < np; i++) {
+            int to = sr->p[i]; if (to >= nh) break;
+            if (!hon[to] || ((done >> to) & 1)) continue;
+            done |= 1u << to;
+            char nb[4]; snprintf(nb, sizeof nb, "%d", i + 1);
+            lv_obj_t *t2 = map_label(hx[to] - 4, hy[to] + 8, nb, C_GOOD);
+            if (nlo < LABO) labo[nlo++] = t2;
+        }
+    }
+    if (org.ok && !F.mine) { int x, y; proj(&pj, org.la, org.lo, &x, &y); dot(f_layer, x, y, 18, C_MINE, true); lv_obj_t *t2 = map_label(x + 12, y - 6, "FROM", C_TEXT); if (nlo < LABO) labo[nlo++] = t2; }
+    if (me.ok) { int x, y; proj(&pj, me.la, me.lo, &x, &y); dot(f_layer, x, y, 18, C_TEXT, false); lv_obj_t *t2 = map_label(x + 12, y - 6, "YOU", C_TEXT); if (nlo < LABO) labo[nlo++] = t2; }
+    // names go right above the lines and under every dot: a line never crosses a name, and a name's patch never hides a dot
+    for (int i = 0; i < nlo; i++) lv_obj_move_to_index(labo[i], base + nl);
+    if (!n) text(f_layer, &hx_f16, C_MUTE, 110, 140, "No positions known: nothing to place on the map.");
+    // with no rings (no centre known), a scale bar: a round distance about 100 px long
     double mpp = 69.05 / pj.s, want = 100 * mpp, p10 = pow(10, floor(log10(want))), nice = p10;
     if (want >= 5 * p10) nice = 5 * p10; else if (want >= 2 * p10) nice = 2 * p10;
     int bw = (int)lround(nice / mpp); if (bw < 4) bw = 4; if (bw > 200) bw = 200;
     lv_obj_set_width(f_scale, bw); lv_obj_set_x(f_scale, 578 - bw);
     snprintf(t, sizeof t, nice < 1 ? "%.1f mi" : "%.0f mi", nice); set_text_if(f_scalel, t);
     lv_obj_align_to(f_scalel, f_scale, LV_ALIGN_OUT_TOP_RIGHT, 0, -2);
-    show_if(f_scale, n > 0); show_if(f_scalel, n > 0);
+    show_if(f_scale, n > 0 && !rings); show_if(f_scalel, n > 0 && !rings);
     // numbers, always "at least"; farthest from the sender (or this console when the sender isn't known)
-    pt_t ref = org.ok ? org : me; double far = -1;
-    for (int k = 0; k < nr; k++) if (strcmp(f->r[k].key, "ME")) far = fmax(far, km_pt(ref, mk_pt(f->r[k].placed, f->r[k].lat, f->r[k].lon)));
+    double far = -1;
+    for (int k = 0; k < nr; k++) if (!is_me(&f->r[k])) far = fmax(far, km_pt(ref, obs_pt(&f->r[k])));
     for (int i = 0; i < nh; i++) { pt_t q; if (!hop_guess(&f->hop[i]) && place_of(f, i, &q)) far = fmax(far, km_pt(ref, q)); }
-    bool server = F.got && !F.nf;
     rx_atleast(t, sizeof t, (unsigned)nh, true); tile_set(0, t);
     if (server) rx_atleast(t, sizeof t, (unsigned)obs_count(f), true); else snprintf(t, sizeof t, "-"); tile_set(1, t);
     rx_atleast(t, sizeof t, (unsigned)depth, true); tile_set(2, t);
@@ -514,24 +755,30 @@ static void fol_draw(void) {
     t[0] = 0;
     if (unplaced || unobs) snprintf(t, sizeof t, "Not on the map (no position): %d repeater%s, %d observer%s", unplaced, unplaced == 1 ? "" : "s", unobs, unobs == 1 ? "" : "s");
     set_text_if(f_note, t);
-    // who heard it: each observer once, by its shortest route (this console's own rows each name another repeater)
-    int y = 0;
+    // replay: observers reached by each step (an observer counts once, at its shortest route)
+    memset(f_at, 0, sizeof f_at);
     for (int k = 0; k < nr; k++) {
-        bool me_row = !strcmp(f->r[k].key, "ME");
-        if (!me_row && rep_seen(f, k, false)) continue;
-        const rx_report_t *r = &f->r[k];
-        for (int j = k + 1; j < nr && !me_row; j++) if (!strcmp(f->r[j].key, r->key) && f->r[j].np < r->np) r = &f->r[j];
-        lv_obj_t *w = row(f_list, y, 340); y += 48;
-        ctext(w, &hx_f16, C_TEXT, 0, 2, 250, r->name);
-        char rt[RX_RPATH_MAX * 10]; route_txt(rt, sizeof rt, f, r);
-        lv_obj_t *l = text(w, &hx_mono12, C_DIM, 0, 24, rt); one_line(l, 330);
-        if (r->has_snr && isfinite(r->snr)) {
-            char s[12]; snprintf(s, sizeof s, "%+.1f", r->snr);
-            text(w, &hx_mono14, snr_color(r->snr), 262, 4, s); text(w, &hx_mono12, C_MUTE, 318, 6, "dB");
-        }
+        if (is_me(&f->r[k]) || rep_seen(f, k, false)) continue;
+        int m = RX_RPATH_MAX;
+        for (int j = k; j < nr; j++) if (!strncmp(f->r[j].key, f->r[k].key, sizeof f->r[k].key)) m = f->r[j].np < m ? f->r[j].np : m;
+        for (int d = m + 1; d <= g_play_max && d < (int)sizeof f_at; d++) if (f_at[d] < 255) f_at[d]++;
     }
-    if (f->cut) { lv_obj_t *l = text(f_list, &hx_f14, C_MUTE, 0, y + 6, "+ more than shown: the list was cut"); one_line(l, 330); }
-    if (!nr) text(f_list, &hx_f14, C_MUTE, 0, 6, server ? "No observer reported it." : "Nothing heard yet.");
+    play_show(g_play_max);
+    // Route to: the picked observer and its hop chain
+    if (sr) {
+        char a[64], d1[16], s[16] = "";
+        if (is_me(sr)) { char hn[24]; hop_name(hn, sizeof hn, f, sr->np ? sr->p[0] : -1, 12); snprintf(a, sizeof a, "This console%s%s", F.mine && sr->np ? " \xC2\xB7 via " : "", F.mine && sr->np ? hn : ""); }
+        else field_name(a, sizeof a, sr->name, sizeof sr->name, 22);
+        double km = is_me(sr) ? -1 : km_pt(ref, obs_pt(sr));
+        if (km >= 0) { rx_dist(d1, sizeof d1, km, true, false); } else snprintf(d1, sizeof d1, "%s", is_me(sr) ? "" : "no place");
+        if (sr->has_snr && isfinite(sr->snr) && fabsf(sr->snr) < 100) snprintf(s, sizeof s, "%+.1f dB", sr->snr);
+        snprintf(t, sizeof t, "%s%s%s%s%s", a, d1[0] ? " \xC2\xB7 " : "", d1, s[0] ? " \xC2\xB7 " : "", s);
+        set_text_if(f_rtl, t);
+    } else set_text_if(f_rtl, server ? "No observer reported it" : "Nothing heard yet");
+    enable(f_rt, f_nobs > 1);
+    int cy = fol_chain(f, org, osel, server);
+    if (f->cut) { lv_obj_t *l = text(f_list, &hx_f14, C_MUTE, 0, cy + 8, "+ more than shown: the list was cut"); one_line(l, 330); }
+    if (f_nobs > 1 && !lv_obj_has_flag(f_opick, LV_OBJ_FLAG_HIDDEN)) opick_rows(f, ref, osel); else lv_obj_add_flag(f_opick, LV_OBJ_FLAG_HIDDEN);
 }
 static void fol_status(void) {
     char m[200]; const char *host = P ? P->res.host : "";
@@ -570,20 +817,56 @@ static void fol_from_pkt(const hx_pkt_t *p) {
     memset(&F, 0, sizeof F); F.on = F.has_pk = true; F.mine = p->tx; F.pk = *p; memcpy(F.hash, p->hash, 8);
     if (p->tx && !zero8(p->hash) && P) for (int i = 0; i < P->ns; i++) if (!memcmp(P->sent[i].hash, p->hash, 8)) { fol_from_sent(&P->sent[i]); break; }
 }
-// replay: the route lines appear one step at a time (a few objects shown per tick, no per-frame redraw)
-static void play_cb(lv_timer_t *) {
-    if (!P) return;
-    g_play_d++;
+// replay: the route lines appear one step at a time (a few objects shown per tick, no per-frame redraw); the scrubber
+// shows and sets the step
+static void play_show(int d) {
+    if (d < 0) d = 0;
+    if (d > g_play_max) d = g_play_max;
     uint32_t n = lv_obj_get_child_count(f_layer);
     for (uint32_t i = 0; i < n; i++) {
         lv_obj_t *o = lv_obj_get_child(f_layer, (int32_t)i);
-        if (lv_obj_check_type(o, &lv_line_class)) show_if(o, (intptr_t)lv_obj_get_user_data(o) <= g_play_d);
+        if (lv_obj_check_type(o, &lv_line_class)) show_if(o, (intptr_t)lv_obj_get_user_data(o) <= d);
     }
+    lv_slider_set_range(f_slider, 0, g_play_max > 0 ? g_play_max : 1);
+    lv_slider_set_value(f_slider, d, LV_ANIM_OFF);
+    int depth = g_play_max - 1, ob = d < (int)sizeof f_at ? f_at[d] : 0;
+    char t[40];
+    if (g_play_max <= 0) snprintf(t, sizeof t, "-");
+    else if (d == 0) snprintf(t, sizeof t, "sent");
+    else if (depth <= 0) snprintf(t, sizeof t, "heard directly");
+    else if (d <= depth) snprintf(t, sizeof t, "hop %d of %d", d, depth);
+    else snprintf(t, sizeof t, "all %d hop%s", depth, depth == 1 ? "" : "s");
+    set_text_if(f_step1, t);
+    snprintf(t, sizeof t, "%d observer%s", ob, ob == 1 ? "" : "s"); set_text_if(f_step2, g_play_max > 0 && f_srv ? t : "");
+}
+static void play_cb(lv_timer_t *) {
+    if (!P) return;
+    g_play_d++; play_show(g_play_d);
     if (g_play_d >= g_play_max) play_stop();
 }
 static void play_btn_cb(lv_event_t *) {
-    if (!g_play_tm) g_play_tm = lv_timer_create(play_cb, 450, NULL);
-    g_play_d = -1; play_cb(NULL); lv_timer_resume(g_play_tm);
+    if (!P || g_play_max <= 0) return;
+    if (!g_play_tm) g_play_tm = lv_timer_create(play_cb, 600, NULL);
+    g_play_d = 0; play_show(0); lv_timer_resume(g_play_tm);
+}
+static void scrub_cb(lv_event_t *) {
+    if (!P) return;
+    if (g_play_tm) lv_timer_pause(g_play_tm);
+    g_play_d = (int)lv_slider_get_value(f_slider); play_show(g_play_d);
+}
+// Route to picker: a list over the hop chain, filled from the drawing (fol_draw) so rows always match f_obs
+static void orow_cb(lv_event_t *e) {
+    intptr_t i = (intptr_t)lv_event_get_user_data(e);
+    const rx_follow_t *f = cur_follow();
+    lv_obj_add_flag(f_opick, LV_OBJ_FLAG_HIDDEN);
+    if (!f || i < 0 || i >= f_nobs || f_obs[i] >= f->nr || f_obs[i] >= RX_REPORTS_MAX) return;
+    snprintf(F.osel, sizeof F.osel, "%.12s", f->r[f_obs[i]].key); F.oseli = (int8_t)i;
+    fol_draw();
+}
+static void rt_cb(lv_event_t *) {
+    if (!P) return;
+    if (!lv_obj_has_flag(f_opick, LV_OBJ_FLAG_HIDDEN)) { lv_obj_add_flag(f_opick, LV_OBJ_FLAG_HIDDEN); return; }
+    lv_obj_remove_flag(f_opick, LV_OBJ_FLAG_HIDDEN); fol_draw(); lv_obj_scroll_to_y(f_olist, 0, LV_ANIM_OFF);
 }
 // packet picker: this console's sent log, then recently heard packets
 static void pick_close(void) { lv_obj_clean(f_plist); lv_obj_add_flag(f_pick, LV_OBJ_FLAG_HIDDEN); }
@@ -626,34 +909,55 @@ static void pick_open_cb(lv_event_t *) {
     lv_obj_remove_flag(f_pick, LV_OBJ_FLAG_HIDDEN); lv_obj_scroll_to_y(f_plist, 0, LV_ANIM_OFF);
 }
 static lv_obj_t *tile(lv_obj_t *p, int x, int y, int w, const char *cap) {
-    lv_obj_t *c = hud_card(p, x, y, w, 76, NULL, true);
-    text(c, &hx_mono12, C_DIM, 12, 8, cap);
-    lv_obj_t *v = text(c, &hx_ox32, C_ACC, 12, 22, "-"); one_line(v, w - 40);
+    lv_obj_t *c = hud_card(p, x, y, w, 58, NULL, true); lv_obj_set_style_pad_all(c, 7, 0);
+    lv_obj_t *k = text(c, &hx_mono12, C_DIM, 2, -1, cap); one_line(k, w - 18);
+    lv_obj_t *v = text(c, &hx_ox24, C_ACC, 2, 13, "-"); one_line(v, w - 18);
     return c;
 }
 static void build_follow(lv_obj_t *b) {
-    lv_obj_t *pk = hud_card(b, 20, 0, 600, 56, NULL, true);
-    f_title = text(pk, &hx_ox18, C_TEXT, 4, 0, ""); one_line(f_title, 400);
-    f_sub = text(pk, &hx_mono12, C_DIM, 4, 24, ""); one_line(f_sub, 400);
-    button(pk, 420, -4, 160, 44, LV_SYMBOL_LIST " Pick packet", pick_open_cb, NULL, false);
-    lv_obj_t *m = hud_card(b, 20, 64, 600, 394, NULL, true);
-    for (int i = 1; i < 6; i++) { lv_obj_t *g = box(m, i * 100, 0, 1, 372, C_LINE); lv_obj_set_style_bg_opa(g, LV_OPA_40, 0); }
-    for (int i = 1; i < 4; i++) { lv_obj_t *g = box(m, 0, i * 100, 578, 1, C_LINE); lv_obj_set_style_bg_opa(g, LV_OPA_40, 0); }
-    f_layer = plain(m, 0, 0, 578, 372); no_click(f_layer);
-    f_stat = text(m, &hx_f14, C_SOFT, 0, 0, ""); lv_obj_set_size(f_stat, 400, 38); lv_label_set_long_mode(f_stat, LV_LABEL_LONG_MODE_DOTS);
+    // left: the packet, a one-line summary and the map; under it the replay
+    lv_obj_t *m = hud_card(b, 20, 0, 600, 392, NULL, true);
+    f_title = text(m, &hx_ox18, C_TEXT, 4, 0, ""); one_line(f_title, 400);
+    f_sub = text(m, &hx_mono12, C_DIM, 4, 25, ""); one_line(f_sub, 400);
+    button(m, 420, -4, 160, 44, LV_SYMBOL_LIST " Pick packet", pick_open_cb, NULL, false);
+    f_sum = text(m, &hx_f14, C_GOOD, 4, 45, ""); one_line(f_sum, 572);
+    lv_obj_t *g = box(m, 0, 66, 578, 1, C_LINE); lv_obj_set_style_bg_opa(g, LV_OPA_40, 0);
+    f_layer = plain(m, 0, 66, 578, 304); no_click(f_layer);
+    f_stat = text(m, &hx_f14, C_SOFT, 0, 70, ""); lv_obj_set_size(f_stat, 460, 38); lv_label_set_long_mode(f_stat, LV_LABEL_LONG_MODE_DOTS);
     lv_obj_set_style_bg_color(f_stat, C_CARD, 0); lv_obj_set_style_bg_opa(f_stat, LV_OPA_80, 0);
-    f_retry = button(m, 408, 0, 104, 44, "Try again", [](lv_event_t *) { F.got = F.nf = false; fol_ask(); fol_status(); }, NULL, false);
-    button(m, 518, 0, 60, 44, LV_SYMBOL_PLAY, play_btn_cb, NULL, false);
-    f_note = text(m, &hx_mono12, C_MUTE, 0, 332, ""); one_line(f_note, 460);
-    lv_obj_t *lg = text(m, &hx_mono12, C_DIM, 0, 352, "\xE2\x97\x8F repeater   \xE2\x96\xA0 observer   - - likely (code is shared)"); one_line(lg, 440);
-    f_scale = box(m, 476, 364, 100, 2, C_SOFT); lv_obj_set_style_pad_all(f_scale, 0, 0); lv_obj_set_style_border_width(f_scale, 0, 0);
-    f_scalel = text(m, &hx_mono12, C_SOFT, 500, 344, "");
-    f_tile[0] = tile(b, 630, 0, 182, "REPEATERS");
-    f_tile[1] = tile(b, 822, 0, 182, "OBSERVERS");
-    f_tile[2] = tile(b, 630, 84, 182, "HOPS");
-    f_tile[3] = tile(b, 822, 84, 182, "FARTHEST");
-    lv_obj_t *w = hud_card(b, 630, 168, 374, 290, "WHO HEARD IT", true);
-    f_list = vlist(w, 0, 28, 354, 240);
+    f_retry = button(m, 474, 70, 104, 44, "Try again", [](lv_event_t *) { F.got = F.nf = false; fol_ask(); fol_status(); }, NULL, false);
+    f_note = text(m, &hx_mono12, C_MUTE, 0, 334, ""); one_line(f_note, 460);
+    lv_obj_t *lg = text(m, &hx_mono12, C_DIM, 0, 352, "\xE2\x97\x8F repeater  \xE2\x96\xA0 observer  - - likely (shared code)  \xE2\x80\x94 route to the one you picked"); one_line(lg, 578);
+    f_scale = box(m, 476, 330, 100, 2, C_SOFT); lv_obj_set_style_pad_all(f_scale, 0, 0); lv_obj_set_style_border_width(f_scale, 0, 0);
+    f_scalel = text(m, &hx_mono12, C_SOFT, 500, 312, "");
+    lv_obj_t *rp = hud_card(b, 20, 400, 600, 58, NULL, true); lv_obj_set_style_pad_ver(rp, 6, 0);
+    button(rp, 0, 0, 120, 44, LV_SYMBOL_PLAY " Replay", play_btn_cb, NULL, true);
+    f_slider = lv_slider_create(rp); lv_obj_set_pos(f_slider, 142, 17); lv_obj_set_size(f_slider, 280, 10);
+    lv_obj_set_ext_click_area(f_slider, 16); lv_slider_set_range(f_slider, 0, 1);
+    lv_obj_add_event_cb(f_slider, scrub_cb, LV_EVENT_VALUE_CHANGED, NULL);
+    f_step1 = text(rp, &hx_f14, C_TEXT, 442, 2, ""); one_line(f_step1, 134);
+    f_step2 = text(rp, &hx_mono12, C_DIM, 442, 24, ""); one_line(f_step2, 134);
+    // right: the numbers, then Route to
+    f_tile[0] = tile(b, 630, 0, 88, "REPEATERS");
+    f_tile[1] = tile(b, 724, 0, 88, "OBSERVERS");
+    f_tile[2] = tile(b, 818, 0, 64, "HOPS");
+    f_tile[3] = tile(b, 888, 0, 116, "FARTHEST");
+    lv_obj_t *w = hud_card(b, 630, 66, 374, 392, "ROUTE TO", true);
+    f_rt = button(w, 0, 22, 352, 44, "", rt_cb, NULL, false);
+    f_rtl = lv_obj_get_child(f_rt, 0); lv_obj_set_style_text_font(f_rtl, &hx_f16, 0); lv_obj_set_style_text_align(f_rtl, LV_TEXT_ALIGN_LEFT, 0);
+    one_line(f_rtl, 280); lv_obj_align(f_rtl, LV_ALIGN_LEFT_MID, 2, 0);
+    lv_obj_t *dn = lv_label_create(f_rt); lv_label_set_text(dn, LV_SYMBOL_DOWN); lv_obj_align(dn, LV_ALIGN_RIGHT_MID, -4, 0);
+    f_list = vlist(w, 0, 72, 352, 206);
+    lv_obj_t *lb = plain(w, 0, 282, 352, 44); no_click(lb);
+    lv_obj_set_style_border_width(lb, 1, 0); lv_obj_set_style_border_color(lb, C_ACC, 0); lv_obj_set_style_radius(lb, 4, 0);
+    f_long1 = text(lb, &hx_f14, C_ACC, 8, 3, ""); one_line(f_long1, 334);
+    f_long2 = text(lb, &hx_mono12, C_SOFT, 8, 23, ""); one_line(f_long2, 334);
+    wrap(w, &hx_mono12, C_MUTE, 0, 334, 352, "Every number is the least it did. Dashed or ? = likely guess (a shared code). Signal: only at the observer.");
+    f_opick = plain(w, 0, 70, 352, 300);
+    lv_obj_set_style_bg_color(f_opick, C_CARD, 0); lv_obj_set_style_bg_opa(f_opick, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_width(f_opick, 1, 0); lv_obj_set_style_border_color(f_opick, C_ACC, 0); lv_obj_set_style_radius(f_opick, 4, 0);
+    f_olist = vlist(f_opick, 4, 4, 342, 290);
+    lv_obj_add_flag(f_opick, LV_OBJ_FLAG_HIDDEN);
     f_pick = hud_card(b, 20, 64, 600, 394, "PICK A PACKET", true);
     button(f_pick, 578 - 110, -6, 110, 44, "Close", [](lv_event_t *) { pick_close(); }, NULL, false);
     f_plist = vlist(f_pick, 0, 44, 578, 328);
