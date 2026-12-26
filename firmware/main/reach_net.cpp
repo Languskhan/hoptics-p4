@@ -169,6 +169,94 @@ extern "C" void reach_verify_mine(const uint8_t (*keys)[6], int n) {
 extern "C" int reach_verify_count(const uint8_t hash[8]) { if (!s_mx) return 0; LOCK(); vfy_t *v = vfy_find(hash); int n = v ? v->n : 0; UNLOCK(); return n; }
 extern "C" uint32_t reach_verify_version(void) { if (!s_mx) return 0; LOCK(); uint32_t v = s_vver; UNLOCK(); return v; }
 
+// ---------------- the web dashboard's lookups (reach.h) ----------------
+static int get(rx_work_t *w, char *buf, int cap);
+enum { W_IDLE = 0, W_QUEUED, W_BUSY, W_DONE, W_FAILED };
+static struct { uint8_t state; uint32_t id; int64_t at; char *path, *body; size_t len; char err[72]; } s_w;   // under s_mx
+#define W_KEEP_US (60 * 1000000LL)     // a reply nobody fetched
+extern "C" uint32_t reach_web_ask(const char *path, char *err, size_t en) {
+    if (!s_mx || !path || strncmp(path, "/api/", 5) || strlen(path) > 600) { snprintf(err, en, "Bad request"); return 0; }
+    char url[RG_URL_MAX + 1], code[RG_CODE_MAX + 1];
+    region_get_cfg(url, sizeof url, code, sizeof code);
+    if (!url[0]) { snprintf(err, en, "No server is set"); return 0; }
+    size_t n = strlen(path) + 1;
+    char *p = (char *)heap_caps_malloc(n, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT), *old = NULL, *body = NULL;
+    if (!p) { snprintf(err, en, "Not enough memory"); return 0; }
+    memcpy(p, path, n);
+    uint32_t id = 0;
+    LOCK();
+    if (s_w.state != W_QUEUED && s_w.state != W_BUSY) {
+        old = s_w.path; body = s_w.body;
+        s_w.path = p; s_w.body = NULL; s_w.len = 0; s_w.err[0] = 0; p = NULL;
+        if (!++s_w.id) s_w.id = 1;
+        id = s_w.id; s_w.state = W_QUEUED;
+    }
+    UNLOCK();
+    heap_caps_free(p); heap_caps_free(old); heap_caps_free(body);
+    if (!id) snprintf(err, en, "busy");
+    else if (!region_wake()) {         // the feed task never started
+        LOCK(); if (s_w.id == id) s_w.state = W_IDLE; UNLOCK();
+        snprintf(err, en, "Not enough memory"); return 0;
+    }
+    return id;
+}
+extern "C" int reach_web_take(uint32_t id, char **body, size_t *len, char *err, size_t en) {
+    *body = NULL; *len = 0;
+    if (!s_mx) { snprintf(err, en, "gone"); return -1; }
+    int r = -1;
+    LOCK();
+    if (!id || id != s_w.id || s_w.state == W_IDLE) snprintf(err, en, "gone");
+    else if (s_w.state == W_QUEUED || s_w.state == W_BUSY) r = 0;
+    else {
+        if (s_w.state == W_DONE && s_w.body) { *body = s_w.body; *len = s_w.len; s_w.body = NULL; r = 1; }
+        else snprintf(err, en, "%s", s_w.err[0] ? s_w.err : "failed");
+        s_w.state = W_IDLE;
+    }
+    UNLOCK();
+    return r;
+}
+// Region task: run the waiting one. Kept out of line, like the steps below (stack)
+static __attribute__((noinline)) void web_service(char *buf, int cap) {
+    char *path = NULL, *old = NULL; uint32_t id = 0;
+    LOCK();
+    if ((s_w.state == W_DONE || s_w.state == W_FAILED) && esp_timer_get_time() - s_w.at > W_KEEP_US) { old = s_w.body; s_w.body = NULL; s_w.state = W_IDLE; }
+    if (s_w.state == W_QUEUED) { s_w.state = W_BUSY; path = s_w.path; s_w.path = NULL; id = s_w.id; }
+    UNLOCK();
+    heap_caps_free(old);
+    if (!path) return;
+    char url[RG_URL_MAX + 1], code[RG_CODE_MAX + 1], err[72] = "";
+    region_get_cfg(url, sizeof url, code, sizeof code);
+    net_status_t ns; net_get_status(&ns);
+    char *body = NULL; int n = -1;
+    if (!url[0]) snprintf(err, sizeof err, "No server is set");
+    else if (!ns.connected) snprintf(err, sizeof err, "No Wi-Fi");
+    else {
+        rx_work_t *w = (rx_work_t *)heap_caps_calloc(1, sizeof *w, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (!w) snprintf(err, sizeof err, "Not enough memory");
+        else {
+            snprintf(w->u, sizeof w->u, "%s%s", url, path);
+            n = get(w, buf, cap > RX_BODY_MAX ? RX_BODY_MAX : cap);
+            if (n == 0) { snprintf(err, sizeof err, "not found"); n = -1; }
+            else if (n < 0) snprintf(err, sizeof err, "%s", w->err);
+            heap_caps_free(w);
+        }
+        if (n > 0) {
+            body = (char *)heap_caps_malloc((size_t)n + 1, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+            if (body) { memcpy(body, buf, (size_t)n); body[n] = 0; }
+            else snprintf(err, sizeof err, "Not enough memory");
+        }
+    }
+    heap_caps_free(path);
+    LOCK();
+    if (s_w.id == id && s_w.state == W_BUSY) {
+        s_w.at = esp_timer_get_time();
+        s_w.body = body; s_w.len = body ? (size_t)n : 0; s_w.state = body ? W_DONE : W_FAILED; body = NULL;
+        snprintf(s_w.err, sizeof s_w.err, "%s", err);
+    }
+    UNLOCK();
+    heap_caps_free(body);
+}
+
 // ---------------- the feed task's side ----------------
 static bool still(uint32_t gen) {      // page open and this ask still the newest
     LOCK(); bool ok = s_res && s_gen == gen; UNLOCK();
@@ -298,6 +386,7 @@ static __attribute__((noinline)) void verify_service(char *buf, int cap) {
 // page is closed; otherwise keeps the NOSERVER / NOWIFI state current and runs the waiting ask when it's due.
 extern "C" void reach_service(char *buf, int cap) {
     if (!s_mx || !buf) return;
+    web_service(buf, cap);
     LOCK(); bool open = s_res != NULL; UNLOCK();
     if (!open) { verify_service(buf, cap); return; }
     char url[RG_URL_MAX + 1], code[RG_CODE_MAX + 1];

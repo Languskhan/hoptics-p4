@@ -87,6 +87,18 @@ bool reach_get(rx_result_t *out);                   // copy of the newest state/
 }
 #endif
 
+// The web dashboard's lookups: one path (reach_path.h builds it) on the Region page's server, run on the Region task like
+// every other. reach_web_ask: its number, or 0 with why. reach_web_take: 0 still running, 1 done (*body is the caller's
+// to free, in PSRAM, NUL after its len bytes), -1 failed with why ("not found": the server doesn't have it).
+#ifdef __cplusplus
+extern "C" {
+#endif
+uint32_t reach_web_ask(const char *path, char *err, size_t en);
+int reach_web_take(uint32_t id, char **body, size_t *len, char *err, size_t en);
+#ifdef __cplusplus
+}
+#endif
+
 // ---------------- Verified mark (Settings > Options): how many observers heard a message you sent ----------------
 // The chat gives the hash of each message sent in the last 15 minutes; the Region task asks the same server for that
 // packet's reports, five times at most, never while the Reach page is using it. Off, or no server: nothing is asked.

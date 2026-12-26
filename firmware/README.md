@@ -4,6 +4,9 @@ A native ESP-IDF MeshCore companion for the CrowPanel Advanced 10.1" (ESP32-P4 r
 
 **Status: beta.** Runs on boards V1.2 and V1.3 (ESP32-P4 chip revision v1.x).
 
+### New in 0.5.5
+- **Reach on the web dashboard:** a **Reach** card with the same tools as the screen's Reach page: follow a packet across a map, test this console with one advert, see who hears it and which links are one-way, and trace a route step by step. It asks the CoreScope server set on the Region page, through the console, and nothing is asked until you scroll to it. With no server set it shows only what this console heard.
+
 ### New in 0.5.4
 - **A map behind Reach.** Follow a packet, Test a node and Who hears you now draw on a real map, dark and in your theme's colours, so you can see where a route goes. On Follow a packet: drag to move, **+** and **-** to zoom, the round arrow to fit everything, the picture button for map or plain rings. It uses the Map page's source, saved tiles and credit.
 - **Options page** (Settings > Theme card > **Options**), with the choices Hoptics Scope has: miles or kilometres, 12 or 24-hour clock, reduced animations, map pictures (download, or saved ones only), the map in Reach, the message chime (all, direct only, off), and the Verified mark with how many observers it takes. All are saved and included in backups.

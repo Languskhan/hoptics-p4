@@ -6,6 +6,7 @@
 #include <string.h>
 #include <string>
 #include "../main/reach_parse.h"
+#include "../main/reach_path.h"
 static int fails = 0;
 #define CHECK(c, ...) do { if (!(c)) { printf("FAIL %s:%d ", __FILE__, __LINE__); printf(__VA_ARGS__); printf("\n"); fails++; } } while (0)
 
@@ -355,6 +356,17 @@ int main() {
     CHECK(kfound && !rs.obs[0].pos_ok, "observer key from observer_id");
 
     cJSON_Delete(ex);
+    {   // the dashboard's lookups: only checked values reach the address
+        char u[hxreach::kReachPath]; const std::string k(64, 'a');
+        CHECK(hxreach::reachPath("packet", "8f31c02a77de41b9", 0, u, sizeof u) && !strcmp(u, "/api/packets?hash=8f31c02a77de41b9&limit=1"), "path packet: %s", u);
+        CHECK(hxreach::reachPath("find", "Old Quarry/../&x=1", 0, u, sizeof u) && !strcmp(u, "/api/nodes/search?q=Old%20Quarry%2F%2E%2E%2F%26x%3D1"), "path find: %s", u);
+        const char *bad[][2] = {{"packet", "8f31"}, {"packet", "8f31c02a77de41b9&x"}, {"traces", "../../../etc/pass"}, {"hops", "A4,"}, {"hops", "A4&B2"}, {"observers", "x"}, {"find", "a\r\nHost: x"}, {"", ""}, {"x", "y"}};
+        for (auto &b : bad) CHECK(!hxreach::reachPath(b[0], b[1], 1, u, sizeof u) && !u[0], "path taken: %s %s", b[0], b[1]);
+        CHECK(!hxreach::reachPath("links", k.c_str(), 0, u, sizeof u) && !hxreach::reachPath("links", k.c_str(), 8, u, sizeof u) && hxreach::reachPath("links", k.c_str(), 7, u, sizeof u), "path days");
+        srand(5);
+        for (int i = 0; i < 50000; i++) { char r[70]; int n = rand() % 69; for (int j = 0; j < n; j++) r[j] = (char)(1 + rand() % 255); r[n] = 0;
+            if (hxreach::reachPath("find", r, 0, u, sizeof u)) CHECK(strspn(u, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789/?=%-_") == strlen(u), "path odd byte"); }
+    }
     if (fails) { printf("reach_test: %d FAILED\n", fails); return 1; }
     printf("reach_test: all passed\n");
     return 0;

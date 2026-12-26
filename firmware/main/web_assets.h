@@ -15,7 +15,7 @@ static const char WEB_INDEX[] = R"HX(<!doctype html>
  <p id="lmsg" class="msg"></p>
 </section>
 <section id="dash" hidden>
- <nav id="jump" aria-label="Sections"><a href="#s_status">Status</a><a href="#cq">Chasqui</a><a href="#s_pk">Packets</a><a href="#s_ct">Contacts</a><a href="#s_set">Settings</a></nav>
+ <nav id="jump" aria-label="Sections"><a href="#s_status">Status</a><a href="#cq">Chasqui</a><a href="#s_pk">Packets</a><a href="#s_rx">Reach</a><a href="#s_ct">Contacts</a><a href="#s_set">Settings</a></nav>
  <div class="grid" id="s_status">
   <div class="card"><h3>Node</h3><div class="kv" id="node"></div></div>
   <div class="card"><h3>Radio</h3><div class="kv" id="radio"></div></div>
@@ -49,6 +49,7 @@ static const char WEB_INDEX[] = R"HX(<!doctype html>
  <div class="card" id="s_pk"><h3>Live packets</h3>
   <div class="row filt"><select id="pf_dir" aria-label="Direction"><option value="">RX + TX</option><option>RX</option><option>TX</option></select> <select id="pf_type" aria-label="Packet type"><option value="">All types</option></select> <input id="pf_via" maxlength="32" placeholder="Via repeater..." aria-label="Via repeater"> <span id="pf_n" class="dim"></span></div>
   <table><thead><tr><th>Age</th><th>Dir</th><th>Type</th><th>Hops</th><th>Via</th><th>RSSI</th><th>SNR</th><th title="How far the SNR was above the weakest signal LoRa can decode at this spreading factor">Margin</th><th>Bytes</th></tr></thead><tbody id="pk"></tbody></table></div>
+ <div class="card" id="s_rx"><h3>Reach</h3><div id="rx"></div></div>
  <div class="card" id="s_ct"><h3>Contacts</h3>
   <div class="row filt"><input id="cf_q" maxlength="32" placeholder="Search contacts..." aria-label="Search contacts"> <span id="cf_n" class="dim"></span></div>
   <table><thead><tr><th data-k="name" tabindex="0">Name</th><th data-k="type" tabindex="0">Type</th><th data-k="hops" tabindex="0">Hops</th><th data-k="heard" tabindex="0">Heard</th><th data-k="mv" tabindex="0">Battery</th><th>Repeater stats</th></tr></thead><tbody id="ct"></tbody></table></div>
@@ -92,7 +93,7 @@ static const char WEB_INDEX[] = R"HX(<!doctype html>
  </div>
 </section>
 </main>
-<script src="/app.js"></script>
+<script src="/reach.js"></script><script src="/app.js"></script>
 </body></html>
 )HX";
 
@@ -180,6 +181,7 @@ h3.fh::after{content:"";margin-left:auto;width:7px;height:7px;border-right:1.5px
 .card.fold h3.fh::after{transform:rotate(-45deg)}.card.fold{padding-bottom:4px}.card.fold>:not(h3:first-child){display:none!important}
 @media(max-width:760px){#hname{display:none}header{flex-wrap:wrap;row-gap:8px}.chips{order:3;width:100%;margin-left:0;flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none}#chips:not([hidden])~#logout{margin-left:auto}#jump{top:104px}#s_status,#s_set,#dash .card{scroll-margin-top:160px}}
 @media(max-width:600px){main{padding:16px 12px 40px}header{padding:10px 14px}.card{padding:16px}.kv .hero{font-size:19px}}
+#rx{--cyan:var(--cy);--green:var(--gr);--amber:var(--am);--red:var(--rd);--muted:var(--tx2);--line:var(--ln2);--card2:rgba(255,255,255,.05);min-height:60px}#rx .lk th,#rx .lk td{font:inherit;font-size:13px;letter-spacing:0;text-transform:none;overflow-wrap:break-word;word-break:normal}.rxc{border:1px solid var(--ln);border-radius:14px;padding:14px 16px;background:rgba(255,255,255,.02)}
 )HX";
 
 static const char WEB_JS[] = R"HX('use strict';
@@ -478,6 +480,33 @@ $('al_ntf').addEventListener('change',async e=>{const x=e.target;$('al_m').textC
  if(!('Notification' in window)||!window.isSecureContext){x.checked=false;$('al_m').textContent='This browser does not allow notifications from this page.';return;}
  const p=await Notification.requestPermission().catch(()=>'denied');x.checked=p==='granted';LS.set('al_ntf',x.checked);
  if(!x.checked)$('al_m').textContent='Notifications are blocked for this page in the browser settings.';});
+// Reach (web/reach.js): where this console's packets go. Its data is read, and its server asked, only once the card has been scrolled to
+let RX=null,RXD=null,RXT=0;
+async function rxload(){if($('dash').hidden)return;const r=await fetch('/api/reach/data',{cache:'no-store'}).catch(()=>null);if(r&&r.ok)RXD=await r.json().catch(()=>RXD)||RXD;if(RXD)RXD.now=Date.now()/1000;}
+const rxwhy=async r=>(await r.json().catch(()=>({}))).error||'No answer ('+r.status+')',rxpost=(u,o)=>fetch(u,{method:'POST',headers:{'X-Hoptics':'1','Content-Type':'application/json'},body:o?JSON.stringify(o):undefined});
+function rxpk(){const o=[];if(!RXD)return o;const fl=t=>t===0||t===1,had=new Set();
+ for(const p of RXD.packets||[]){const at=Math.round(RXD.now-p.age);had.add(p.h+(p.p[0]||''));o.push({seq:'r'+p.h+at+p.p.join(''),at,tx:false,type:p.ty,flood:fl(p.rt)&&p.ty!==9,snr:p.snr,hash8:p.h.slice(0,8),hash:p.h,path:p.p,cut:p.p.length<p.n});}
+ for(const s of RXD.sent||[]){const at=Math.round(RXD.now-s.age),x={type:s.ty,flood:fl(s.rt)&&s.ty!==9,hash8:s.h.slice(0,8),hash:s.h};o.push(Object.assign({seq:'s'+s.id,at,tx:true,snr:null,path:[]},x));
+  for(const b of s.by||[])if(!had.has(s.h+b[0]))o.push(Object.assign({seq:'b'+s.id+b[0],at:at+2,tx:false,snr:b[1],path:[b[0]]},x));}
+ return o.sort((a,b)=>a.at-b.at);}
+function rxstart(){if(RX||typeof HxReach==='undefined')return;
+ const zz=ms=>new Promise(r=>setTimeout(r,ms));
+ RX=HxReach.mount($('rx'),{card:'rxc',
+  me:()=>RXD?{name:RXD.name,key:RXD.key,lat:RXD.lat??null,lon:RXD.lon??null,sf:RXD.sf}:{},
+  nodes:()=>((RXD&&RXD.nodes)||[]).map(n=>({key:n.k,name:n.n,lat:n.lat??null,lon:n.lon??null,repeater:n.t===2||n.t===3,heard:n.heard})),
+  packets:rxpk,read:p=>({type:p.type,flood:p.flood,path:p.flood?p.path.map(x=>x.toUpperCase()):[],hash:p.hash,cut:p.cut}),
+  server:()=>(RXD&&RXD.server)||'',
+  ask:async(k,a,d)=>{let r;for(let i=0;;i++){r=await rxpost('/api/reach',{k,a,d:d||0});if(r.status!==429||i>9)break;await zz(1500);}
+   if(!r.ok)throw new Error(await rxwhy(r)+'.');const id=(await r.json()).id;
+   for(const t0=Date.now();Date.now()-t0<100000;){await zz(k==='links'?1200:400);const g=await fetch('/api/reach?id='+id,{cache:'no-store'});if(g.status===202)continue;
+    if(g.ok)try{return await g.json();}catch(e){throw new Error("Its reply wasn't understood.");}
+    const w=await rxwhy(g);if(w==='not found')return null;throw new Error(w.replace(/\.?$/,'.'));}
+   throw new Error('It took too long.');},
+  advert:async()=>{const r=await rxpost('/api/advert');if(!r.ok)throw new Error(await rxwhy(r)+'.');setTimeout(rxload,1500);},
+  trace:async c=>{const r=await rxpost('/api/trace',{p:c.join('')});if(!r.ok)throw new Error(await rxwhy(r)+'.');
+   for(const t0=Date.now();Date.now()-t0<60000;){await zz(1500);const g=await fetch('/api/trace',{cache:'no-store'});if(!g.ok)continue;const t=await g.json();if(t.done)return{snr:t.snr,back:t.back};if(!t.busy)break;}return null;}});
+ rxload().then(()=>RX.show());RXT=setInterval(rxload,3000);}
+if('IntersectionObserver' in window)new IntersectionObserver((E,io)=>{if(E.some(e=>e.isIntersecting)){io.disconnect();rxstart();}}).observe($('rx'));else rxstart();
 setInterval(cload,3000);
 fetch('/api/status',{cache:'no-store'}).then(r=>{show(r.ok);if(r.ok)cload();}).catch(()=>show(false));
 )HX";
