@@ -1,6 +1,6 @@
 // Reach "Test a node": the last test of each node, kept in NVS ("hxreach"/"tests") so "better or worse than last
 // time" survives a restart. The format and every check are in reach_calc.h (host-tested); this file only loads it
-// once, keeps it in PSRAM under a small lock, and writes the whole blob (~420 bytes) after each finished test.
+// once, keeps it in PSRAM under a small lock, and writes the whole blob (~780 bytes) after each finished test or note.
 #include <string.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
@@ -10,6 +10,7 @@
 #include "reach_calc.h"
 
 EXT_RAM_BSS_ATTR static rx_tests_t s_t;
+static uint8_t s_b[RX_TESTS_BLOB];                    // the blob under the lock: internal RAM (a flash write source), off the UI stack
 static StaticSemaphore_t s_mxb;
 static SemaphoreHandle_t s_mx = xSemaphoreCreateMutexStatic(&s_mxb);   // made before app_main: no creation race
 static bool s_loaded;
@@ -18,9 +19,9 @@ static void load_locked(void) {                     // once; a missing or damage
     if (s_loaded) return;
     s_loaded = true;
     memset(&s_t, 0, sizeof s_t);
-    nvs_handle_t h; uint8_t b[RX_TESTS_BLOB]; size_t n = sizeof b;
+    nvs_handle_t h; size_t n = sizeof s_b;
     if (nvs_open("hxreach", NVS_READONLY, &h) != ESP_OK) return;
-    if (nvs_get_blob(h, "tests", b, &n) == ESP_OK) rx_tests_unpack(&s_t, b, n);   // too big: get_blob fails, nothing read
+    if (nvs_get_blob(h, "tests", s_b, &n) == ESP_OK) rx_tests_unpack(&s_t, s_b, n);   // too big: get_blob fails, nothing read
     nvs_close(h);
 }
 
@@ -34,15 +35,29 @@ extern "C" bool reach_test_last(const uint8_t key6[6], rx_test_rec_t *out) {
     return i >= 0;
 }
 
+static bool write_locked(void) {                   // the whole store, as one checked blob
+    size_t n = rx_tests_pack(&s_t, s_b, sizeof s_b); nvs_handle_t h;
+    if (!n || nvs_open("hxreach", NVS_READWRITE, &h) != ESP_OK) return false;
+    bool ok = nvs_set_blob(h, "tests", s_b, n) == ESP_OK && nvs_commit(h) == ESP_OK;
+    nvs_close(h);
+    return ok;
+}
+
 // Called once per finished test (a button press), never from the mesh task.
 extern "C" bool reach_test_save(const rx_test_rec_t *r) {
-    uint8_t b[RX_TESTS_BLOB]; size_t n = 0; nvs_handle_t h;
     xSemaphoreTake(s_mx, portMAX_DELAY);              // held through the write so two saves land in order
     load_locked();
-    bool ok = rx_tests_put(&s_t, r);
-    if (ok) n = rx_tests_pack(&s_t, b, sizeof b);
-    ok = ok && n && nvs_open("hxreach", NVS_READWRITE, &h) == ESP_OK;
-    if (ok) { ok = nvs_set_blob(h, "tests", b, n) == ESP_OK && nvs_commit(h) == ESP_OK; nvs_close(h); }
+    bool ok = rx_tests_put(&s_t, r) && write_locked();
+    xSemaphoreGive(s_mx);
+    return ok;
+}
+
+// The owner's "what did you change" note, on the node's newest test (a Save press).
+extern "C" bool reach_test_note(const uint8_t key6[6], const char *note) {
+    if (!key6) return false;
+    xSemaphoreTake(s_mx, portMAX_DELAY);
+    load_locked();
+    bool ok = rx_tests_note(&s_t, key6, note ? note : "") && write_locked();
     xSemaphoreGive(s_mx);
     return ok;
 }

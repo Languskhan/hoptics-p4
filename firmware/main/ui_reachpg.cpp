@@ -27,6 +27,8 @@
 #define HERE_UNSURE 0xFF                          // Test: heard here, but not which copy (hops unknown: not counted as direct)
 
 typedef struct { bool ok; double la, lo; } pt_t;
+#define DH_MAX 40                                 // Test: "heard it directly" entries kept (more: "+N more")
+typedef struct { char code[12], name[RX_NAME_MAX + 20], who[24]; uint8_t kind; bool guess, has_snr; float snr; pt_t at; } dh_t;   // kind: 0 repeater, 1 observer, 2 this console
 // Everything big lives here, in PSRAM, only while the page is open.
 typedef struct {
     rx_result_t res;                              // newest copy of the server state
@@ -47,6 +49,9 @@ typedef struct {
     uint8_t edge[SEG_MAX][2]; int nedge;
     double pla[PTS_MAX], plo[PTS_MAX];
     lv_point_precise_t seg[SEG_MAX + SEG_HL][2], spoke[8][2];
+    dh_t dh[DH_MAX]; int ndh, dh_more;            // Test: who heard it directly (rows, map, advice)
+    lv_point_precise_t tline[DH_MAX][2];          // Test map: a line to each placed direct hearer
+    char tips[1600];                              // Test: what to try
 } pg_t;
 static pg_t *P;
 
@@ -978,8 +983,14 @@ static struct {
     pt_t at;                                      // another node's place when picked (server search or contact)
 } T;
 static bool t_other;                              // left card shows "Another node"
-static lv_obj_t *t_mode[2], *t_selfp, *t_othp, *t_send, *t_wait, *t_last1, *t_last2, *t_field, *t_olist, *t_ohead, *t_ohint;
-static lv_obj_t *t_bar, *t_vhead, *t_vtitle, *t_k[4], *t_kv[4], *t_kw[4], *t_tiph, *t_tips, *t_dh, *t_dlist, *t_stop, *t_foot;
+static lv_obj_t *t_mode[2], *t_selfp, *t_othp, *t_send, *t_wait, *t_field, *t_olist, *t_ohead, *t_ohint;
+// left card, under the node picker: compared with the last test of the same node, and the "what did you change" note
+static lv_obj_t *t_cmp, *t_ch, *t_chd[3], *t_cr[4][4], *t_vbox, *t_vb1, *t_vb2, *t_nfield, *t_nsave;
+// right card: verdict, four tiles, who-picked-it-up map, heard it directly, what to try
+static lv_obj_t *t_bar, *t_vhead, *t_vtitle, *t_tile[4], *t_k[4], *t_kv[4], *t_kw[4], *t_map, *t_mlay, *t_mleg, *t_tiph, *t_tipbox, *t_tips;
+static lv_obj_t *t_dh, *t_dlist, *t_stop, *t_foot, *t_sfleg, *t_sfl[3];
+static uint32_t t_gen;                            // bumps with each test begun (the note field's record can then be told apart)
+static struct { bool set; uint8_t k[6]; uint32_t t, gen; } t_nid;   // whose note the note field shows
 
 // The verdict's input from what came back, as Scope's follow() counts it: the first repeaters, plus the observers
 // that heard it with no repeater between (each once, and not when it is one of those first repeaters), plus the
@@ -1047,18 +1058,7 @@ static rx_test_in_t test_in(void) {
     in.server = !T.local_only; in.sf = sf_now();   // the server's observers were asked (not just: one is set now)
     return in;
 }
-static void last_lines(void) {
-    uint8_t k[32]; my_key(k);
-    rx_test_rec_t L; char a[24], b[112], d[24];
-    if (reach_test_last(k, &L)) {
-        clock_or_ago(a, sizeof a, L.t, 0);
-        snprintf(b, sizeof b, "Last test %s", L.t ? a : "(time unknown)"); set_text_if(t_last1, b);
-        rx_dist(d, sizeof d, L.km_m >= 0 ? L.km_m / 1000.0 : -1, true, true);
-        char o[32] = ""; if (L.observers) snprintf(o, sizeof o, " \xC2\xB7 %u+ observers", L.observers);   // 0: none, or no server
-        snprintf(b, sizeof b, "%u+ direct \xC2\xB7 %u+ repeaters%s \xC2\xB7 %s", L.direct, L.repeats, o, d);
-        set_text_if(t_last2, b);
-    } else { set_text_if(t_last1, "No test of this console yet"); set_text_if(t_last2, ""); }
-}
+static void cmp_draw(void);
 static void test_left(void) {
     for (int i = 0; i < 2; i++) {
         bool on = i == (int)t_other;
@@ -1066,7 +1066,7 @@ static void test_left(void) {
         lv_obj_set_style_text_color(t_mode[i], on ? C_ON_ACC : C_TEXT, 0);
     }
     show_if(t_selfp, !t_other); show_if(t_othp, t_other);
-    last_lines();
+    cmp_draw();
 }
 static void verdict_draw(void);
 static void load_sent(void);
@@ -1077,10 +1077,10 @@ static void test_end(void) {
     hx_status_t st; hx_get_status(&st);
     rx_test_rec_t r; rx_test_rec_set(&r, T.key6, T.name, st.clock_set ? st.clock : 0, &l);
     reach_test_save(&r);                           // T.prev was read when the test began
-    verdict_draw(); last_lines();
+    verdict_draw();                               // (and the compare block, from the record just saved)
 }
 static void test_begin(bool self) {
-    memset(&T, 0, sizeof T); g_adv_seq = 0;
+    memset(&T, 0, sizeof T); g_adv_seq = 0; t_gen++;
     T.self = self; T.st = T_LISTEN; T.t0 = now_ms(); T.t_end = T.t0 + TEST_WAIT_MS; T.t_next = T.t0 + 8000;   // reports take a few s
 }
 static void advert_go(void) {                     // the owner said yes in the confirm pop-up
@@ -1185,22 +1185,273 @@ static void olist_contacts(void) {
     }
     if (!n) text(t_olist, &hx_f14, C_MUTE, 0, 0, "No contacts yet.");
 }
-static void kpi(int i, const char *cap, const char *val, long was, long now, bool has_was, const char *unit) {
-    set_text_if(t_k[i], cap); set_text_if(t_kv[i], val);
-    char w[32] = ""; lv_color_t c = C_MUTE;
-    if (has_was) {
-        if (now > was) { snprintf(w, sizeof w, LV_SYMBOL_UP " was %ld%s", was, unit); c = C_GOOD; }
-        else if (now < was) { snprintf(w, sizeof w, LV_SYMBOL_DOWN " was %ld%s", was, unit); c = C_BAD; }
-        else snprintf(w, sizeof w, "same as last");
-    }
-    set_text_if(t_kw[i], w); text_color_if(t_kw[i], c);
+// ---- compared with the last test (left card) ----
+#define CMP_ROW_Y 174                             // self: rows under the column heads; another node: no rows (the list needs the room)
+// Which node the compare block is about, and whether T is a test of it (running or finished). false: none (another
+// node, nothing picked yet).
+static bool cmp_node(uint8_t k6[6], bool *cur) {
+    *cur = false;
+    if (!t_other) { uint8_t k[32]; my_key(k); memcpy(k6, k, 6); *cur = T.self && (T.st == T_LISTEN || T.st == T_DONE); return true; }
+    if (T.self || T.st == T_IDLE) return false;
+    memcpy(k6, T.key6, 6); *cur = T.st == T_LISTEN || T.st == T_DONE; return true;
 }
-static int drow(int y, const char *code, lv_color_t cc, const char *name, bool has_snr, float snr) {
-    lv_obj_t *r = row(t_dlist, y, 540); lv_obj_set_height(r, 36);      // 36 px: three whole rows in the list
-    text(r, &hx_mono14, cc, 0, 9, code);
-    ctext(r, &hx_f16, C_TEXT, 70, 7, 370, name);
-    if (has_snr && isfinite(snr)) { char s[12]; snprintf(s, sizeof s, "%+.1f", snr); text(r, &hx_mono14, snr_color(snr), 450, 9, s); text(r, &hx_mono12, C_MUTE, 506, 11, "dB"); }
-    return y + 36;
+static void cmp_row(int r, const char *was, const char *now, long d, bool show_d, const char *unit) {
+    set_text_if(t_cr[r][1], was); set_text_if(t_cr[r][2], now);
+    char c[48] = ""; lv_color_t col = C_MUTE;
+    if (show_d) {
+        if (d > 0) { snprintf(c, sizeof c, "\xE2\x96\xB2 +%ld%s", d, unit); col = C_GOOD; }
+        else if (d < 0) { snprintf(c, sizeof c, "\xE2\x96\xBC %ld%s", d, unit); col = C_BAD; }
+        else snprintf(c, sizeof c, "same");
+    }
+    set_text_if(t_cr[r][3], c); text_color_if(t_cr[r][3], col);
+}
+static void vbox_set(lv_color_t c, const char *t1, const char *t2) {
+    lv_obj_set_style_border_color(t_vbox, c, 0); lv_obj_set_style_bg_color(t_vbox, c, 0);
+    set_text_if(t_vb1, t1); text_color_if(t_vb1, c); set_text_if(t_vb2, t2);
+}
+static long mi_floor(double km) { return (long)floor(rx_km_to_mi(km)); }
+static void cmp_draw(void) {
+    uint8_t k6[6]; bool cur = false, on = cmp_node(k6, &cur);
+    int lh = t_other && on ? 150 : 260;           // another node: the list keeps three rows while a test of it is up
+    if (lv_obj_get_height(t_olist) != lh) lv_obj_set_height(t_olist, lh);
+    show_if(t_cmp, on);
+    if (!on) return;
+    rx_test_rec_t rec; memset(&rec, 0, sizeof rec); bool has_rec = reach_test_last(k6, &rec);
+    bool run = cur && T.st == T_LISTEN, done = cur && T.st == T_DONE;
+    bool has_was = cur ? T.has_prev : has_rec;    // the test this one is compared with
+    const rx_test_rec_t *was = cur ? &T.prev : &rec;
+    rx_line_t l; memset(&l, 0, sizeof l); bool obs_now = false;
+    if (cur) { rx_test_in_t in = test_in(); l = rx_test_line(&in); obs_now = srv_ok() && !T.local_only; }
+    // the table (this console only: another node's list needs the room; its tiles carry the changes)
+    bool rows = !t_other;
+    lv_obj_set_y(t_ch, rows ? 136 : 240);
+    set_text_if(t_ch, rows ? "COMPARED WITH YOUR LAST TEST" : "COMPARED WITH ITS LAST TEST");
+    for (int i = 0; i < 3; i++) show_if(t_chd[i], rows);
+    for (int r = 0; r < 4; r++) for (int c = 0; c < 4; c++) show_if(t_cr[r][c], rows);
+    char wt[24] = "LAST", a[24], b[24];
+    if (has_was && was->t) clock_or_ago(wt, sizeof wt, was->t, 0);
+    set_text_if(t_chd[0], wt);
+    if (rows) {
+        bool sd = cur && has_was;
+        #define CMP_N(r, f) do { if (has_was) snprintf(a, sizeof a, "%u", (unsigned)was->f); else snprintf(a, sizeof a, "-"); \
+                                 if (cur) snprintf(b, sizeof b, "%u", (unsigned)l.f); else snprintf(b, sizeof b, "-"); \
+                                 cmp_row(r, a, b, (long)l.f - (long)was->f, sd, ""); } while (0)
+        CMP_N(0, direct); CMP_N(1, repeats);
+        #undef CMP_N
+        if (has_was) snprintf(a, sizeof a, "%u", (unsigned)was->observers); else snprintf(a, sizeof a, "-");
+        if (cur && obs_now) snprintf(b, sizeof b, "%u", (unsigned)l.observers); else snprintf(b, sizeof b, "-");
+        cmp_row(2, a, b, (long)l.observers - (long)was->observers, sd && obs_now && was->observers > 0, "");
+        rx_dist(a, sizeof a, has_was && was->km_m >= 0 ? was->km_m / 1000.0 : -1, true, false);
+        rx_dist(b, sizeof b, cur && l.has_km ? l.km : -1, true, false);
+        cmp_row(3, a, b, (cur && l.has_km ? mi_floor(l.km) : 0) - (was->km_m >= 0 ? mi_floor(was->km_m / 1000.0) : 0),
+                sd && l.has_km && was->km_m >= 0, " mi");
+    }
+    // the plain verdict, and the note that belongs to the test it is compared with
+    char n2[RX_NOTE_MAX + 32] = "";
+    if (has_was && was->note[0] && rx_note_ok(was->note, sizeof was->note)) snprintf(n2, sizeof n2, "%s: %s", has_was && was->t ? wt : "Noted", was->note);
+    if (!cur && !has_rec) vbox_set(C_SOFT, "No test of this node yet", "Test it, change one thing, then test again.");
+    else if (!cur) vbox_set(C_TEXT, "Test again to compare", n2[0] ? n2 : "Note below what you change, then test again.");
+    else if (run) vbox_set(C_ACC, "Listening...", has_was ? (n2[0] ? n2 : "Compared with the last test when it ends.") : "The first test of this node.");
+    else if (!has_was) vbox_set(C_ACC, "The first test of this node", "Change one thing, note it below, test again.");
+    else {
+        int c = rx_test_cmp(was, &l, obs_now);
+        const char *why = n2[0] ? n2 : was->observers > 0 && !obs_now ? "This test didn't ask the server: fewer can show." :
+                          c == RX_CMP_SAME ? "Tests vary by a radio or two. Test twice to be sure." : "No change was noted for the last test.";
+        vbox_set(c == RX_CMP_BETTER ? C_GOOD : c == RX_CMP_WORSE ? C_BAD : C_TEXT,
+                 c == RX_CMP_BETTER ? "Better than last time" : c == RX_CMP_WORSE ? "Worse than last time" : "About the same", why);
+    }
+    (void)done;
+    // the note field shows the note of the node's newest saved test (what changed after it); refilled only when that
+    // test changes, so typing is never overwritten by a redraw
+    uint32_t gen = cur ? t_gen : 0;
+    if (!t_nid.set || memcmp(t_nid.k, k6, 6) || t_nid.t != (has_rec ? rec.t : 0xFFFFFFFFu) || t_nid.gen != gen) {
+        t_nid.set = true; memcpy(t_nid.k, k6, 6); t_nid.t = has_rec ? rec.t : 0xFFFFFFFFu; t_nid.gen = gen;
+        lv_textarea_set_text(t_nfield, has_rec && !run && rx_note_ok(rec.note, sizeof rec.note) ? rec.note : "");
+    }
+    bool can = has_rec && !run;                   // while listening the newest saved test is the one before: wait
+    enable(t_nsave, can);
+    if (can == lv_obj_has_state(t_nfield, LV_STATE_DISABLED)) { if (can) lv_obj_remove_state(t_nfield, LV_STATE_DISABLED); else lv_obj_add_state(t_nfield, LV_STATE_DISABLED); }
+    const char *ph = run ? "Note after the test ends" : has_rec ? "What did you change? (for next test)" : "Test first, then note changes";
+    if (strcmp(lv_textarea_get_placeholder_text(t_nfield), ph)) lv_textarea_set_placeholder_text(t_nfield, ph);
+}
+static void note_save_cb(lv_event_t *) {
+    uint8_t k6[6]; bool cur;
+    kb_hide();
+    if (!cmp_node(k6, &cur) || (cur && T.st == T_LISTEN)) return;
+    char n[RX_NOTE_MAX]; rx_note_clean(n, sizeof n, lv_textarea_get_text(t_nfield));
+    bool ok = reach_test_note(k6, n);
+    toast(ok ? (n[0] ? "Note saved with this test" : "Note cleared") : "Couldn't save the note");
+    t_nid.set = false; cmp_draw();
+}
+
+// ---- the result (right card) ----
+static lv_color_t tone_col(int t) { return t == RX_TONE_GOOD ? C_GOOD : t == RX_TONE_WARN ? C_WARN : C_BAD; }
+static lv_obj_t *rtext(lv_obj_t *p, const lv_font_t *f, lv_color_t c, int x, int y, int w, const char *s) {   // right-aligned, one line
+    lv_obj_t *l = text(p, f, c, x, y, s); one_line(l, w); lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_RIGHT, 0); return l;
+}
+static void tile_val(int i, const char *cap, const char *val, const char *d, lv_color_t dc) {
+    set_text_if(t_k[i], cap); set_text_if(t_kv[i], val); set_text_if(t_kw[i], d); text_color_if(t_kw[i], dc);
+    int dw = d[0] ? (int)lv_text_get_width(d, (uint32_t)strlen(d), &hx_mono12, 0) + 6 : 0, w = 116 - dw;
+    if (lv_obj_get_width(t_kv[i]) != w) lv_obj_set_width(t_kv[i], w);
+}
+static void tile_delta(char *o, size_t n, lv_color_t *c, long d, const char *unit) {
+    if (d > 0) { snprintf(o, n, "\xE2\x96\xB2%ld%s", d, unit); *c = C_GOOD; }
+    else if (d < 0) { snprintf(o, n, "\xE2\x96\xBC%ld%s", -d, unit); *c = C_BAD; }
+    else { snprintf(o, n, "same"); *c = C_MUTE; }
+}
+// Who heard it directly: first repeaters, observers that heard it with no repeater between, the repeaters this
+// console heard pick our own advert up, this console. One list (PSRAM) for the rows, the map and the advice.
+// name: the row's words (cleaned, with "(likely)" etc.); who: the plain name for the advice (cleaned, short)
+static void dh_add(uint8_t kind, const char *code, bool guess, const char *name, const char *who, bool has_snr, float snr, pt_t at) {
+    if (P->ndh >= DH_MAX) { P->dh_more++; return; }
+    dh_t *d = &P->dh[P->ndh++]; memset(d, 0, sizeof *d);
+    d->kind = kind; snprintf(d->code, sizeof d->code, "%s", code); snprintf(d->name, sizeof d->name, "%s", name);
+    short_name(d->who, sizeof d->who, who, 18);
+    d->guess = guess; d->has_snr = has_snr && isfinite(snr); d->snr = d->has_snr ? snr : 0; d->at = at;
+}
+static void dh_collect(pt_t at) {
+    P->ndh = P->dh_more = 0;
+    const rx_follow_t *f = T.got ? &P->tf : NULL;
+    int nh = f ? (f->nh < RX_HOPS_MAX ? f->nh : RX_HOPS_MAX) : 0, nr = f ? (f->nr < RX_REPORTS_MAX ? f->nr : RX_REPORTS_MAX) : 0;
+    bool first[RX_HOPS_MAX] = {false}; first_hops(f, first);
+    for (int i = 0; i < nh; i++) {
+        if (!first[i]) continue;
+        const rx_hop_t *hp = &f->hop[i];
+        char cd[12]; hexs(cd, sizeof cd, hp->code, code_hs(hp));
+        bool g = hop_guess(hp); if (g) strcat(cd, "?");
+        int c = choose(hp, at);                                                    // the place test_in() counted
+        int ci = c >= 0 ? c : 0;
+        char cn[RX_NAME_MAX + 8] = ""; if (hp->nc) short_name(cn, sizeof cn, hp->c[ci].name, g ? 14 : 22);
+        char nm[RX_NAME_MAX + 20]; snprintf(nm, sizeof nm, "%s%s", cn[0] ? cn : "not known", g && cn[0] ? " (likely)" : "");
+        dh_add(0, cd, g || !cn[0], nm, cn[0] ? cn : cd, false, 0, c >= 0 ? mk_pt(hp->c[c].placed, hp->c[c].lat, hp->c[c].lon) : mk_pt(false, 0, 0));
+    }
+    for (int k = 0; k < nr; k++) if (direct_obs(f, first, k)) {
+        const rx_report_t *r = &f->r[k];
+        char nm[RX_NAME_MAX + 8]; short_name(nm, sizeof nm, r->name, 22);
+        dh_add(1, "OBS", false, nm, nm, r->has_snr, r->snr, mk_pt(r->placed, r->lat, r->lon));
+    }
+    int nby = T.have_s ? (T.s.n_by < RX_BY_MAX ? T.s.n_by : RX_BY_MAX) : 0;
+    for (int i = 0; i < nby; i++) {
+        const rx_by_t *b = &T.s.by[i]; int hs = b->hs == 1 ? 1 : 2; bool g;
+        char cd[8], nm[64]; hexs(cd, sizeof cd, b->code, hs);
+        code_name(nm, sizeof nm, b->code, hs, &g, 22); if (g) strcat(cd, "?");
+        char who[sizeof nm]; memcpy(who, nm, sizeof nm);
+        strncat(nm, " (picked up)", sizeof nm - strlen(nm) - 1);
+        pt_t q = mk_pt(false, 0, 0);
+        if (hs == 2 && ui_prefix_users(b->code, 2) == 1) for (int c = 0; c < s_oc_n; c++) if (!memcmp(s_oc[c].pub, b->code, 2)) { q = contact_pt(&s_oc[c]); break; }
+        dh_add(0, cd, g, nm, who, b->snr4 != -128, b->snr4 / 4.0f, q);
+    }
+    if (T.heard_here) dh_add(2, "YOU", false, !T.here_hops ? "This console" : T.here_hops == HERE_UNSURE ? "This console (heard it)" : "This console (through repeaters)",
+                             "This console", !T.here_hops, T.here_snr, my_pos());
+}
+#define COL_X 272                                 // right column of the result: heard it directly, what to try
+#define COL_W 302
+#define COL_Y 150
+#define COL_B 398
+#define DROW 26
+static int dh_rows(pt_t at, int sf) {             // rows drawn
+    int y = 0;
+    for (int i = 0; i < P->ndh && i < DH_MAX; i++, y += DROW) {
+        const dh_t *d = &P->dh[i];
+        lv_obj_t *r = row(t_dlist, y, COL_W - 6); lv_obj_set_height(r, DROW);
+        lv_color_t cc = d->kind == 2 ? C_MINE : d->kind == 1 ? C_GOOD : d->guess ? C_SOFT : C_ACC;
+        text(r, &hx_mono12, cc, 0, 6, d->code);
+        ctext(r, &hx_f14, d->guess ? C_SOFT : C_TEXT, 42, 4, 164, d->name);
+        char s[16]; double km = km_pt(at, d->at);
+        if (d->kind != 2 || km >= 0) { rx_dist(s, sizeof s, km, true, false); rtext(r, &hx_mono12, C_DIM, 206, 6, 52, s); }
+        if (d->has_snr) { snprintf(s, sizeof s, "%+.1f", d->snr); rtext(r, &hx_mono12, tone_col(rx_margin_tone(d->snr, sf)), 258, 6, 38, s); }
+    }
+    if (P->dh_more) { char m[32]; snprintf(m, sizeof m, "+%d more not shown", P->dh_more); text(t_dlist, &hx_f14, C_MUTE, 0, y + 4, m); y += DROW; }
+    if (!y) text(t_dlist, &hx_f14, C_MUTE, 0, 4, T.st == T_LISTEN ? "Nobody yet." : "Nobody we can name heard it directly.");
+    return y ? y / DROW : 1;
+}
+// Who picked it up: the node in the middle, each placed direct hearer on a line from it (amber dashed: a likely
+// one), the repeaters and observers further on as dots, distance rings every third of the farthest (miles).
+#define MAP_W 236
+#define MAP_H 248
+static void map_draw(pt_t at) {
+    lv_obj_clean(t_mlay);
+    const int CX = MAP_W / 2, CY = 132, R = 92;
+    if (!at.ok) { wrap(t_mlay, &hx_f14, C_MUTE, 16, 104, MAP_W - 32, "This node has no position, so nobody can be placed around it."); return; }
+    const rx_follow_t *f = T.got ? &P->tf : NULL;
+    int nh = f ? (f->nh < RX_HOPS_MAX ? f->nh : RX_HOPS_MAX) : 0, nr = f ? (f->nr < RX_REPORTS_MAX ? f->nr : RX_REPORTS_MAX) : 0;
+    bool first[RX_HOPS_MAX] = {false}; first_hops(f, first);
+    // the farthest placed point sets the rings
+    double far = 0; int unplaced = 0, placed = 0;
+    for (int i = 0; i < P->ndh && i < DH_MAX; i++) {
+        if (P->dh[i].kind == 2 && T.here_hops) continue;                       // this console, but not straight from it
+        double k = km_pt(at, P->dh[i].at); if (k >= 0) { far = fmax(far, k); placed++; } else unplaced++;
+    }
+    for (int h = 0; h < nh; h++) if (!first[h]) { int c = choose(&f->hop[h], at); if (c >= 0) { double k = km_pt(at, mk_pt(f->hop[h].c[c].placed, f->hop[h].c[c].lat, f->hop[h].c[c].lon)); if (k >= 0) { far = fmax(far, k); placed++; } } }
+    for (int k = 0; k < nr; k++) if (!direct_obs(f, first, k)) { double d = km_pt(at, mk_pt(f->r[k].placed, f->r[k].lat, f->r[k].lon)); if (d >= 0) { far = fmax(far, d); placed++; } }
+    if (!placed) {                                // honest: nothing to place, so no rings either
+        dot(t_mlay, CX, CY, 12, C_TEXT, false);
+        wrap(t_mlay, &hx_f14, C_MUTE, 16, CY + 18, MAP_W - 32, P->ndh ? "Nobody who heard it has a position, so only the node is shown." :
+             T.st == T_LISTEN ? "Nobody heard it yet." : "Nobody we can name heard it directly.");
+        return;
+    }
+    double want = fmax(rx_km_to_mi(far) / 3, 0.1), p10 = pow(10, floor(log10(want))), step = p10;
+    static const double M[] = {1, 1.5, 2, 2.5, 3, 4, 5, 7.5, 10};    // rings close round the farthest (15/30/45, not 20/40/60)
+    for (int i = 0; i < 9; i++) { step = M[i] * p10; if (step >= want - 1e-9) break; }
+    double px_mi = R / (3 * step);
+    for (int k = 3; k >= 1; k--) {
+        int r = R * k / 3;
+        lv_obj_t *c = plain(t_mlay, CX - r, CY - r, 2 * r, 2 * r); no_click(c);
+        lv_obj_set_style_radius(c, LV_RADIUS_CIRCLE, 0); lv_obj_set_style_border_width(c, 1, 0); lv_obj_set_style_border_color(c, C_LINE, 0);
+        char s[16]; snprintf(s, sizeof s, "%g%s", step * k, k == 3 ? " mi" : "");
+        text(t_mlay, &hx_mono12, C_DIM, CX + 4, CY - r + 2, s);
+    }
+    double k0 = fmax(0.05, cos(at.la * M_PI / 180));
+    auto where = [&](pt_t q, int *x, int *y) {     // bearing from the local flat view, distance from the great circle
+        double dx = (unwrap(q.lo, at.lo) - at.lo) * k0, dy = q.la - at.la, len = sqrt(dx * dx + dy * dy);
+        double px = rx_km_to_mi(km_pt(at, q)) * px_mi; if (px > R + 6) px = R + 6;
+        *x = CX + (len > 1e-9 ? (int)lround(px * dx / len) : 0); *y = CY - (len > 1e-9 ? (int)lround(px * dy / len) : 0);
+    };
+    int dots = 0;
+    for (int h = 0; h < nh && dots < 40; h++) if (!first[h]) {                 // further on: dots only (their own route is on Follow)
+        int c = choose(&f->hop[h], at); if (c < 0) continue;
+        pt_t q = mk_pt(f->hop[h].c[c].placed, f->hop[h].c[c].lat, f->hop[h].c[c].lon); if (!q.ok) continue;
+        int x, y; where(q, &x, &y); dot(t_mlay, x, y, 8, C_ACC, hop_guess(&f->hop[h])); dots++;
+    }
+    for (int k = 0; k < nr && dots < 40; k++) if (!direct_obs(f, first, k) && !rep_seen(f, k, false)) {
+        pt_t q = mk_pt(f->r[k].placed, f->r[k].lat, f->r[k].lon); if (!q.ok) continue;
+        int x, y; where(q, &x, &y); lv_obj_t *o = dot(t_mlay, x, y, 8, C_ACC, false); lv_obj_set_style_radius(o, 1, 0); dots++;
+    }
+    int nl = 0;
+    for (int i = 0; i < P->ndh && i < DH_MAX; i++) {
+        const dh_t *d = &P->dh[i];
+        if ((d->kind == 2 && T.here_hops) || !d->at.ok || km_pt(at, d->at) < 0) continue;
+        int x, y; where(d->at, &x, &y);
+        lv_color_t c = d->kind == 2 ? C_MINE : d->guess ? C_WARN : C_GOOD;
+        P->tline[nl][0] = { (lv_value_precise_t)CX, (lv_value_precise_t)CY }; P->tline[nl][1] = { (lv_value_precise_t)x, (lv_value_precise_t)y };
+        seg(t_mlay, P->tline[nl++], c, 2, d->guess);
+        dot(t_mlay, x, y, 10, c, false);
+    }
+    dot(t_mlay, CX, CY, 12, C_TEXT, false);
+    char m[48] = "";
+    if (unplaced) snprintf(m, sizeof m, "%d more not placed", unplaced);
+    if (m[0]) { lv_obj_t *t = text(t_mlay, &hx_mono12, C_MUTE, 8, 24, m); one_line(t, MAP_W - 16); }
+}
+// What to try, after the verdict's own tips: who hears it best and worst, and that adverts stop after 8 hops.
+static size_t tips_more(char *o, size_t n, size_t k, int sf, const rx_line_t *l) {
+    int b = -1, w = -1;
+    for (int i = 0; i < P->ndh && i < DH_MAX; i++) if (P->dh[i].has_snr) {
+        if (b < 0 || P->dh[i].snr > P->dh[b].snr) b = i;
+        if (w < 0 || P->dh[i].snr < P->dh[w].snr) w = i;
+    }
+    char bn[RX_NAME_MAX + 8], wn[RX_NAME_MAX + 8];
+    if (b >= 0 && k < n) {
+        snprintf(bn, sizeof bn, "%s", P->dh[b].who);
+        if (w != b) {
+            snprintf(wn, sizeof wn, "%s", P->dh[w].who);
+            bool edge = rx_margin_tone(P->dh[w].snr, sf) == RX_TONE_BAD;
+            k += snprintf(o + k, n - k, "%s\xE2\x80\xA2 %s hears it best (%+.1f dB) and %s %s (%+.1f dB).", k ? "\n" : "", bn, P->dh[b].snr, wn,
+                          edge ? "only just" : "the least", P->dh[w].snr);
+        } else k += snprintf(o + k, n - k, "%s\xE2\x80\xA2 %s heard it at %+.1f dB.", k ? "\n" : "", bn, P->dh[b].snr);
+    }
+    if ((l->direct || l->repeats) && k < n)
+        k += snprintf(o + k, n - k, "%s\xE2\x80\xA2 For the full distance, send a channel message and follow it: adverts stop after 8 hops on MeshCore 1.16+.", k ? "\n" : "");
+    return k;
 }
 static void verdict_draw(void) {
     if (!P) return;
@@ -1208,34 +1459,39 @@ static void verdict_draw(void) {
     char h[96], v[32];
     bool run = T.st == T_LISTEN, done = T.st == T_DONE;
     show_if(t_stop, run);
+    if (lv_obj_get_width(t_vtitle) != (run ? 424 : 540)) lv_obj_set_width(t_vtitle, run ? 424 : 540);   // the Stop button's room
     bool kp = run || done;
-    for (int i = 0; i < 4; i++) { show_if(t_k[i], kp); show_if(t_kv[i], kp); show_if(t_kw[i], kp); }
-    show_if(t_dh, kp); show_if(t_dlist, kp);
+    for (int i = 0; i < 4; i++) show_if(t_tile[i], kp);
+    show_if(t_dh, kp); show_if(t_dlist, kp); show_if(t_map, kp); show_if(t_sfleg, kp); for (int i = 0; i < 3; i++) show_if(t_sfl[i], kp);
     if (!done && lv_obj_get_style_text_font(t_vtitle, 0) != &hx_ox32) lv_obj_set_style_text_font(t_vtitle, &hx_ox32, 0);   // only a verdict can step down
+    char *tips = P->tips; size_t TN = sizeof P->tips; tips[0] = 0;
     if (!kp) {
+        lv_obj_clean(t_mlay);
         bg_color_if(t_bar, T.st == T_FAIL ? C_WARN : C_LINE);
         set_text_if(t_vhead, "RESULT");
-        // "Ready", not "No test yet": after a reopen the last test is still listed right beside it
+        // "Ready", not "No test yet": the last test is still listed beside it
         set_text_if(t_vtitle, T.st == T_FAIL ? "The advert didn't go out" : "Ready to test"); text_color_if(t_vtitle, T.st == T_FAIL ? C_WARN : C_TEXT);
-        lv_obj_set_y(t_tiph, 92); lv_obj_set_y(t_tips, 116); lv_obj_set_height(t_tips, 300);
+        lv_obj_set_pos(t_tiph, 24, 92); lv_obj_set_pos(t_tipbox, 24, 116); lv_obj_set_size(t_tipbox, 548, 290); lv_obj_set_width(t_tips, 536);
+        if (lv_obj_get_style_text_font(t_tips, 0) != &hx_f16) lv_obj_set_style_text_font(t_tips, &hx_f16, 0);
         set_text_if(t_tiph, T.st == T_FAIL ? "WHAT TO TRY" : "WHAT YOU GET");
         set_text_if(t_tips, T.st == T_FAIL ? "The radio may have been busy. Wait a moment and try again." :
                     "\xE2\x80\xA2 A plain answer: working well, getting out, barely getting out, or nobody heard it, and what to try next.\n"
-                    "\xE2\x80\xA2 Who heard it directly, with signal.\n"
-                    "\xE2\x80\xA2 Better or worse: change the antenna or the spot, test again, and see the difference.");
+                    "\xE2\x80\xA2 Who heard it directly, with distance and signal, and a map of who picked it up.\n"
+                    "\xE2\x80\xA2 Better or worse: note what you change, test again, and see the difference.");
         set_text_if(t_foot, srv_ok() ? "Every number is the least it did. ? = a shared code (a guess)." : no_server() ?
                     "No server set: only what this console hears counts. A server adds more." :
                     "No Wi-Fi: only what this console hears counts for now.");
+        cmp_draw();
         return;
     }
-    lv_obj_set_y(t_tiph, 172); lv_obj_set_y(t_tips, 196);
     rx_test_in_t in = test_in(); rx_line_t l = rx_test_line(&in);
     rx_verdict_t vd; rx_test_verdict(&in, &vd);
     // a server is set but this test didn't ask it (a contact, or no Wi-Fi when it began): not "no server is set"
     for (int i = 0; i < vd.n && i < 4; i++) if (vd.tip[i] == RX_TIP_NOSERVER && !no_server()) vd.tip[i] = RX_TIP_LOCAL;
-    char tips[4 * 300] = "";                      // set once the list below is drawn and the box is sized for it
     lv_color_t tc = vd.tone == RX_TONE_GOOD ? C_GOOD : vd.tone == RX_TONE_WARN ? C_WARN : C_BAD;
     char who[RX_NAME_MAX + 4]; snprintf(who, sizeof who, "%s", T.self ? "THIS CONSOLE" : T.name[0] ? T.name : "NODE");
+    pt_t at = test_at(); int sf = in.sf;
+    dh_collect(at);
     if (run) {
         uint32_t now = now_ms(), left = (int32_t)(T.t_end - now) > 0 ? (T.t_end - now) / 1000 + 1 : 0;
         snprintf(h, sizeof h, "LISTENING \xC2\xB7 %lu S LEFT \xC2\xB7 %s", (unsigned long)left, who);
@@ -1246,11 +1502,11 @@ static void verdict_draw(void) {
         set_text_if(t_vtitle, ti); text_color_if(t_vtitle, C_ACC);
         set_text_if(t_tiph, "SO FAR");
         if (!T.self && !T.have_hash && !T.heard_here)
-            snprintf(tips, sizeof tips, "Send a flood advert from %s now. Nothing is sent from this console.%s", T.name[0] ? T.name : "it",
+            snprintf(tips, TN, "Send a flood advert from %s now. Nothing is sent from this console.%s", T.name[0] ? T.name : "it",
                      !T.local_only ? "" : srv_ok() ? " Only this console listens for a contact: press Find to have the server's observers count too."
                                                    : " Without a server only this console listens for it.");
-        else snprintf(tips, sizeof tips, "%s", !T.local_only ? "Reports from the server's observers come in over the next minute or two." :
-                                         T.self ? "Without the server only this console listens, for 30 s." : "Only this console listens for it.");
+        else snprintf(tips, TN, "%s", !T.local_only ? "Reports from the server's observers come in over the next minute or two." :
+                                      T.self ? "Without the server only this console listens, for 30 s." : "Only this console listens for it.");
     } else {
         hx_status_t st; hx_get_status(&st); char tm[12] = "";
         if (st.clock_set) { time_t tt = st.clock; struct tm t2; localtime_r(&tt, &t2); strftime(tm, sizeof tm, "%H:%M", &t2); }
@@ -1262,56 +1518,50 @@ static void verdict_draw(void) {
         if (lv_obj_get_style_text_font(t_vtitle, 0) != (big ? &hx_ox32 : &hx_ox24)) lv_obj_set_style_text_font(t_vtitle, big ? &hx_ox32 : &hx_ox24, 0);
         set_text_if(t_tiph, "WHAT TO TRY");
         size_t k = 0;
-        for (int i = 0; i < vd.n && i < 4 && k < sizeof tips; i++) k += snprintf(tips + k, sizeof tips - k, "%s\xE2\x80\xA2 %s", i ? "\n" : "", rx_tip(&vd, i));
-        if (!vd.n) snprintf(tips, sizeof tips, "Nothing to fix. Test again after any change to compare.");
+        for (int i = 0; i < vd.n && i < 4 && k < TN; i++) k += snprintf(tips + k, TN - k, "%s\xE2\x80\xA2 %s", i ? "\n" : "", rx_tip(&vd, i));
+        if (!vd.n && vd.tone == RX_TONE_GOOD && k < TN) k += snprintf(tips + k, TN - k, "\xE2\x80\xA2 Nothing to fix.");
+        if (k < TN) k = tips_more(tips, TN, k, sf, &l);
+        if (!k) snprintf(tips, TN, "\xE2\x80\xA2 Test again from a higher or clearer spot, or after any change, to compare.");
     }
     set_text_if(t_vhead, h);
-    bool pv = T.has_prev && done;
-    rx_atleast(v, sizeof v, l.direct, true); kpi(0, "HEARD DIRECTLY", v, T.prev.direct, l.direct, pv, "");
-    if (in.beside && !pv) { snprintf(h, sizeof h, "+%d right next to it", in.beside); set_text_if(t_kw[0], h); }
-    rx_atleast(v, sizeof v, l.repeats, true); kpi(1, "REPEATERS", v, T.prev.repeats, l.repeats, pv, "");
-    if (srv_ok() && !T.local_only) rx_atleast(v, sizeof v, l.observers, true); else snprintf(v, sizeof v, "-");
-    kpi(2, "OBSERVERS", v, T.prev.observers, l.observers, pv && srv_ok() && !T.local_only, "");
+    // tiles: the numbers, and (after a test, when there was a last one) how they moved
+    bool pv = T.has_prev && done; char d[24]; lv_color_t dc = C_MUTE;
+    rx_atleast(v, sizeof v, l.direct, true);
+    d[0] = 0; if (pv) tile_delta(d, sizeof d, &dc, (long)l.direct - (long)T.prev.direct, ""); else if (in.beside) { snprintf(d, sizeof d, "+%d beside", in.beside); dc = C_MUTE; }
+    tile_val(0, "HEARD DIRECTLY", v, d, dc);
+    rx_atleast(v, sizeof v, l.repeats, true);
+    d[0] = 0; if (pv) tile_delta(d, sizeof d, &dc, (long)l.repeats - (long)T.prev.repeats, "");
+    tile_val(1, "REPEATERS", v, d, dc);
+    bool obs = srv_ok() && !T.local_only;
+    if (obs) rx_atleast(v, sizeof v, l.observers, true); else snprintf(v, sizeof v, "-");
+    d[0] = 0; if (pv && obs && T.prev.observers) tile_delta(d, sizeof d, &dc, (long)l.observers - (long)T.prev.observers, "");
+    tile_val(2, "OBSERVERS", v, d, dc);
     rx_dist(v, sizeof v, l.has_km ? l.km : -1, true, true);
-    kpi(3, "FARTHEST", v, (long)floor(rx_km_to_mi(T.prev.km_m / 1000.0)), (long)floor(rx_km_to_mi(l.km)), pv && l.has_km && T.prev.km_m >= 0, " mi");
-    // heard it directly: first repeaters, observers that heard it with no repeater between, our own echoes
-    int y = 0;
-    const rx_follow_t *f = T.got ? &P->tf : NULL;
-    int nh = f ? (f->nh < RX_HOPS_MAX ? f->nh : RX_HOPS_MAX) : 0, nr = f ? (f->nr < RX_REPORTS_MAX ? f->nr : RX_REPORTS_MAX) : 0;
-    bool first[RX_HOPS_MAX] = {false}; first_hops(f, first);
-    pt_t at = test_at();
-    for (int i = 0; i < nh; i++) {
-        if (!first[i]) continue;
-        char cd[12]; hexs(cd, sizeof cd, f->hop[i].code, code_hs(&f->hop[i]));
-        bool g = hop_guess(&f->hop[i]); if (g) strcat(cd, "?");
-        int c = choose(&f->hop[i], at); if (c < 0) c = 0;                      // the place test_in() counted
-        const char *cn = f->hop[i].nc ? f->hop[i].c[c].name : "";
-        char nm[RX_NAME_MAX + 12]; snprintf(nm, sizeof nm, "%s%s", cn[0] ? cn : "not known", g && cn[0] ? " (likely)" : "");
-        y = drow(y, cd, g ? C_SOFT : C_ACC, nm, false, 0);
-    }
-    for (int k = 0; k < nr; k++) if (direct_obs(f, first, k)) y = drow(y, "OBS", C_GOOD, f->r[k].name, f->r[k].has_snr, f->r[k].snr);
-    int nby = T.have_s ? (T.s.n_by < RX_BY_MAX ? T.s.n_by : RX_BY_MAX) : 0;
-    for (int i = 0; i < nby; i++) {
-        int hs = T.s.by[i].hs == 1 ? 1 : 2; bool g;
-        char cd[8], nm[64]; hexs(cd, sizeof cd, T.s.by[i].code, hs);
-        code_name(nm, sizeof nm, T.s.by[i].code, hs, &g); if (g) strcat(cd, "?");
-        strncat(nm, " (picked it up)", sizeof nm - strlen(nm) - 1);
-        y = drow(y, cd, g ? C_SOFT : C_ACC, nm, T.s.by[i].snr4 != -128, T.s.by[i].snr4 / 4.0f);
-    }
-    if (T.heard_here) y = drow(y, "YOU", C_MINE, !T.here_hops ? "This console" : T.here_hops == HERE_UNSURE ? "This console (heard it)" : "This console (through repeaters)", !T.here_hops, T.here_snr);
-    if (!y) text(t_dlist, &hx_f14, C_MUTE, 0, 6, run ? "Nobody yet." : "Nobody we can name heard it directly.");
-    // Long advice (four tips for "Nobody heard it") gets the room it needs; the list below gives way, down to one
-    // whole row that scrolls, so a tip is never cut mid-sentence while the card has empty space.
-    // Measured from our own words: a cut label's text already ends in "...". Sized first, then the text goes in.
-    lv_point_t sz; lv_text_get_size(&sz, tips, &hx_f16, lv_obj_get_style_text_letter_space(t_tips, 0),
-                                    lv_obj_get_style_text_line_space(t_tips, 0), 540, LV_TEXT_FLAG_NONE);
-    int rows = y ? y / 36 : 1; if (rows > 3) rows = 3;
-    int th = sz.y + 10 < 100 ? 100 : sz.y + 10 > 172 ? 172 : sz.y + 10, fit = (236 - 28 - th) / 36;
-    if (rows > fit) rows = fit < 1 ? 1 : fit;
-    lv_obj_set_height(t_tips, th); lv_obj_set_y(t_dh, 196 + th + 4);
-    lv_obj_set_pos(t_dlist, 24, 196 + th + 28); lv_obj_set_height(t_dlist, rows * 36);
-    set_text_if(t_tips, tips);
-    set_text_if(t_foot, "Every number is the least it did. ? = a shared code (a guess).");
+    d[0] = 0; if (pv && l.has_km && T.prev.km_m >= 0) tile_delta(d, sizeof d, &dc, mi_floor(l.km) - mi_floor(T.prev.km_m / 1000.0), "");   // miles, as the value
+    tile_val(3, "FARTHEST", v, d, dc);
+    text_color_if(t_kv[3], C_ACC);
+    // heard it directly, the map, then what to try with the room that is left (it scrolls: never cut mid-sentence)
+    int rows = dh_rows(at, sf);
+    map_draw(at);
+    if (lv_obj_get_style_text_font(t_tips, 0) != &hx_f14) lv_obj_set_style_text_font(t_tips, &hx_f14, 0);
+    lv_point_t sz; lv_text_get_size(&sz, tips, &hx_f14, 0, lv_obj_get_style_text_line_space(t_tips, 0), COL_W - 12, LV_TEXT_FLAG_NONE);
+    int avail = COL_B - COL_Y - 48, want = sz.y + 4 < 60 ? 60 : sz.y + 4 > 150 ? 150 : sz.y + 4;
+    int fit = (avail - want) / DROW; if (fit < 1) fit = 1; if (fit > 4) fit = 4;
+    if (rows > fit) rows = fit;
+    lv_obj_set_pos(t_dh, COL_X, COL_Y); lv_obj_set_pos(t_dlist, COL_X, COL_Y + 22); lv_obj_set_height(t_dlist, rows * DROW);
+    int ty = COL_Y + 22 + rows * DROW + 6;
+    lv_obj_set_pos(t_tiph, COL_X, ty); lv_obj_set_pos(t_tipbox, COL_X, ty + 24); lv_obj_set_size(t_tipbox, COL_W, COL_B - ty - 24);
+    lv_obj_set_width(t_tips, COL_W - 12);
+    if (strcmp(lv_label_get_text(t_tips), tips)) { lv_label_set_text(t_tips, tips); lv_obj_scroll_to_y(t_tipbox, 0, LV_ANIM_OFF); }
+    // the signal key in the signal colours themselves (a theme may not use green, amber and red)
+    snprintf(h, sizeof h, "Signal, dB above the weakest SF%d can read:", sf);
+    set_text_if(t_sfleg, h);
+    int x = 24 + (int)lv_text_get_width(h, (uint32_t)strlen(h), &hx_mono12, 0) + 8;
+    for (int i = 0; i < 3; i++) { lv_obj_set_x(t_sfl[i], x); x += (int)lv_text_get_width(lv_label_get_text(t_sfl[i]), (uint32_t)strlen(lv_label_get_text(t_sfl[i])), &hx_mono12, 0) + 12; }
+    if (in.beside) snprintf(h, sizeof h, "Least it did. ? = a guess. +%d right next to it (250 m): not counted.", in.beside);
+    else snprintf(h, sizeof h, "Least it did. ? = a guess (shared code). Boards within 250 m don't count.");
+    set_text_if(t_foot, h);
+    cmp_draw();
 }
 static void test_tick(void) {                     // 0.5 s: what the test is waiting for
     if (!P || T.st != T_LISTEN) return;
@@ -1371,18 +1621,15 @@ static void test_result(void) {                   // a server answer for the Tes
 }
 static void test_draw(void) { test_left(); if (t_other) olist_draw(); verdict_draw(); }
 static void mode_cb(lv_event_t *e) { kb_hide(); ohint(NULL); t_other = (intptr_t)lv_event_get_user_data(e) != 0; test_draw(); }
+static void test_close(void) { lv_obj_clean(t_mlay); lv_obj_clean(t_dlist); t_nid.set = false; }   // map lines point into the PSRAM block
 static void build_test(lv_obj_t *b) {
     lv_obj_t *l = hud_card(b, 20, 0, 384, 458, "WHICH NODE", true);
     t_mode[0] = button(l, 0, 32, 176, 46, "This console", mode_cb, (void *)0, false);
     t_mode[1] = button(l, 188, 32, 176, 46, "Another node", mode_cb, (void *)1, false);
     t_selfp = plain(l, 0, 90, 364, 346);
-    wrap(t_selfp, &hx_f16, C_SOFT, 0, 4, 364, "Sends one flood advert, then listens for who heard it and passed it on. You are asked first.");
-    t_send = button(t_selfp, 0, 80, 364, 56, LV_SYMBOL_UPLOAD " Send one advert and listen", send_cb, NULL, true);
-    t_wait = text(t_selfp, &hx_mono12, C_DIM, 0, 146, ""); one_line(t_wait, 364);
-    hud_label(t_selfp, 0, 200, "LAST TEST OF THIS NODE");
-    t_last1 = text(t_selfp, &hx_f16, C_TEXT, 0, 228, ""); one_line(t_last1, 364);
-    t_last2 = text(t_selfp, &hx_mono12, C_DIM, 0, 254, ""); one_line(t_last2, 364);
-    wrap(t_selfp, &hx_f14, C_MUTE, 0, 294, 364, "Trying a new antenna or spot? Test, change one thing, then test again.");
+    wrap(t_selfp, &hx_f14, C_SOFT, 0, 0, 364, "Sends one flood advert, then listens for who heard it and passed it on. You are asked first.");
+    t_send = button(t_selfp, 0, 62, 364, 48, LV_SYMBOL_UPLOAD " Send one advert and listen", send_cb, NULL, true);
+    t_wait = text(t_selfp, &hx_mono12, C_DIM, 0, 114, ""); one_line(t_wait, 364);
     t_othp = plain(l, 0, 90, 364, 346);
     t_field = field(t_othp, 0, 0, 250, "Name or key start", 31);
     lv_obj_add_event_cb(t_field, find_cb, LV_EVENT_READY, NULL);
@@ -1394,23 +1641,60 @@ static void build_test(lv_obj_t *b) {
     lv_obj_add_flag(t_ohint, LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_event_cb(t_field, [](lv_event_t *) { ohint(NULL); }, LV_EVENT_VALUE_CHANGED, NULL);
     lv_obj_add_flag(t_othp, LV_OBJ_FLAG_HIDDEN);
+    // compared with the last test: over both panels, not clickable itself (taps reach the list and buttons under it)
+    t_cmp = plain(l, 0, 90, 364, 346); no_click(t_cmp);
+    t_ch = hud_label(t_cmp, 0, 136, "COMPARED WITH YOUR LAST TEST");
+    static const int CX[4] = {0, 150, 216, 282}, CW[4] = {150, 66, 66, 82};
+    t_chd[0] = rtext(t_cmp, &hx_mono12, C_DIM, CX[1], 158, CW[1], "LAST");
+    t_chd[1] = rtext(t_cmp, &hx_mono12, C_DIM, CX[2], 158, CW[2], "NOW");
+    t_chd[2] = rtext(t_cmp, &hx_mono12, C_DIM, CX[3], 158, CW[3], "CHANGE");
+    static const char *const RN[4] = {"Heard directly", "Repeaters", "Observers", "Farthest"};
+    for (int r = 0; r < 4; r++) {
+        int y = CMP_ROW_Y + r * 20;
+        t_cr[r][0] = text(t_cmp, &hx_f14, C_TEXT, 0, y, RN[r]); one_line(t_cr[r][0], CW[0]);
+        t_cr[r][1] = rtext(t_cmp, &hx_mono14, C_SOFT, CX[1], y + 1, CW[1], "-");
+        t_cr[r][2] = rtext(t_cmp, &hx_mono14, C_TEXT, CX[2], y + 1, CW[2], "-");
+        t_cr[r][3] = rtext(t_cmp, &hx_mono14, C_MUTE, CX[3], y + 1, CW[3], "");
+    }
+    t_vbox = plain(t_cmp, 0, 260, 364, 42); no_click(t_vbox);
+    lv_obj_set_style_radius(t_vbox, 4, 0); lv_obj_set_style_border_width(t_vbox, 1, 0); lv_obj_set_style_bg_opa(t_vbox, LV_OPA_10, 0);
+    t_vb1 = text(t_vbox, &hx_f14, C_TEXT, 10, 3, ""); one_line(t_vb1, 344);
+    t_vb2 = text(t_vbox, &hx_mono12, C_SOFT, 10, 22, ""); one_line(t_vb2, 344);
+    t_nfield = field(t_cmp, 0, 306, 284, "What did you change? (for next test)", RX_NOTE_MAX - 1);
+    lv_obj_set_height(t_nfield, 40); lv_obj_set_style_text_font(t_nfield, &hx_f14, 0);
+    lv_obj_add_event_cb(t_nfield, note_save_cb, LV_EVENT_READY, NULL);
+    t_nsave = button(t_cmp, 290, 306, 74, 40, "Save", note_save_cb, NULL, false);
 
     lv_obj_t *v = hud_card(b, 414, 0, 590, 458, NULL, true); lv_obj_set_style_pad_all(v, 0, 0);
     t_bar = box(v, 0, 0, 6, 456, C_LINE); lv_obj_set_style_radius(t_bar, 0, 0); lv_obj_set_style_border_width(t_bar, 0, 0);
     t_vhead = text(v, &hx_mono12, C_DIM, 24, 14, ""); one_line(t_vhead, 420);
-    t_vtitle = text(v, &hx_ox32, C_TEXT, 24, 36, ""); one_line(t_vtitle, 540);
+    t_vtitle = text(v, &hx_ox32, C_TEXT, 24, 32, ""); one_line(t_vtitle, 424);
     t_stop = button(v, 454, 8, 120, 44, "Stop", [](lv_event_t *) { if (T.st == T_LISTEN) test_end(); }, NULL, false);
     for (int i = 0; i < 4; i++) {
-        int x = 24 + i * 140;
-        t_k[i] = text(v, &hx_mono12, C_DIM, x, 90, "");
-        t_kv[i] = text(v, &hx_ox24, C_TEXT, x, 108, ""); one_line(t_kv[i], 134);
-        t_kw[i] = text(v, &hx_mono12, C_MUTE, x, 140, ""); one_line(t_kw[i], 134);
+        t_tile[i] = plain(v, 24 + i * 139, 80, 132, 62); no_click(t_tile[i]);
+        lv_obj_set_style_radius(t_tile[i], 4, 0); lv_obj_set_style_border_width(t_tile[i], 1, 0); lv_obj_set_style_border_color(t_tile[i], C_LINE, 0);
+        t_k[i] = text(t_tile[i], &hx_mono12, C_DIM, 8, 5, ""); one_line(t_k[i], 118);
+        t_kv[i] = text(t_tile[i], &hx_ox24, C_TEXT, 8, 22, ""); one_line(t_kv[i], 116);
+        t_kw[i] = rtext(t_tile[i], &hx_mono12, C_MUTE, 8, 40, 116, "");
     }
-    t_tiph = hud_label(v, 24, 172, "WHAT TO TRY");
-    t_tips = wrap(v, &hx_f16, C_TEXT, 24, 196, 540, ""); lv_obj_set_height(t_tips, 100); lv_label_set_long_mode(t_tips, LV_LABEL_LONG_MODE_DOTS);
-    t_dh = hud_label(v, 24, 300, "HEARD IT DIRECTLY");
-    t_dlist = vlist(v, 24, 324, 548, 108);         // exactly three rows: a fourth scrolls, never shows half
-    t_foot = text(v, &hx_mono12, C_MUTE, 24, 436, ""); one_line(t_foot, 548);
+    t_map = plain(v, 24, COL_Y, MAP_W, MAP_H); no_click(t_map);
+    lv_obj_set_style_radius(t_map, 4, 0); lv_obj_set_style_border_width(t_map, 1, 0); lv_obj_set_style_border_color(t_map, C_LINE, 0);
+    lv_obj_set_style_bg_color(t_map, C_BG, 0); lv_obj_set_style_bg_opa(t_map, LV_OPA_50, 0);
+    t_mlay = plain(t_map, 0, 0, MAP_W, MAP_H); no_click(t_mlay);
+    text(t_map, &hx_mono12, C_DIM, 8, 6, "WHO PICKED IT UP");
+    text(t_map, &hx_mono12, C_GOOD, 8, MAP_H - 20, "direct");                   // the map's own key
+    text(t_map, &hx_mono12, C_WARN, 66, MAP_H - 20, "likely");
+    t_mleg = text(t_map, &hx_mono12, C_ACC, 124, MAP_H - 20, "further on");
+    t_dh = hud_label(v, COL_X, COL_Y, "HEARD IT DIRECTLY");
+    t_dlist = vlist(v, COL_X, COL_Y + 22, COL_W, 4 * DROW);         // whole rows only: one more scrolls, never shows half
+    t_tiph = hud_label(v, 24, 92, "WHAT TO TRY");
+    t_tipbox = vlist(v, 24, 116, 548, 290);
+    t_tips = wrap(t_tipbox, &hx_f16, C_TEXT, 0, 0, 536, "");
+    t_sfleg = text(v, &hx_mono12, C_MUTE, 24, 406, ""); one_line(t_sfleg, 340);
+    t_sfl[0] = text(v, &hx_mono12, C_GOOD, 370, 406, "10 or more");
+    t_sfl[1] = text(v, &hx_mono12, C_WARN, 460, 406, "5-10");
+    t_sfl[2] = text(v, &hx_mono12, C_BAD, 500, 406, "under 5");
+    t_foot = text(v, &hx_mono12, C_MUTE, 24, 424, ""); one_line(t_foot, 548);
 }
 
 // ---- shared by Who hears you, Sent log and Trace ----
@@ -2006,7 +2290,7 @@ static void reachpg_close(void) {
     if (g_tm) lv_timer_pause(g_tm);
     reach_set_open(false);
     // lines point into the PSRAM block: delete them (and the lists) before it goes
-    lv_obj_clean(f_layer); lv_obj_clean(f_list); lv_obj_clean(f_plist); lv_obj_clean(h_comp); lv_obj_clean(t_dlist); lv_obj_clean(t_olist);
+    lv_obj_clean(f_layer); lv_obj_clean(f_list); lv_obj_clean(f_plist); lv_obj_clean(h_comp); test_close(); lv_obj_clean(t_olist);
     for (int i = 0; i < 2; i++) lv_obj_clean(h_list[i]);
     lv_obj_clean(s_list); lv_obj_clean(tr_rows); lv_obj_clean(tr_plist);
     lv_obj_add_flag(f_pick, LV_OBJ_FLAG_HIDDEN); lv_obj_add_flag(tr_pick, LV_OBJ_FLAG_HIDDEN);

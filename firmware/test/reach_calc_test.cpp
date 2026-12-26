@@ -94,7 +94,8 @@ static void store(void) {
     for (size_t i = 0; i < n; i++) { uint8_t c[RX_TESTS_BLOB]; memcpy(c, b, n); c[i] ^= 0x10; CHECK(!rx_tests_unpack(&t, c, n) && t.n == 0, "flip byte %zu", i); }
     for (size_t m = 0; m < n; m++) CHECK(!rx_tests_unpack(&t, b, m), "short %zu", m);
     CHECK(!rx_tests_unpack(&t, NULL, n) && !rx_tests_unpack(&t, b, RX_TESTS_BLOB + 1), "null / long");
-    { uint8_t c[RX_TESTS_BLOB]; memcpy(c, b, n); c[1] = 2; rx_put32(c + n - 4, rx_fnv(c, n - 4)); CHECK(!rx_tests_unpack(&t, c, n), "other version"); }
+    { uint8_t c[RX_TESTS_BLOB]; memcpy(c, b, n); c[1] = 3; rx_put32(c + n - 4, rx_fnv(c, n - 4)); CHECK(!rx_tests_unpack(&t, c, n), "other version"); }
+    { uint8_t c[RX_TESTS_BLOB]; memcpy(c, b, n); c[1] = 1; rx_put32(c + n - 4, rx_fnv(c, n - 4)); CHECK(!rx_tests_unpack(&t, c, n), "v1 header on v2 records"); }
     { uint8_t c[RX_TESTS_BLOB]; memcpy(c, b, n); c[2] = 9; rx_put32(c + n - 4, rx_fnv(c, n - 4)); CHECK(!rx_tests_unpack(&t, c, n), "count lies"); }
     // a well-formed blob carrying bad records (checksum fixed up): those are dropped, the rest kept
     { uint8_t c[RX_TESTS_BLOB]; memcpy(c, b, n);
@@ -108,6 +109,46 @@ static void store(void) {
         if (m > 3) { c[0] = RX_TESTS_MAGIC; c[1] = RX_TESTS_VER; c[3] = 0; c[2] = (uint8_t)(rand() % 10); }
         if (m >= 8 && rand() % 2) rx_put32(c + m - 4, rx_fnv(c, m - 4));
         if (rx_tests_unpack(&t, c, m)) { CHECK(t.n <= RX_TESTS_MAX, "fuzz n"); for (int k = 0; k < t.n; k++) CHECK(rx_test_rec_ok(&t.r[k]), "fuzz rec"); } }
+    // notes: kept through a pack, cleaned when set, bad ones refused; a version 1 blob still loads with no notes
+    { rx_tests_t s2 = s; uint8_t k1[6]; memcpy(k1, s2.r[2].key, 6);
+      CHECK(rx_tests_note(&s2, k1, "  Raised antenna\x01 3 m \xC3\xA9(roof)  "), "note set");
+      CHECK(!strcmp(s2.r[2].note, "Raised antenna 3 m (roof)"), "note clean '%s'", s2.r[2].note);
+      CHECK(!rx_tests_note(&s2, k99, "x"), "note on untested node");
+      char lng[300]; memset(lng, 'n', sizeof lng - 1); lng[sizeof lng - 1] = 0; rx_tests_note(&s2, s2.r[0].key, lng);
+      CHECK(strlen(s2.r[0].note) == RX_NOTE_MAX - 1 && rx_test_rec_ok(&s2.r[0]), "note cut");
+      size_t m = rx_tests_pack(&s2, b, sizeof b); rx_tests_t t2;
+      CHECK(m && rx_tests_unpack(&t2, b, m) && !strcmp(t2.r[2].note, "Raised antenna 3 m (roof)") && t2.r[0].note[RX_NOTE_MAX - 2] == 'n', "note round trip");
+      rx_test_rec_t bn = s2.r[2]; bn.note[0] = '\t'; CHECK(!rx_test_rec_ok(&bn), "note control char");
+      bn = s2.r[2]; bn.note[0] = (char)0xC3; bn.note[1] = (char)0xA9; CHECK(!rx_test_rec_ok(&bn), "note non-ASCII");
+      bn = s2.r[2]; memset(bn.note, 'a', sizeof bn.note); CHECK(!rx_test_rec_ok(&bn), "note no NUL");
+      { uint8_t c[RX_TESTS_BLOB]; memcpy(c, b, m); c[4 + 2 * RX_TREC_BYTES + RX_TREC_V1] = 0x1B; rx_put32(c + m - 4, rx_fnv(c, m - 4));
+        CHECK(rx_tests_unpack(&t2, c, m) && t2.n == s2.n - 1 && rx_tests_find(&t2, k1) < 0, "bad note drops its record"); }
+      // version 1: same records without the note
+      uint8_t v1[4 + RX_TESTS_MAX * RX_TREC_V1 + 4]; v1[0] = RX_TESTS_MAGIC; v1[1] = 1; v1[2] = (uint8_t)s2.n; v1[3] = 0;
+      for (int i = 0; i < s2.n; i++) memcpy(v1 + 4 + i * RX_TREC_V1, b + 4 + i * RX_TREC_BYTES, RX_TREC_V1);
+      size_t L1 = 4 + (size_t)s2.n * RX_TREC_V1 + 4; rx_put32(v1 + L1 - 4, rx_fnv(v1, L1 - 4));
+      CHECK(rx_tests_unpack(&t2, v1, L1) && t2.n == s2.n && !t2.r[2].note[0] && !strcmp(t2.r[2].name, s2.r[2].name), "v1 loads");
+      CHECK(!rx_tests_unpack(&t2, v1, L1 + RX_NOTE_MAX), "v1 wrong size");
+      char o[8]; rx_note_clean(o, sizeof o, NULL); CHECK(!o[0], "clean null"); rx_note_clean(o, sizeof o, "   "); CHECK(!o[0], "clean spaces");
+      rx_note_clean(o, sizeof o, "abcdefghij"); CHECK(!strcmp(o, "abcdefg"), "clean cut '%s'", o); }
+    // compared with the last test
+    { rx_test_rec_t w = rec(1, "N", 3); w.direct = 3; w.repeats = 4; w.observers = 5; w.km_m = 32000;
+      rx_line_t l = {3, 4, 5, true, 32};
+      CHECK(rx_test_cmp(&w, &l, true) == RX_CMP_SAME, "same");
+      l.direct = 4; CHECK(rx_test_cmp(&w, &l, true) == RX_CMP_BETTER, "direct +1");
+      l.direct = 2; CHECK(rx_test_cmp(&w, &l, true) == RX_CMP_WORSE, "direct -1");
+      l.direct = 3; l.repeats = 5; CHECK(rx_test_cmp(&w, &l, true) == RX_CMP_SAME, "one repeater is noise");
+      l.repeats = 6; l.observers = 7; CHECK(rx_test_cmp(&w, &l, true) == RX_CMP_BETTER, "repeaters and observers");
+      CHECK(rx_test_cmp(&w, &l, false) == RX_CMP_SAME, "observers not compared without the server");
+      l.repeats = 4; l.observers = 5; l.km = 40; CHECK(rx_test_cmp(&w, &l, true) == RX_CMP_SAME, "farther alone");
+      l.km = 20; l.repeats = 2; CHECK(rx_test_cmp(&w, &l, true) == RX_CMP_WORSE, "shorter and fewer");
+      l.has_km = false; CHECK(rx_test_cmp(&w, &l, true) == RX_CMP_SAME, "unknown km skipped");
+      l = {5, 7, 7, true, 38}; CHECK(rx_test_cmp(&w, &l, true) == RX_CMP_BETTER, "mockup case");
+      w.direct = 9999; l = {0, 4, 5, true, 32}; CHECK(rx_test_cmp(&w, &l, true) == RX_CMP_WORSE, "big drop");
+      CHECK(rx_test_cmp(NULL, &l, true) == RX_CMP_SAME && rx_test_cmp(&w, NULL, true) == RX_CMP_SAME, "null"); }
+    // signal colour by margin over the SF's floor (SF9: -12.5 dB)
+    CHECK(rx_margin_tone(-2.5, 9) == RX_TONE_GOOD && rx_margin_tone(-2.6, 9) == RX_TONE_WARN && rx_margin_tone(-7.5, 9) == RX_TONE_WARN &&
+          rx_margin_tone(-7.6, 9) == RX_TONE_BAD && rx_margin_tone(NAN, 9) == RX_TONE_BAD && rx_margin_tone(0, 12) == RX_TONE_GOOD, "margin tone");
     // key hex
     uint8_t kk[6]; CHECK(rx_hex_key6("a1B2c3D4e5F6ffff", kk) && kk[0] == 0xA1 && kk[5] == 0xF6, "hex");
     CHECK(!rx_hex_key6("a1b2c3d4e5f", kk) && !rx_hex_key6("a1b2c3d4e5fg", kk) && !rx_hex_key6(NULL, kk), "bad hex");
