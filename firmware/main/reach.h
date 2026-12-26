@@ -115,6 +115,7 @@ int hx_get_sent(rx_sent_t *out, int max);            // newest first
 // One record per node (key prefix), newest first, at most RX_TESTS_MAX (the oldest goes). Saved in NVS as one checked
 // blob ("hxreach"/"tests", reach_calc.h rx_tests_pack). Compare BEFORE saving: a save replaces that node's record.
 #define RX_TESTS_MAX  8
+#define RX_TREC_ASKED 0x01     // rx_test_rec_t.flags
 #define RX_NOTE_MAX   40       // "what did you change" note, bytes incl. NUL: printable ASCII only (rx_note_clean)
 typedef struct {
     uint8_t key[6];            // the node's public key prefix
@@ -122,6 +123,7 @@ typedef struct {
     uint32_t t;                // unix time of the test (0 = clock unknown)
     uint16_t direct, repeats, observers;     // testLine numbers
     int32_t km_m;              // farthest, metres; -1 = unknown (no location)
+    uint8_t flags;             // RX_TREC_ASKED: the test asked the server (else only this console listened)
     char note[RX_NOTE_MAX];    // what the owner changed after this test ("" none): shown when the next test compares with it
 } rx_test_rec_t;
 #ifdef __cplusplus

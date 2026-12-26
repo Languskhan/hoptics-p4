@@ -1,6 +1,7 @@
 // Reach "Test a node": the last test of each node, kept in NVS ("hxreach"/"tests") so "better or worse than last
 // time" survives a restart. The format and every check are in reach_calc.h (host-tested); this file only loads it
-// once, keeps it in PSRAM under a small lock, and writes the whole blob (~780 bytes) after each finished test or note.
+// once, keeps it in PSRAM under a small lock, and writes the whole blob (at most RX_TESTS_BLOB = 752 bytes: 8 records
+// of 93) after each finished test or changed note.
 #include <string.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
@@ -9,6 +10,7 @@
 #include "reach.h"
 #include "reach_calc.h"
 
+static_assert(RX_TESTS_BLOB == 752, "update the size in the comment above");
 EXT_RAM_BSS_ATTR static rx_tests_t s_t;
 static uint8_t s_b[RX_TESTS_BLOB];                    // the blob under the lock: internal RAM (a flash write source), off the UI stack
 static StaticSemaphore_t s_mxb;
@@ -57,7 +59,11 @@ extern "C" bool reach_test_note(const uint8_t key6[6], const char *note) {
     if (!key6) return false;
     xSemaphoreTake(s_mx, portMAX_DELAY);
     load_locked();
-    bool ok = rx_tests_note(&s_t, key6, note ? note : "") && write_locked();
+    int i = rx_tests_find(&s_t, key6);
+    char was[RX_NOTE_MAX] = "";
+    if (i >= 0) memcpy(was, s_t.r[i].note, sizeof was);
+    bool ok = rx_tests_note(&s_t, key6, note ? note : "");
+    if (ok && strncmp(was, s_t.r[i].note, sizeof was)) ok = write_locked();   // unchanged: no flash write
     xSemaphoreGive(s_mx);
     return ok;
 }

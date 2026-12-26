@@ -142,9 +142,9 @@ static inline rx_line_t rx_test_line(const rx_test_in_t *in) {
 // ---- the test store: one record per node, newest first, packed into one checked blob ----
 typedef struct { uint8_t n; rx_test_rec_t r[RX_TESTS_MAX]; } rx_tests_t;
 #define RX_TESTS_MAGIC 0x52                  // 'R'
-#define RX_TESTS_VER   2                     // 2 added the note; a version 1 blob still loads (notes empty)
+#define RX_TESTS_VER   2                     // 2 added the note and the flags; a version 1 blob still loads (notes empty)
 #define RX_TREC_V1     (6 + 4 + 2 + 2 + 2 + 4 + RX_NAME_MAX)
-#define RX_TREC_BYTES  (RX_TREC_V1 + RX_NOTE_MAX)
+#define RX_TREC_BYTES  (RX_TREC_V1 + RX_NOTE_MAX + 1)   // + note + flags (RX_TREC_ASKED)
 #define RX_TESTS_BLOB  (4 + RX_TESTS_MAX * RX_TREC_BYTES + 4)
 static inline uint32_t rx_fnv(const uint8_t *b, size_t n) { uint32_t h = 2166136261u; for (size_t i = 0; i < n; i++) { h ^= b[i]; h *= 16777619u; } return h; }
 // Valid UTF-8 with no control characters (what clean_text / rg_text produce); a NUL ends it.
@@ -183,7 +183,7 @@ static inline bool rx_key_zero(const uint8_t k[6]) { for (int i = 0; i < 6; i++)
 // A record fit to keep: a key, a clean name, counts and distance in range (20,038 km is half way round the Earth).
 static inline bool rx_test_rec_ok(const rx_test_rec_t *r) {
     return r && !rx_key_zero(r->key) && rx_utf8_ok(r->name, sizeof r->name) && r->direct <= 9999 && r->repeats <= 9999 &&
-           r->observers <= 9999 && r->km_m >= -1 && r->km_m <= 20038000 && rx_note_ok(r->note, sizeof r->note);
+           r->observers <= 9999 && r->km_m >= -1 && r->km_m <= 20038000 && !(r->flags & ~RX_TREC_ASKED) && rx_note_ok(r->note, sizeof r->note);
 }
 static inline int rx_tests_find(const rx_tests_t *s, const uint8_t key6[6]) {
     if (!s || !key6) return -1;
@@ -219,12 +219,15 @@ static inline size_t rx_tests_pack(const rx_tests_t *s, uint8_t *out, size_t cap
         rx_put16(b + 14, r->observers); rx_put32(b + 16, (uint32_t)r->km_m);
         memset(b + 20, 0, RX_NAME_MAX); size_t k = strnlen(r->name, RX_NAME_MAX - 1); memcpy(b + 20, r->name, k);
         memset(b + RX_TREC_V1, 0, RX_NOTE_MAX); k = strnlen(r->note, RX_NOTE_MAX - 1); memcpy(b + RX_TREC_V1, r->note, k);
+        b[RX_TREC_V1 + RX_NOTE_MAX] = r->flags & RX_TREC_ASKED;
     }
     rx_put32(b, rx_fnv(out, len - 4));
     return len;
 }
 // Saved bytes are checked like anything else: exact size, magic, version, checksum, and every record (a bad or
-// repeated one is dropped). false: the blob is no good and the store is left empty.
+// repeated one is dropped; a bad note is only cleared, the test itself is still worth comparing with). false: the
+// blob is no good and the store is left empty. Version 1 had no flags: a test with observers must have asked the
+// server; one with none is taken as not asked (so its 0 is never compared as a real count).
 static inline bool rx_tests_unpack(rx_tests_t *s, const uint8_t *in, size_t len) {
     if (!s) return false;
     memset(s, 0, sizeof *s);
@@ -236,20 +239,23 @@ static inline bool rx_tests_unpack(rx_tests_t *s, const uint8_t *in, size_t len)
         rx_test_rec_t r; memset(&r, 0, sizeof r);
         memcpy(r.key, b, 6); r.t = rx_get32(b + 6); r.direct = (uint16_t)rx_get16(b + 10); r.repeats = (uint16_t)rx_get16(b + 12);
         r.observers = (uint16_t)rx_get16(b + 14); r.km_m = (int32_t)rx_get32(b + 16); memcpy(r.name, b + 20, RX_NAME_MAX);
-        if (rb == RX_TREC_BYTES) memcpy(r.note, b + RX_TREC_V1, RX_NOTE_MAX);   // checked by rx_test_rec_ok (version 1: none)
+        if (rb == RX_TREC_BYTES) { memcpy(r.note, b + RX_TREC_V1, RX_NOTE_MAX); r.flags = b[RX_TREC_V1 + RX_NOTE_MAX]; }
+        else r.flags = r.observers ? RX_TREC_ASKED : 0;
+        if (!rx_note_ok(r.note, sizeof r.note)) r.note[0] = 0;
         if (!rx_test_rec_ok(&r) || rx_tests_find(s, r.key) >= 0) continue;
         s->r[s->n++] = r;                                // saved newest first: keep the order
     }
     return true;
 }
 // A record from a test's line (name cut to fit; the caller passes a cleaned name).
-static inline void rx_test_rec_set(rx_test_rec_t *r, const uint8_t key6[6], const char *name, uint32_t t, const rx_line_t *l) {
+static inline void rx_test_rec_set(rx_test_rec_t *r, const uint8_t key6[6], const char *name, uint32_t t, const rx_line_t *l, bool asked) {
     memset(r, 0, sizeof *r); memcpy(r->key, key6, 6);
     if (name) { size_t k = strnlen(name, RX_NAME_MAX - 1); while (k && ((unsigned char)name[k] & 0xC0) == 0x80) k--; memcpy(r->name, name, k); }   // whole UTF-8 only
     r->t = t;
     r->direct = (uint16_t)(l->direct > 9999 ? 9999 : l->direct); r->repeats = (uint16_t)(l->repeats > 9999 ? 9999 : l->repeats);
     r->observers = (uint16_t)(l->observers > 9999 ? 9999 : l->observers);
     r->km_m = l->has_km ? (int32_t)(l->km > 20038 ? 20038000 : l->km * 1000) : -1;   // metres, cut down (at least)
+    r->flags = asked ? RX_TREC_ASKED : 0;
 }
 // The note on a node's newest test (typed text, cleaned here). false: that node was never tested.
 static inline bool rx_tests_note(rx_tests_t *s, const uint8_t key6[6], const char *note) {
@@ -259,17 +265,20 @@ static inline bool rx_tests_note(rx_tests_t *s, const uint8_t key6[6], const cha
     return true;
 }
 // ---- compared with the last test of the same node ----
-// Plain and a little forgiving, because two tests of the same node vary by a radio or two: a change counts when heard
-// directly moves by 1 or more (weighs 2), repeaters or observers by 2 or more (1 each; observers only when both tests
-// asked the server, obs_ok), farthest by 20% and at least 1 km (1; only when both are known). Sum >= 2: better,
-// <= -2: worse, else about the same. Returns RX_CMP_*.
-enum { RX_CMP_WORSE = -1, RX_CMP_SAME = 0, RX_CMP_BETTER = 1 };
-static inline int rx_test_cmp(const rx_test_rec_t *was, const rx_line_t *now, bool obs_ok) {
+// Plain and a little forgiving, because two tests of the same node vary by a radio or two: heard directly weighs 1 for
+// a change of 1 and 2 for 2 or more (so one radio alone never decides it), repeaters and observers 1 each for 2 or more
+// (observers only when both tests asked the server), farthest 1 for 20% and at least 1 km (only when both are known).
+// Sum >= 2: better, <= -2: worse, else about the same. A test that asked the server and one that didn't can't be
+// compared at all (the server's observers add radios this console never hears): RX_CMP_NA. Returns RX_CMP_*.
+enum { RX_CMP_WORSE = -1, RX_CMP_SAME = 0, RX_CMP_BETTER = 1, RX_CMP_NA = 2 };
+static inline int rx_test_cmp(const rx_test_rec_t *was, const rx_line_t *now, bool now_asked) {
     if (!was || !now) return RX_CMP_SAME;
+    bool asked = (was->flags & RX_TREC_ASKED) != 0;
+    if (asked != now_asked) return RX_CMP_NA;
     long d = (long)now->direct - (long)was->direct, r = (long)now->repeats - (long)was->repeats, o = (long)now->observers - (long)was->observers;
-    int s = d >= 1 ? 2 : d <= -1 ? -2 : 0;
+    int s = d >= 2 ? 2 : d <= -2 ? -2 : (int)d;
     s += r >= 2 ? 1 : r <= -2 ? -1 : 0;
-    if (obs_ok && was->observers > 0) s += o >= 2 ? 1 : o <= -2 ? -1 : 0;
+    if (asked) s += o >= 2 ? 1 : o <= -2 ? -1 : 0;
     if (now->has_km && isfinite(now->km) && now->km >= 0 && was->km_m >= 0) {
         double w = was->km_m / 1000.0, dk = now->km - w, need = fmax(1.0, 0.2 * w);
         s += dk >= need ? 1 : dk <= -need ? -1 : 0;

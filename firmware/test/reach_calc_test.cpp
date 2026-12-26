@@ -62,7 +62,7 @@ static void distances(void) {
 
 static rx_test_rec_t rec(uint8_t k, const char *name, unsigned d) {
     uint8_t key[6] = {k, 2, 3, 4, 5, 6}; rx_line_t l = {d, d + 1, d + 2, true, 1.5 * d};
-    rx_test_rec_t r; rx_test_rec_set(&r, key, name, 1766600000u + k, &l); return r;
+    rx_test_rec_t r; rx_test_rec_set(&r, key, name, 1766600000u + k, &l, k % 2); return r;
 }
 static void store(void) {
     rx_tests_t s = {};
@@ -78,14 +78,16 @@ static void store(void) {
     bad = rec(1, "x", 1); memset(bad.name, 'a', sizeof bad.name); CHECK(!rx_tests_put(&s, &bad), "no NUL");
     bad = rec(1, "x", 1); bad.name[0] = (char)0xC0; bad.name[1] = (char)0x80; bad.name[2] = 0; CHECK(!rx_tests_put(&s, &bad), "overlong");
     bad = rec(1, "x", 1); bad.km_m = -2; CHECK(!rx_tests_put(&s, &bad), "km");
+    bad = rec(1, "x", 1); bad.flags = 0x02; CHECK(!rx_tests_put(&s, &bad), "unknown flag");
+    CHECK(rec(1, "x", 1).flags == RX_TREC_ASKED && rec(2, "x", 1).flags == 0, "asked flag set");
     CHECK(!rx_tests_put(&s, NULL) && !rx_tests_put(NULL, &r), "null");
     // name cut on a whole character
     uint8_t key[6] = {1, 1, 1, 1, 1, 1}; rx_line_t l = {1, 2, 3, false, 0}; rx_test_rec_t u;
-    rx_test_rec_set(&u, key, "abcdefghijklmnopqrstuvwxyz1234\xC3\xA9zz", 0, &l);
+    rx_test_rec_set(&u, key, "abcdefghijklmnopqrstuvwxyz1234\xC3\xA9zz", 0, &l, true);
     CHECK(strlen(u.name) == 30 && rx_utf8_ok(u.name, sizeof u.name) && u.km_m == -1, "utf8 cut '%s'", u.name);
     // pack / unpack round trip
     uint8_t b[RX_TESTS_BLOB + 8]; size_t n = rx_tests_pack(&s, b, sizeof b);
-    CHECK(n == RX_TESTS_BLOB, "blob size %zu", n);
+    CHECK(n == RX_TESTS_BLOB && n == 752, "blob size %zu", n);
     CHECK(rx_tests_pack(&s, b, n - 1) == 0, "no room");
     rx_tests_t t; CHECK(rx_tests_unpack(&t, b, n) && t.n == s.n && !memcmp(&t.r, &s.r, sizeof s.r), "round trip");
     rx_tests_t e = {}; size_t ne = rx_tests_pack(&e, b + 0, sizeof b); CHECK(ne == 8 && rx_tests_unpack(&t, b, ne) && t.n == 0, "empty");
@@ -104,7 +106,9 @@ static void store(void) {
       memset(c + 4 + 3 * RX_TREC_BYTES + 20, 'A', RX_NAME_MAX);      // record 3: name with no end
       rx_put32(c + 4 + 4 * RX_TREC_BYTES + 16, 0x80000000u);         // record 4: distance out of range
       rx_put32(c + n - 4, rx_fnv(c, n - 4));
-      CHECK(rx_tests_unpack(&t, c, n) && t.n == 4 && !memcmp(t.r[0].key, s.r[1].key, 6) && !memcmp(t.r[1].key, s.r[5].key, 6), "bad records dropped: n %d", t.n); }
+      c[4 + 6 * RX_TREC_BYTES + RX_TREC_V1 + RX_NOTE_MAX] = 0x81;    // record 6: unknown flag bits
+      rx_put32(c + n - 4, rx_fnv(c, n - 4));
+      CHECK(rx_tests_unpack(&t, c, n) && t.n == 3 && !memcmp(t.r[0].key, s.r[1].key, 6) && !memcmp(t.r[1].key, s.r[5].key, 6), "bad records dropped: n %d", t.n); }
     srand(7); for (int i = 0; i < 200000; i++) { uint8_t c[RX_TESTS_BLOB]; size_t m = (size_t)rand() % (RX_TESTS_BLOB + 1); for (size_t j = 0; j < m; j++) c[j] = (uint8_t)rand();
         if (m > 3) { c[0] = RX_TESTS_MAGIC; c[1] = RX_TESTS_VER; c[3] = 0; c[2] = (uint8_t)(rand() % 10); }
         if (m >= 8 && rand() % 2) rx_put32(c + m - 4, rx_fnv(c, m - 4));
@@ -122,12 +126,20 @@ static void store(void) {
       bn = s2.r[2]; bn.note[0] = (char)0xC3; bn.note[1] = (char)0xA9; CHECK(!rx_test_rec_ok(&bn), "note non-ASCII");
       bn = s2.r[2]; memset(bn.note, 'a', sizeof bn.note); CHECK(!rx_test_rec_ok(&bn), "note no NUL");
       { uint8_t c[RX_TESTS_BLOB]; memcpy(c, b, m); c[4 + 2 * RX_TREC_BYTES + RX_TREC_V1] = 0x1B; rx_put32(c + m - 4, rx_fnv(c, m - 4));
-        CHECK(rx_tests_unpack(&t2, c, m) && t2.n == s2.n - 1 && rx_tests_find(&t2, k1) < 0, "bad note drops its record"); }
+        int i1 = rx_tests_unpack(&t2, c, m) ? rx_tests_find(&t2, k1) : -1;
+        CHECK(t2.n == s2.n && i1 >= 0 && !t2.r[i1].note[0] && t2.r[i1].direct == s2.r[2].direct, "bad note cleared, its test kept"); }
+      { uint8_t c[RX_TESTS_BLOB]; memcpy(c, b, m); memset(c + 4 + 2 * RX_TREC_BYTES + RX_TREC_V1, 'z', RX_NOTE_MAX); rx_put32(c + m - 4, rx_fnv(c, m - 4));
+        int i1 = rx_tests_unpack(&t2, c, m) ? rx_tests_find(&t2, k1) : -1;
+        CHECK(t2.n == s2.n && i1 >= 0 && !t2.r[i1].note[0], "note with no end cleared"); }
+      CHECK(t2.r[0].flags == s2.r[0].flags && t2.r[1].flags == s2.r[1].flags && s2.r[0].flags != s2.r[1].flags, "flags round trip");
       // version 1: same records without the note
       uint8_t v1[4 + RX_TESTS_MAX * RX_TREC_V1 + 4]; v1[0] = RX_TESTS_MAGIC; v1[1] = 1; v1[2] = (uint8_t)s2.n; v1[3] = 0;
       for (int i = 0; i < s2.n; i++) memcpy(v1 + 4 + i * RX_TREC_V1, b + 4 + i * RX_TREC_BYTES, RX_TREC_V1);
       size_t L1 = 4 + (size_t)s2.n * RX_TREC_V1 + 4; rx_put32(v1 + L1 - 4, rx_fnv(v1, L1 - 4));
       CHECK(rx_tests_unpack(&t2, v1, L1) && t2.n == s2.n && !t2.r[2].note[0] && !strcmp(t2.r[2].name, s2.r[2].name), "v1 loads");
+      CHECK(t2.r[2].flags == RX_TREC_ASKED, "v1 with observers: asked");
+      rx_put16(v1 + 4 + 2 * RX_TREC_V1 + 14, 0); rx_put32(v1 + L1 - 4, rx_fnv(v1, L1 - 4));
+      CHECK(rx_tests_unpack(&t2, v1, L1) && t2.r[2].flags == 0, "v1 with no observers: not asked");
       CHECK(!rx_tests_unpack(&t2, v1, L1 + RX_NOTE_MAX), "v1 wrong size");
       char o[8]; rx_note_clean(o, sizeof o, NULL); CHECK(!o[0], "clean null"); rx_note_clean(o, sizeof o, "   "); CHECK(!o[0], "clean spaces");
       rx_note_clean(o, sizeof o, "abcdefghij"); CHECK(!strcmp(o, "abcdefg"), "clean cut '%s'", o); }
@@ -135,11 +147,19 @@ static void store(void) {
     { rx_test_rec_t w = rec(1, "N", 3); w.direct = 3; w.repeats = 4; w.observers = 5; w.km_m = 32000;
       rx_line_t l = {3, 4, 5, true, 32};
       CHECK(rx_test_cmp(&w, &l, true) == RX_CMP_SAME, "same");
-      l.direct = 4; CHECK(rx_test_cmp(&w, &l, true) == RX_CMP_BETTER, "direct +1");
-      l.direct = 2; CHECK(rx_test_cmp(&w, &l, true) == RX_CMP_WORSE, "direct -1");
+      l.direct = 4; CHECK(rx_test_cmp(&w, &l, true) == RX_CMP_SAME, "direct +1 alone: a radio or two");
+      l.direct = 2; CHECK(rx_test_cmp(&w, &l, true) == RX_CMP_SAME, "direct -1 alone");
+      l.direct = 5; CHECK(rx_test_cmp(&w, &l, true) == RX_CMP_BETTER, "direct +2");
+      l.direct = 1; CHECK(rx_test_cmp(&w, &l, true) == RX_CMP_WORSE, "direct -2");
+      l.direct = 4; l.repeats = 6; CHECK(rx_test_cmp(&w, &l, true) == RX_CMP_BETTER, "direct +1 and repeaters +2");
       l.direct = 3; l.repeats = 5; CHECK(rx_test_cmp(&w, &l, true) == RX_CMP_SAME, "one repeater is noise");
       l.repeats = 6; l.observers = 7; CHECK(rx_test_cmp(&w, &l, true) == RX_CMP_BETTER, "repeaters and observers");
-      CHECK(rx_test_cmp(&w, &l, false) == RX_CMP_SAME, "observers not compared without the server");
+      CHECK(rx_test_cmp(&w, &l, false) == RX_CMP_NA, "asked and not asked: can't compare");
+      w.flags = 0; CHECK(rx_test_cmp(&w, &l, true) == RX_CMP_NA, "not asked and asked: can't compare");
+      CHECK(rx_test_cmp(&w, &l, false) == RX_CMP_SAME, "neither asked: observers skipped");
+      w.flags = RX_TREC_ASKED; w.observers = 0; l.repeats = 4; l.observers = 3; l.km = 40;
+      CHECK(rx_test_cmp(&w, &l, true) == RX_CMP_BETTER, "observers from 0 count when both asked");
+      w.observers = 5; l.observers = 5;
       l.repeats = 4; l.observers = 5; l.km = 40; CHECK(rx_test_cmp(&w, &l, true) == RX_CMP_SAME, "farther alone");
       l.km = 20; l.repeats = 2; CHECK(rx_test_cmp(&w, &l, true) == RX_CMP_WORSE, "shorter and fewer");
       l.has_km = false; CHECK(rx_test_cmp(&w, &l, true) == RX_CMP_SAME, "unknown km skipped");
