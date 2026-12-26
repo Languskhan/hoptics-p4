@@ -199,6 +199,9 @@ static bool run_line(char *line, int ln) {
     } else if (!strcmp(cmd, "reachfollow")) {                        // "Follow in Reach" for the N-th newest packet
         const hx_pkt_t *p = sim_packet(atoi(rest)); if (!p) { printf("ERROR line %d: no packet %s\n", ln, rest); return false; }
         hx_pkt_t cp = *p; reachpg_follow_pkt(&cp); run_ms(400);
+    } else if (!strcmp(cmd, "heardadv") && sscanf(rest, "%255s %d %255s", a1, &x, a2) >= 2) {   // heardadv NAME HOPS [other]
+        int i = sim_contact_find(a1); if (i < 0) { printf("ERROR line %d: no contact '%s'\n", ln, a1); return false; }
+        sim_heard_advert(i, x, !strcmp(a2, "other")); run_ms(600);
     } else if (!strcmp(cmd, "nearby")) { ui_discover_open(); run_ms(400);
     } else if (!strcmp(cmd, "confirm")) {
         confirm("Restart now?", "The console restarts to apply the new theme. Messages and contacts are kept.", "Restart", sim_confirm_yes); run_ms(400);

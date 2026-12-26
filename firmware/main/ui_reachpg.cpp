@@ -23,6 +23,7 @@
 #define TEST_AFTER_MS 45000u                      // then this long after the first one (Scope: TEST_AFTER)
 #define TEST_POLL_MS 10000u                       // ask the server about this often while a test listens
 #define TRACE_ROUTE_MAX 6
+#define HERE_UNSURE 0xFF                          // Test: heard here, but not which copy (hops unknown: not counted as direct)
 
 typedef struct { bool ok; double la, lo; } pt_t;
 // Everything big lives here, in PSRAM, only while the page is open.
@@ -993,7 +994,7 @@ static void verdict_draw(void) {
         strncat(nm, " (picked it up)", sizeof nm - strlen(nm) - 1);
         y = drow(y, cd, g ? C_SOFT : C_ACC, nm, T.s.by[i].snr4 != -128, T.s.by[i].snr4 / 4.0f);
     }
-    if (T.heard_here) y = drow(y, "YOU", C_MINE, T.here_hops ? "This console (through repeaters)" : "This console", !T.here_hops, T.here_snr);
+    if (T.heard_here) y = drow(y, "YOU", C_MINE, !T.here_hops ? "This console" : T.here_hops == HERE_UNSURE ? "This console (heard it)" : "This console (through repeaters)", !T.here_hops, T.here_snr);
     if (!y) text(t_dlist, &hx_f14, C_MUTE, 0, 6, run ? "Nobody yet." : "Nobody we can name heard it directly.");
     // Long advice (four tips for "Nobody heard it") gets the room it needs; the list below gives way, down to one
     // whole row that scrolls, so a tip is never cut mid-sentence while the card has empty space.
@@ -1021,9 +1022,19 @@ static void test_tick(void) {                     // 0.5 s: what the test is wai
     if (!T.self && !T.heard_here) {               // its advert heard here too (a contact's last-heard moves on an advert)
         const hx_contact_t *c = contact_by6(T.key6);
         if (c && T.heard0 && c->last_heard > T.heard0) {
-            T.heard_here = true; T.here_snr = NAN; T.here_hops = 1;
+            T.heard_here = true; T.here_snr = NAN; T.here_hops = HERE_UNSURE;
+            // its copy in the packet log: the log doesn't say whose an advert is, so only its own hash, or the one
+            // advert of the last 20 s when its hash isn't known yet (another node's advert there: unsure, not counted).
+            // Its repeats share the hash: the copy with the fewest hops is the one heard straight from it, if any.
             P->npk = hx_get_packets(P->pk, HX_PKT_HIST);
-            for (int i = 0; i < P->npk; i++) if (!P->pk[i].tx && P->pk[i].ptype == 4 && now - P->pk[i].t_ms < 20000) { T.here_snr = P->pk[i].snr; T.here_hops = P->pk[i].hops; break; }
+            int b = -1; bool mixed = false;
+            for (int i = 0; i < P->npk && i < HX_PKT_HIST && !mixed; i++) {
+                const hx_pkt_t *p = &P->pk[i];
+                if (p->tx || p->ptype != 4 || now - p->t_ms >= 20000 || (T.have_hash && memcmp(p->hash, T.hash, 8))) continue;
+                if (b >= 0 && memcmp(p->hash, P->pk[b].hash, 8)) mixed = true;
+                else if (b < 0 || p->hops < P->pk[b].hops) b = i;
+            }
+            if (b >= 0 && !mixed) { T.here_snr = P->pk[b].snr; T.here_hops = P->pk[b].hops; }
             if (T.local_only) T.t_end = now + 5000;
         }
     }

@@ -71,6 +71,7 @@ One command per line, `#` starts a comment. Simulated time only moves when a com
 | `reachpg N`, `reachfollow N` | open Reach on tab N (0..4) / "Follow in Reach" for the N-th newest packet |
 | `set rx N`, `set rxsent N`, `set rxlate MS` | Reach's server side (modes in `src/sim_reach.cpp`), its sent log, and `rxlate`: the server and Wi-Fi known only MS after open, as if only the Region feed task set them (then Wi-Fi follows `set wifi`) |
 | `expect_asks KIND LO HI`, `rxbump` | Reach server asks of an `RX_Q_*` kind since the last check / bump the result's seq with nothing new |
+| `heardadv NAME HOPS [other]` | a contact's advert heard just now (its last heard moves; HOPS > 0 adds a repeat of it, `other` another node's advert); while any is there the generated adverts leave the packet log |
 | `inspect X Y` | print every visible object under X,Y with its size and text (layout debugging) |
 | `expect_page NAME`, `expect_toast TEXT`, `expect_tap click\|noclick`, `expect_backlight PCT`, `expect_clicks N` | checks (PASS/FAIL) |
 | `expect_text TEXT`, `expect_no_text TEXT` | a visible label on the screen or the top layer contains TEXT (or none does) |
