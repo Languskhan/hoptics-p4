@@ -234,7 +234,8 @@ const HxReach = (() => {
 
     // one lookup at a time: the radio has one connection for them
     let line = Promise.resolve();
-    const ask = (...q) => { const run = () => (open ? A.ask(...q) : Promise.reject(new Error('Closed.'))), p = line.then(run, run); line = p.catch(() => {}); return p; };
+    const askIf = (ok, ...q) => { const run = () => (open && ok() ? A.ask(...q) : Promise.reject(new Error('Closed.'))), p = line.then(run, run); line = p.catch(() => {}); return p; };
+    const ask = (...q) => askIf(() => true, ...q);
 
     // this radio's packets, with full route codes and hash read from the bytes
     async function bytes(p) {
@@ -256,31 +257,31 @@ const HxReach = (() => {
       if (own.length && (!p?.list.length || p.n > p.list.length)) return { list: own, sure: !p && own.length === 1 && code.length > 2 };
       return { list: p?.list || [], sure: false };
     };
-    async function learn(codes) {
+    async function learn(codes, ok) {
       const want = [...new Set(codes)].filter((c) => !places.has(c)).slice(0, 120);
       for (let i = 0; i < want.length; i += 60) {
-        const part = want.slice(i, i + 60), got = parsePlaces(await ask('hops', part.join(',')));
+        const part = want.slice(i, i + 60), got = parsePlaces(await askIf(ok, 'hops', part.join(',')));
         for (const c of part) places.set(c, got.get(c) || { sure: false, n: 0, list: [] });
       }
       while (places.size > 3000) places.delete(places.keys().next().value);
     }
-    async function learnObservers() {
-      if (observers && observersFor === A.server()) return;
+    const knowObservers = () => observers && observersFor === A.server();
+    async function learnObservers(ok) {   // without it the observers only lack a place: the next packet tries again
       const s = A.server();
-      try { observers = parseObservers(await ask('observers', '')); } catch { observers = new Map(); }
-      observersFor = s;
+      try { observers = parseObservers(await askIf(ok, 'observers', '')); observersFor = s; } catch (e) { if (!ok()) throw e; }
     }
-    // everything the server knows about one packet; null when it hasn't seen it
-    async function lookup(hash) {
+    // everything the server knows about one packet; null when it hasn't seen it. ok: still wanted; early(pk): it can be
+    // drawn, though its observers have no place yet
+    async function lookup(hash, ok = () => true, early = null) {
       const was = pks.get(hash);
       if (was && Date.now() - was.when < 60000) return was.pk;
-      const info = parsePacket(await ask('packet', hash), hash);
+      const info = parsePacket(await askIf(ok, 'packet', hash), hash);
       if (!info) return null;
-      const reports = parseReports(await ask('traces', hash));
+      const reports = parseReports(await askIf(ok, 'traces', hash));
       if (!info.flood) for (const r of reports) r.p = [];
-      await learn(reports.flatMap((r) => r.p));
-      await learnObservers();
+      await learn(reports.flatMap((r) => r.p), ok);
       const pk = { ...info, reports };
+      if (!knowObservers()) { early?.(pk); await learnObservers(ok); }
       pks.set(hash, { pk, when: Date.now() });
       if (pks.size > 30) pks.delete(pks.keys().next().value);
       return pk;
@@ -406,7 +407,7 @@ const HxReach = (() => {
         if (!A.server()) return put(null, 'No server is set, so this shows only what this radio heard. A server adds the full trip.');
         if (local.length) put(null, `Asking ${A.server()} for the rest of the trip. Until it answers, this is only what this radio heard.`);
         else view.replaceChildren(head('Looking it up…'), el('p', { class: 'mu', text: `Asking ${A.server()}. A busy server can take a while.` }));
-        try { const pk = await lookup(hash); put(pk, pk ? pk.flood ? '' : 'This packet was sent along a set route, so it doesn\'t list who carried it. Only its observers are shown.' : 'The server hasn\'t seen this packet, so this shows only what this radio heard.'); } catch (e) { put(null, `The server didn't help: ${e.message} This shows only what this radio heard.`); }
+        try { const pk = await lookup(hash, ok, (p) => put(p, 'Placing the observers…')); put(pk, pk ? pk.flood ? '' : 'This packet was sent along a set route, so it doesn\'t list who carried it. Only its observers are shown.' : 'The server hasn\'t seen this packet, so this shows only what this radio heard.'); } catch (e) { put(null, `The server didn't help: ${e.message} This shows only what this radio heard.`); }
       };
       const fill = async () => {
         rowsBox.replaceChildren(el('p', { class: 'mu', text: 'Reading packets from the radio…' }));
@@ -465,7 +466,7 @@ const HxReach = (() => {
             bar.style.width = `${Math.min(100, (s / end) * 100)}%`;
             if (s >= end) break;
             for (const p of A.packets().filter((x) => x.type === 4 && x.at >= from && (self ? x.tx : !x.tx))) { const r = await bytes(p); if (!r) continue; if (self) hash = r.hash; else if (hash === r.hash) { if (!r.path.length) near = { snr: p.snr, hops: 0 }; else near = near || { snr: p.snr, hops: r.path.length }; } }
-            if (srv) try { if (!hash) hash = parseAdverts(await ask('adverts', target.key), target.key).find((h) => !old.has(h)) || ''; if (hash) { pks.delete(hash); const got = await lookup(hash); if (got?.reports.length) { pk = got; first = first || s; } } } catch (e) { say.textContent = `${e.message} Still trying.`; await wait(4000); continue; }
+            if (srv) try { if (!hash) hash = parseAdverts(await ask('adverts', target.key), target.key).find((h) => !old.has(h)) || ''; if (hash) { pks.delete(hash); const got = await lookup(hash, ok); if (got?.reports.length) { pk = got; first = first || s; } } } catch (e) { say.textContent = `${e.message} Still trying.`; await wait(4000); continue; }
             if (hash) local = await localReports(hash.slice(0, 8));
             if (!ok()) return;
             say.textContent = `${hash ? 'Its advert is out' : 'Listening'}. ${plural(pk?.reports.length || 0, 'report')} so far${local.length && self ? `, ${plural(local.length, 'echo')} heard here` : ''}. ${Math.max(0, Math.round(end - s))} s left.`;
