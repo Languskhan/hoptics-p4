@@ -142,8 +142,9 @@ static inline rx_line_t rx_test_line(const rx_test_in_t *in) {
 // ---- the test store: one record per node, newest first, packed into one checked blob ----
 typedef struct { uint8_t n; rx_test_rec_t r[RX_TESTS_MAX]; } rx_tests_t;
 #define RX_TESTS_MAGIC 0x52                  // 'R'
-#define RX_TESTS_VER   1
-#define RX_TREC_BYTES  (6 + 4 + 2 + 2 + 2 + 4 + RX_NAME_MAX)
+#define RX_TESTS_VER   2                     // 2 added the note; a version 1 blob still loads (notes empty)
+#define RX_TREC_V1     (6 + 4 + 2 + 2 + 2 + 4 + RX_NAME_MAX)
+#define RX_TREC_BYTES  (RX_TREC_V1 + RX_NOTE_MAX)
 #define RX_TESTS_BLOB  (4 + RX_TESTS_MAX * RX_TREC_BYTES + 4)
 static inline uint32_t rx_fnv(const uint8_t *b, size_t n) { uint32_t h = 2166136261u; for (size_t i = 0; i < n; i++) { h ^= b[i]; h *= 16777619u; } return h; }
 // Valid UTF-8 with no control characters (what clean_text / rg_text produce); a NUL ends it.
@@ -161,11 +162,28 @@ static inline bool rx_utf8_ok(const char *s, size_t cap) {
     }
     return i < cap;                                    // NUL inside the buffer
 }
+// A note: printable ASCII only (no control characters, no UTF-8 the fonts may lack), a NUL inside the buffer.
+static inline bool rx_note_ok(const char *s, size_t cap) {
+    for (size_t i = 0; i < cap; i++) { unsigned char c = (unsigned char)s[i]; if (!c) return true; if (c < 0x20 || c > 0x7E) return false; }
+    return false;
+}
+// Typed text -> a note: printable ASCII kept (anything else dropped), no leading or trailing spaces, cut to fit.
+static inline void rx_note_clean(char *out, size_t cap, const char *in) {
+    if (!out || !cap) return;
+    size_t k = 0;
+    for (size_t i = 0; in && in[i] && i < 256 && k + 1 < cap; i++) {
+        unsigned char c = (unsigned char)in[i];
+        if (c < 0x20 || c > 0x7E || (c == ' ' && !k)) continue;
+        out[k++] = (char)c;
+    }
+    while (k && out[k - 1] == ' ') k--;
+    out[k] = 0;
+}
 static inline bool rx_key_zero(const uint8_t k[6]) { for (int i = 0; i < 6; i++) if (k[i]) return false; return true; }
 // A record fit to keep: a key, a clean name, counts and distance in range (20,038 km is half way round the Earth).
 static inline bool rx_test_rec_ok(const rx_test_rec_t *r) {
     return r && !rx_key_zero(r->key) && rx_utf8_ok(r->name, sizeof r->name) && r->direct <= 9999 && r->repeats <= 9999 &&
-           r->observers <= 9999 && r->km_m >= -1 && r->km_m <= 20038000;
+           r->observers <= 9999 && r->km_m >= -1 && r->km_m <= 20038000 && rx_note_ok(r->note, sizeof r->note);
 }
 static inline int rx_tests_find(const rx_tests_t *s, const uint8_t key6[6]) {
     if (!s || !key6) return -1;
@@ -200,6 +218,7 @@ static inline size_t rx_tests_pack(const rx_tests_t *s, uint8_t *out, size_t cap
         memcpy(b, r->key, 6); rx_put32(b + 6, r->t); rx_put16(b + 10, r->direct); rx_put16(b + 12, r->repeats);
         rx_put16(b + 14, r->observers); rx_put32(b + 16, (uint32_t)r->km_m);
         memset(b + 20, 0, RX_NAME_MAX); size_t k = strnlen(r->name, RX_NAME_MAX - 1); memcpy(b + 20, r->name, k);
+        memset(b + RX_TREC_V1, 0, RX_NOTE_MAX); k = strnlen(r->note, RX_NOTE_MAX - 1); memcpy(b + RX_TREC_V1, r->note, k);
     }
     rx_put32(b, rx_fnv(out, len - 4));
     return len;
@@ -209,14 +228,15 @@ static inline size_t rx_tests_pack(const rx_tests_t *s, uint8_t *out, size_t cap
 static inline bool rx_tests_unpack(rx_tests_t *s, const uint8_t *in, size_t len) {
     if (!s) return false;
     memset(s, 0, sizeof *s);
-    if (!in || len < 8 || len > RX_TESTS_BLOB || in[0] != RX_TESTS_MAGIC || in[1] != RX_TESTS_VER || in[3] != 0) return false;
-    int n = in[2];
-    if (n > RX_TESTS_MAX || len != 4 + (size_t)n * RX_TREC_BYTES + 4 || rx_get32(in + len - 4) != rx_fnv(in, len - 4)) return false;
+    if (!in || len < 8 || len > RX_TESTS_BLOB || in[0] != RX_TESTS_MAGIC || (in[1] != 1 && in[1] != RX_TESTS_VER) || in[3] != 0) return false;
+    int n = in[2]; size_t rb = in[1] == 1 ? RX_TREC_V1 : RX_TREC_BYTES;
+    if (n > RX_TESTS_MAX || len != 4 + (size_t)n * rb + 4 || rx_get32(in + len - 4) != rx_fnv(in, len - 4)) return false;
     const uint8_t *b = in + 4;
-    for (int i = 0; i < n; i++, b += RX_TREC_BYTES) {
+    for (int i = 0; i < n; i++, b += rb) {
         rx_test_rec_t r; memset(&r, 0, sizeof r);
         memcpy(r.key, b, 6); r.t = rx_get32(b + 6); r.direct = (uint16_t)rx_get16(b + 10); r.repeats = (uint16_t)rx_get16(b + 12);
         r.observers = (uint16_t)rx_get16(b + 14); r.km_m = (int32_t)rx_get32(b + 16); memcpy(r.name, b + 20, RX_NAME_MAX);
+        if (rb == RX_TREC_BYTES) memcpy(r.note, b + RX_TREC_V1, RX_NOTE_MAX);   // checked by rx_test_rec_ok (version 1: none)
         if (!rx_test_rec_ok(&r) || rx_tests_find(s, r.key) >= 0) continue;
         s->r[s->n++] = r;                                // saved newest first: keep the order
     }
@@ -231,6 +251,38 @@ static inline void rx_test_rec_set(rx_test_rec_t *r, const uint8_t key6[6], cons
     r->observers = (uint16_t)(l->observers > 9999 ? 9999 : l->observers);
     r->km_m = l->has_km ? (int32_t)(l->km > 20038 ? 20038000 : l->km * 1000) : -1;   // metres, cut down (at least)
 }
+// The note on a node's newest test (typed text, cleaned here). false: that node was never tested.
+static inline bool rx_tests_note(rx_tests_t *s, const uint8_t key6[6], const char *note) {
+    int i = rx_tests_find(s, key6);
+    if (i < 0) return false;
+    rx_note_clean(s->r[i].note, sizeof s->r[i].note, note);
+    return true;
+}
+// ---- compared with the last test of the same node ----
+// Plain and a little forgiving, because two tests of the same node vary by a radio or two: a change counts when heard
+// directly moves by 1 or more (weighs 2), repeaters or observers by 2 or more (1 each; observers only when both tests
+// asked the server, obs_ok), farthest by 20% and at least 1 km (1; only when both are known). Sum >= 2: better,
+// <= -2: worse, else about the same. Returns RX_CMP_*.
+enum { RX_CMP_WORSE = -1, RX_CMP_SAME = 0, RX_CMP_BETTER = 1 };
+static inline int rx_test_cmp(const rx_test_rec_t *was, const rx_line_t *now, bool obs_ok) {
+    if (!was || !now) return RX_CMP_SAME;
+    long d = (long)now->direct - (long)was->direct, r = (long)now->repeats - (long)was->repeats, o = (long)now->observers - (long)was->observers;
+    int s = d >= 1 ? 2 : d <= -1 ? -2 : 0;
+    s += r >= 2 ? 1 : r <= -2 ? -1 : 0;
+    if (obs_ok && was->observers > 0) s += o >= 2 ? 1 : o <= -2 ? -1 : 0;
+    if (now->has_km && isfinite(now->km) && now->km >= 0 && was->km_m >= 0) {
+        double w = was->km_m / 1000.0, dk = now->km - w, need = fmax(1.0, 0.2 * w);
+        s += dk >= need ? 1 : dk <= -need ? -1 : 0;
+    }
+    return s >= 2 ? RX_CMP_BETTER : s <= -2 ? RX_CMP_WORSE : RX_CMP_SAME;
+}
+// Signal colour for a received SNR at a spreading factor, by its margin over the weakest SNR that SF can read
+// (rx_snr_limit): RX_TONE_GOOD 10 dB or more, RX_TONE_WARN 5 to 10, RX_TONE_BAD under 5 (Scope's README).
+static inline int rx_margin_tone(double snr, int sf) {
+    double m = snr - rx_snr_limit(sf);
+    return !isfinite(m) ? RX_TONE_BAD : m >= 10 ? RX_TONE_GOOD : m >= 5 ? RX_TONE_WARN : RX_TONE_BAD;
+}
+
 // 12 hex digits (CoreScope's key, any case) -> 6-byte prefix. false: not hex.
 static inline bool rx_hex_key6(const char *hex, uint8_t out[6]) {
     if (!hex) return false;
