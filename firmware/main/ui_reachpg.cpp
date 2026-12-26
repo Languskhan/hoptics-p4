@@ -1102,6 +1102,7 @@ static void build_test(lv_obj_t *b) {
 static lv_obj_t *h_list[2], *h_note[2], *h_comp, *h_foot, *h_ask;
 static uint32_t h_disc_seq = (uint32_t)-1, h_asked_ms;
 static bool h_asked_links, h_links_answered;     // answered: the server replied to our links ask (links or an error)
+static char h_links_err[72];                     // its error, kept so another tab's ask never hides why there are no links
 static void hrow(lv_obj_t *p, int y, const char *name, const char *sub, const char *val, lv_color_t vc) {
     lv_obj_t *r = row(p, y, 262); lv_obj_set_height(r, 52);
     ctext(r, &hx_f16, C_TEXT, 0, 4, 196, name);
@@ -1228,7 +1229,7 @@ static void hears_draw(void) {
     else if (mine_error(2)) { char e[120]; err_txt(e, sizeof e); snprintf(f, sizeof f, "Links: %s. %s", e, ASKN); }
     else if (P->links_ok && !P->links.known) snprintf(f, sizeof f, "This console's path code isn't unique on %s, so its links can't be told apart from another node's.", P->res.host);
     else if (P->links_ok) snprintf(f, sizeof f, "Links from the last %u day%s, from the server%s. %s", P->links.days, P->links.days == 1 ? "" : "s", P->links.partial ? " (busy node: a partial count)" : "", ASKN);
-    else if (h_links_answered && !mine_busy(2)) snprintf(f, sizeof f, "Links: tap Who hears you to ask again. %s", ASKN);   // failed, then another tab's ask
+    else if (h_links_answered && !mine_busy(2)) snprintf(f, sizeof f, "Links: %s. %s", h_links_err[0] ? h_links_err : "That didn't work", ASKN);   // failed, then another tab's ask
     else snprintf(f, sizeof f, "Asking %s for links... %s", P->res.host, ASKN);
     set_text_if(h_foot, f);
 }
@@ -1260,7 +1261,7 @@ static void hears_tick(void) {
 static void hears_show(bool opening) {
     if (links_due(opening)) {
         uint8_t k[32]; my_key(k); hexs(g_ask_key, sizeof g_ask_key, k, 32);
-        h_asked_links = true; h_links_answered = false; ask(2, RX_Q_LINKS);
+        h_asked_links = true; h_links_answered = false; h_links_err[0] = 0; ask(2, RX_Q_LINKS);
     }
     hears_draw();
 }
@@ -1530,7 +1531,10 @@ static void poll_cb(lv_timer_t *) {
         if (r->state == RX_ST_DONE && r->kind == RX_Q_PACKET && F.on && !memcmp(r->pk.hash, F.hash, 8)) {
             P->fol = r->pk; drop_me(&P->fol); F.got = true; F.nf = !P->fol.nh && !P->fol.nr; g_dirty[0] = true;
         } else if (g_owner == 0) g_dirty[0] = true;
-        if (g_owner == 2 && !g_want && r->kind == RX_Q_LINKS && (r->state == RX_ST_DONE || r->state == RX_ST_ERROR)) h_links_answered = true;
+        if (g_owner == 2 && !g_want && r->kind == RX_Q_LINKS && (r->state == RX_ST_DONE || r->state == RX_ST_ERROR)) {
+            h_links_answered = true;
+            rg_text(h_links_err, sizeof h_links_err, r->err); size_t L = strlen(h_links_err); while (L && h_links_err[L - 1] == '.') h_links_err[--L] = 0;
+        }
         if (r->state == RX_ST_DONE && r->kind == RX_Q_LINKS) { P->links = r->links; P->links_ok = true; g_dirty[2] = true; }
         else if (g_owner == 2) g_dirty[2] = true;
         if (g_owner == 1 || r->kind == RX_Q_FIND) g_dirty[1] = true;
@@ -1578,7 +1582,7 @@ static void reachpg_close(void) {
     lv_obj_clean(s_list); lv_obj_clean(tr_rows); lv_obj_clean(tr_plist);
     lv_obj_add_flag(f_pick, LV_OBJ_FLAG_HIDDEN); lv_obj_add_flag(tr_pick, LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_flag(t_ohint, LV_OBJ_FLAG_HIDDEN);
-    memset(&T, 0, sizeof T); t_other = false; F.got = F.nf = F.asked = false; g_want = RX_Q_NONE; g_owner = -1; h_asked_links = h_links_answered = false; g_ask_q[0] = 0;   // TQ stays: a trace out is followed on when the page opens again
+    memset(&T, 0, sizeof T); t_other = false; F.got = F.nf = F.asked = false; g_want = RX_Q_NONE; g_owner = -1; h_asked_links = h_links_answered = false; h_links_err[0] = 0; g_ask_q[0] = 0;   // TQ stays: a trace out is followed on when the page opens again
     heap_caps_free(P); P = NULL;
 }
 
