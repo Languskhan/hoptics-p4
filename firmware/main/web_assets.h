@@ -65,7 +65,7 @@ static const char WEB_INDEX[] = R"HX(<!doctype html>
   <div class="row"><label><input type="checkbox" id="m_on"> Upload packets</label> <label>Region <input id="m_iata" maxlength="4" size="5"></label></div>
   <div class="row"><label><input type="checkbox" id="m_lm"> LetsMesh analyzer-us (signs in with this node's key)</label></div>
   <pre id="m_s1"></pre>
-  <div class="row"><label><input type="checkbox" id="m_con"> Custom server (e.g. SacMesh)</label></div>
+  <div class="row"><label><input type="checkbox" id="m_con"> Your own MQTT broker</label></div>
   <div class="row"><input id="m_url" size="42" placeholder="mqtts://host:8883 or wss://host:443/mqtt" maxlength="127">
    <select id="m_auth"><option value="2">Username + password</option><option value="1">Node key (like LetsMesh)</option><option value="0">No sign-in</option></select></div>
   <div class="row"><input id="m_user" placeholder="username" maxlength="63" autocomplete="off"> <input id="m_pass" type="password" placeholder="password" maxlength="95" autocomplete="new-password"> <label><input type="checkbox" id="m_clr"> clear saved password</label></div>

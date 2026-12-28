@@ -1,6 +1,6 @@
 // Hoptics P4 MQTT observer: uploads every packet this node hears (and sends) to MQTT servers in the
 // meshcoretomqtt / LetsMesh format (topics meshcore/<IATA>/<PUBKEY>/packets and /status).
-// Slot 0 = LetsMesh analyzer-us (signs in with the node key). Slot 1 = a custom server (e.g. SacMesh).
+// Slot 0 = LetsMesh analyzer-us (signs in with the node key). Slot 1 = the operator's own MQTT broker.
 #pragma once
 #include <stdint.h>
 #include <stdbool.h>
