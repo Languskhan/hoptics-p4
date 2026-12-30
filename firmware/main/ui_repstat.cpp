@@ -120,7 +120,7 @@ static void build(void) {
     lv_obj_set_style_text_font(lv_obj_get_child(q_forget, 0), &hx_f16, 0);
     q_btn = button(q_card, 580, 78, 220, 52, "", get_cb, NULL, true);
     q_btnl = lv_obj_get_child(q_btn, 0);
-    lv_obj_set_style_bg_color(q_btn, C_LINE, LV_STATE_DISABLED); lv_obj_set_style_bg_opa(q_btn, LV_OPA_COVER, LV_STATE_DISABLED);
+    lv_obj_set_style_bg_color(q_btn, C_FILL, LV_STATE_DISABLED); lv_obj_set_style_bg_opa(q_btn, LV_OPA_COVER, LV_STATE_DISABLED);
 
     q_state = text(q_card, &hx_f16, C_TEXT, 0, 140, "");
     lv_obj_set_width(q_state, 800); lv_label_set_long_mode(q_state, LV_LABEL_LONG_MODE_WRAP);

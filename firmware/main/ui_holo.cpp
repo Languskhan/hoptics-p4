@@ -37,6 +37,10 @@
 #define DEM_SD "/sd/files/terrain.hxd"
 extern const uint8_t dem_s[] asm("_binary_smf_dem_bin_start");
 extern const uint8_t dem_e[] asm("_binary_smf_dem_bin_end");
+// the 3D view is always dark: a light theme's own accent and lines would not show on it
+#define H_ACC  (hx_th()->light ? lv_color_hex(0x43D9FF) : C_ACC)
+#define H_LINE (hx_th()->light ? lv_color_hex(0x1B3A52) : C_LINE)
+#define H_TEXT (hx_th()->light ? lv_color_hex(0xE6F4FF) : C_TEXT)
 static int GW, GH;
 static float W0, E0, N0, S0, KX, KY;           // bounds and size in km
 static const uint8_t *DEMB;                     // little-endian u16 grid, row 0 = north
@@ -419,7 +423,7 @@ static void overlay(void) {
         if (!on) { vis(s_lab[i], false); continue; }
         s_pilp[i][0] = {(lv_value_precise_t)sx[i], (lv_value_precise_t)sy[i]}; s_pilp[i][1] = {(lv_value_precise_t)tx[i], (lv_value_precise_t)ty[i]};
         lv_line_set_points(s_pil[i], s_pilp[i], 2);
-        lv_color_t col = s_nd[i].kind == 0 ? lv_color_white() : s_nd[i].kind == 1 ? C_ACC : lv_color_hex(0xB98CFF);
+        lv_color_t col = s_nd[i].kind == 0 ? lv_color_white() : s_nd[i].kind == 1 ? H_ACC : lv_color_hex(0xB98CFF);
         lv_obj_set_style_line_color(s_pil[i], col, 0);
         int r = s_nd[i].kind == 2 ? 3 : 5;
         if (i == s_sel || i == s_sel2) { r = 8; col = lv_color_hex(0xFFC46B); lv_obj_set_style_line_color(s_pil[i], col, 0); }
@@ -461,7 +465,7 @@ static bool trace(const uint8_t *path, int path_len, int hs, bool replay) {   //
     if (m < 2) return false;
 
     s_pk[slot].n = m; s_pk[slot].t0 = esp_timer_get_time(); s_pk[slot].on = true;
-    lv_color_t c = replay ? lv_color_hex(0xFFC46B) : C_ACC;                  // replayed packets glow amber
+    lv_color_t c = replay ? lv_color_hex(0xFFC46B) : H_ACC;                  // replayed packets glow amber
     lv_obj_set_style_shadow_color(s_pkd[slot], c, 0);
     lv_obj_set_style_bg_color(s_pkd[slot], replay ? lv_color_hex(0xFFF4DC) : lv_color_hex(0xE8FFFF), 0);
     return true;
@@ -727,7 +731,7 @@ static void exag_cb(lv_event_t *) {
 static void links_cb(lv_event_t *) {
     s_links = !s_links;
     { lv_obj_t *l = lv_obj_get_child(s_lbtn, 0); if (l) lv_label_set_text(l, s_links ? "Traffic: on" : "Traffic: off"); }
-    lv_obj_set_style_border_color(s_lbtn, s_links ? C_ACC : C_LINE, 0);
+    lv_obj_set_style_border_color(s_lbtn, s_links ? H_ACC : H_LINE, 0);
     overlay();
 }
 
@@ -754,8 +758,8 @@ static void strip_draw(lv_event_t *e) {
     lv_area_t a; lv_obj_get_coords(o, &a);
     lv_layer_t *layer = lv_event_get_layer(e);
     lv_draw_rect_dsc_t on, base; lv_draw_rect_dsc_init(&on); lv_draw_rect_dsc_init(&base);
-    on.bg_color = C_ACC; on.bg_opa = LV_OPA_70; on.radius = 1;
-    base.bg_color = C_LINE; base.bg_opa = LV_OPA_COVER;
+    on.bg_color = H_ACC; on.bg_opa = LV_OPA_70; on.radius = 1;
+    base.bg_color = H_LINE; base.bg_opa = LV_OPA_COVER;
     int w = lv_area_get_width(&a), h = lv_area_get_height(&a) - 4;
     lv_area_t bl = {a.x1, a.y2 - 1, a.x2, a.y2}; lv_draw_rect(layer, &base, &bl);
     for (int i = 0; i < TB; i++) {
@@ -795,7 +799,7 @@ static void t_fill(void) {
     if (show) { time_t tt = show; struct tm lt; localtime_r(&tt, &lt); prefs_time(tb, sizeof tb, t_replay ? "%a %d %b  %H:%M:%S" : "LIVE  %H:%M:%S", &lt); }
     else snprintf(tb, sizeof tb, "LIVE");
     if (strcmp(lv_label_get_text(t_time), tb)) lv_label_set_text(t_time, tb);
-    lv_obj_set_style_text_color(t_time, t_replay ? lv_color_hex(0xFFC46B) : C_ACC, 0);
+    lv_obj_set_style_text_color(t_time, t_replay ? lv_color_hex(0xFFC46B) : H_ACC, 0);
     if (!now) snprintf(b, sizeof b, "Waiting for the clock (GPS or Wi-Fi): packets are recorded once it is set.");
     else if (!st.total) snprintf(b, sizeof b, "Nothing recorded yet. Every packet heard from now on is kept for 7 days.");
     else if (t_loading) snprintf(b, sizeof b, "Reading that day from the SD card...");
@@ -806,11 +810,11 @@ static void t_fill(void) {
     snprintf(b, sizeof b, "%dx", SPD[t_spd]); blabel(t_speed, b);
     blabel(t_range, t_week ? "7 d" : "24 h");
     lv_label_set_text(t_l0, t_week ? "7 days ago" : "24 h ago");
-    lv_obj_set_style_border_color(t_live, t_replay ? C_LINE : C_ACC, 0);
+    lv_obj_set_style_border_color(t_live, t_replay ? H_LINE : H_ACC, 0);
     double span = t_span(), x = t_hend ? ((t_replay ? t_ct : (double)now) - (double)(t_hend - t_span())) / span : 1.0;
     x = x < 0 ? 0 : x > 1 ? 1 : x;
     lv_obj_set_x(t_cur, lv_obj_get_x(t_strip) + (int)(x * (STRIP_W - 3)));
-    lv_obj_set_style_bg_color(t_cur, t_replay ? lv_color_hex(0xFFC46B) : C_ACC, 0);
+    lv_obj_set_style_bg_color(t_cur, t_replay ? lv_color_hex(0xFFC46B) : H_ACC, 0);
 }
 static void t_tick(void) {                                     // 40 ms, from tick_cb
     if (!t_on) return;
@@ -854,7 +858,7 @@ static void t_strip_cb(lv_event_t *) {
 }
 static void t_toggle_cb(lv_event_t *) {
     t_on = !t_on; vis(t_bar, t_on); vis(s_help, !t_on); sel_show();
-    lv_obj_set_style_border_color(s_tmbtn, t_on ? C_ACC : C_LINE, 0);
+    lv_obj_set_style_border_color(s_tmbtn, t_on ? H_ACC : H_LINE, 0);
     if (t_on) {
         t_us = esp_timer_get_time(); t_hist_load();
         tm_status_t st; tm_get_status(&st);
@@ -866,18 +870,18 @@ static void t_toggle_cb(lv_event_t *) {
 }
 static lv_obj_t *tbtn(lv_obj_t *p, int x, int w, const char *t, lv_event_cb_t cb, intptr_t ud) {
     lv_obj_t *b = button(p, x, 40, w, 46, t, cb, (void *)ud, false);
-    lv_obj_set_style_bg_color(b, lv_color_hex(0x14204A), 0); lv_obj_set_style_border_color(b, C_LINE, 0);
+    lv_obj_set_style_bg_color(b, lv_color_hex(0x14204A), 0); lv_obj_set_style_border_color(b, H_LINE, 0); lv_obj_set_style_text_color(b, H_TEXT, 0);
     return b;
 }
 static void t_build(void) {
     t_bar = lv_obj_create(s_ov);
     lv_obj_set_pos(t_bar, 16, 496); lv_obj_set_size(t_bar, SW - 32, 96);
     lv_obj_set_style_bg_color(t_bar, lv_color_hex(0x0A1230), 0); lv_obj_set_style_bg_opa(t_bar, LV_OPA_90, 0);
-    lv_obj_set_style_border_color(t_bar, C_LINE, 0); lv_obj_set_style_border_width(t_bar, 1, 0); lv_obj_set_style_radius(t_bar, 12, 0);
+    lv_obj_set_style_border_color(t_bar, H_LINE, 0); lv_obj_set_style_border_width(t_bar, 1, 0); lv_obj_set_style_radius(t_bar, 12, 0);
     lv_obj_set_style_pad_all(t_bar, 0, 0); lv_obj_remove_flag(t_bar, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_set_style_shadow_color(t_bar, C_ACC, 0); lv_obj_set_style_shadow_width(t_bar, 18, 0); lv_obj_set_style_shadow_opa(t_bar, LV_OPA_20, 0);
+    lv_obj_set_style_shadow_color(t_bar, H_ACC, 0); lv_obj_set_style_shadow_width(t_bar, 18, 0); lv_obj_set_style_shadow_opa(t_bar, LV_OPA_20, 0);
     lv_obj_t *k = text(t_bar, &hx_f14, lv_color_hex(0x8FB4FF), 14, 10, "TIME MACHINE"); lv_obj_set_style_text_letter_space(k, 2, 0);
-    t_time = text(t_bar, &hx_ox18, C_ACC, 176, 7, "LIVE");
+    t_time = text(t_bar, &hx_ox18, H_ACC, 176, 7, "LIVE");
     t_stat = text(t_bar, &hx_f14, lv_color_hex(0xA9BDE6), 400, 10, ""); lv_obj_set_width(t_stat, 570); lv_label_set_long_mode(t_stat, LV_LABEL_LONG_MODE_DOTS);
     tbtn(t_bar, 12, 56, LV_SYMBOL_PREV, t_jump_cb, -1);
     t_play = tbtn(t_bar, 74, 64, LV_SYMBOL_PLAY, t_play_cb, 0);
@@ -906,8 +910,8 @@ static bool tm_bar_on(void) { return t_on; }
 // ---------------- build / open ----------------
 static lv_obj_t *hbtn(lv_obj_t *p, int x, int y, int w, const char *t, lv_event_cb_t cb, intptr_t ud) {
     lv_obj_t *b = button(p, x, y, w, 48, t, cb, (void *)ud, false);
-    lv_obj_set_style_bg_color(b, lv_color_hex(0x0E1838), 0); lv_obj_set_style_bg_opa(b, LV_OPA_80, 0);
-    lv_obj_set_style_border_color(b, C_LINE, 0);
+    lv_obj_set_style_bg_color(b, lv_color_hex(0x0E1838), 0); lv_obj_set_style_bg_opa(b, LV_OPA_80, 0); lv_obj_set_style_text_color(b, H_TEXT, 0);
+    lv_obj_set_style_border_color(b, H_LINE, 0);
     return b;
 }
 static bool build(void) {
@@ -954,7 +958,7 @@ static bool build(void) {
     lv_obj_add_event_cb(s_img, drag_cb, LV_EVENT_RELEASED, NULL);
     lv_obj_add_event_cb(s_img, drag_cb, LV_EVENT_PRESS_LOST, NULL);
     for (int l = 0; l < N_LINK; l++) {
-        s_lline[l] = lv_line_create(s_ov); lv_obj_set_style_line_color(s_lline[l], C_ACC, 0); lv_obj_set_style_line_rounded(s_lline[l], true, 0);
+        s_lline[l] = lv_line_create(s_ov); lv_obj_set_style_line_color(s_lline[l], H_ACC, 0); lv_obj_set_style_line_rounded(s_lline[l], true, 0);
         lv_obj_remove_flag(s_lline[l], LV_OBJ_FLAG_CLICKABLE); vis(s_lline[l], false);
     }
     s_sline = lv_line_create(s_ov); lv_obj_set_style_line_color(s_sline, lv_color_hex(0xFFC46B), 0); lv_obj_set_style_line_width(s_sline, 3, 0);
@@ -972,7 +976,7 @@ static bool build(void) {
     for (int k = 0; k < N_PK; k++) {
         s_pkd[k] = lv_obj_create(s_ov); lv_obj_set_size(s_pkd[k], 10, 10); lv_obj_set_style_radius(s_pkd[k], LV_RADIUS_CIRCLE, 0);
         lv_obj_set_style_bg_color(s_pkd[k], lv_color_hex(0xE8FFFF), 0); lv_obj_set_style_border_width(s_pkd[k], 0, 0);
-        lv_obj_set_style_shadow_color(s_pkd[k], C_ACC, 0); lv_obj_set_style_shadow_width(s_pkd[k], 16, 0); lv_obj_set_style_shadow_spread(s_pkd[k], 3, 0);
+        lv_obj_set_style_shadow_color(s_pkd[k], H_ACC, 0); lv_obj_set_style_shadow_width(s_pkd[k], 16, 0); lv_obj_set_style_shadow_spread(s_pkd[k], 3, 0);
         lv_obj_remove_flag(s_pkd[k], (lv_obj_flag_t)(LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE)); vis(s_pkd[k], false);
     }
     char ttl[80] = "HOPTICS · HOLO TERRAIN · CHICO TO GALT";
@@ -992,7 +996,7 @@ static bool build(void) {
     hbtn(s_ov, x + 68, 70, 60, LV_SYMBOL_MINUS, zoom_cb, -1);
     char hb[24]; snprintf(hb, sizeof hb, "Height %dx", (int)CAM0.exag);
     s_hbtn = hbtn(s_ov, x, 128, 128, hb, exag_cb, 0);
-    s_lbtn = hbtn(s_ov, x, 186, 128, "Traffic: on", links_cb, 0); lv_obj_set_style_border_color(s_lbtn, C_ACC, 0);
+    s_lbtn = hbtn(s_ov, x, 186, 128, "Traffic: on", links_cb, 0); lv_obj_set_style_border_color(s_lbtn, H_ACC, 0);
     hbtn(s_ov, x, 244, 60, LV_SYMBOL_LEFT, turn_cb, 1);           // turn
     hbtn(s_ov, x + 68, 244, 60, LV_SYMBOL_RIGHT, turn_cb, 2);
     hbtn(s_ov, x, 302, 60, LV_SYMBOL_UP, turn_cb, 3);             // tilt: look down more / toward the horizon
@@ -1015,7 +1019,7 @@ static bool build(void) {
     s_pan_b = text(s_pan, &hx_f14, lv_color_hex(0xFFE2B0), 326, 168, ""); lv_obj_set_width(s_pan_b, 250); lv_label_set_long_mode(s_pan_b, LV_LABEL_LONG_MODE_DOTS);
     lv_obj_set_style_text_align(s_pan_b, LV_TEXT_ALIGN_RIGHT, 0);
     s_pan_x = button(s_pan, 592 - 46, 6, 40, 34, LV_SYMBOL_CLOSE, pan_close_cb, NULL, false);
-    lv_obj_set_style_bg_opa(s_pan_x, LV_OPA_TRANSP, 0); lv_obj_set_style_border_width(s_pan_x, 0, 0);
+    lv_obj_set_style_text_color(s_pan_x, H_TEXT, 0); lv_obj_set_style_bg_opa(s_pan_x, LV_OPA_TRANSP, 0); lv_obj_set_style_border_width(s_pan_x, 0, 0);
     vis(s_pan, false);
     t_build();
     vis(s_ov, false);

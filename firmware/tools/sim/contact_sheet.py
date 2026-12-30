@@ -16,7 +16,8 @@ def sheet(items, path):
         im.paste(Image.open(os.path.join(out, f)).convert('RGB').resize((TW - 2, TH), Image.LANCZOS), (x + 1, y + 16))
         d.text((x + 4, y + 2), label, fill=(230, 230, 230))
     im.save(path)
-names = ['Hoptics HUD', 'Night red', 'Phosphor', 'Amber ops', 'Classic']
+names = ['Hoptics', 'Plain', '8-Bit', 'Containment', 'Terminal', 'Rainbow', 'Waifu', 'Field Ops', 'Bunker', 'Bluffman',
+         'Night red', 'Amber CRT', 'Dracula', 'Waterfall', 'E-paper']   # main/theme_list.h's order
 for t, items in sorted(shots.items()):
     sheet([(f'{names[int(t)]}: {n}', f) for n, f in items], os.path.join(out, f'contact_sheet_t{t}.png'))
 # all themes side by side for the page shots (rows = shots, columns = themes)

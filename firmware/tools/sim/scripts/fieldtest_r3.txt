@@ -1,6 +1,5 @@
 # Field test round 3 (r3-fieldtest): the view keeps the top bar and rail (approved mock), the rail closes it, whole
 # sample rows, map labels give way to the track, Show on map from a fresh boot.
-#@ themes 0 1 2 3 4
 set ft 1
 fieldtest
 wait 400

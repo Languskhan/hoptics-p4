@@ -59,7 +59,7 @@ void build_chrome(lv_obj_t *scr) {
 
     lv_obj_t *g = lv_image_create(top);                              // logo: the Hoptics mark (hx_logo.c) + HOPTICS
     lv_image_set_src(g, &hx_logo); lv_obj_set_pos(g, 12, 9); no_click(g);
-    if (hx_th()->night) {                                            // Night red: the mark in the theme's red, no cyan
+    if (hx_th()->night || hx_th()->light) {                          // Night red: the mark in the theme's red, no cyan. Light: its cyan is too pale
         lv_obj_set_style_image_recolor(g, C_ACC, 0); lv_obj_set_style_image_recolor_opa(g, LV_OPA_COVER, 0);
     }
     lv_obj_t *logo = text(top, &hx_ox24, C_ACC, 52, 11, "HOPTICS");

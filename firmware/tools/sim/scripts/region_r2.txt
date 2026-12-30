@@ -1,6 +1,5 @@
 # Region round 2: Open in Fleet lands in the node drawer for that node; Trace route from the detail card is held
 # to one per 15 s (the second tap inside the gap is refused with the wait); observers card; long-name rows.
-#@ themes 0 1 2 3 4
 page region
 expect_page region
 tap 300 283

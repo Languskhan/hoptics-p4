@@ -73,7 +73,7 @@ static void mprefs_save(void) {
         nvs_commit(h); nvs_close(h);
     }
 }
-// Behind Reach's routes the map is only a backdrop: one dark ramp from the card colour towards the theme's soft text
+// Behind Reach's routes the map is only a backdrop: one quiet ramp from the card colour towards the theme's soft text
 // colour, so it suits every theme (Night red stays all red) and lines, dots and names stay the brightest things.
 static uint16_t s_ramp[256];
 static void ramp_make(void) {
@@ -90,7 +90,7 @@ static inline uint16_t look_px(unsigned r, unsigned g, unsigned b, int look) {
         unsigned v = (255u - l) * 7u / 4u + (b > r + 24u ? 40u : 0u);
         return s_ramp[v > 255 ? 255 : v];
     }
-    if (look == LOOK_TH_PHOTO) return s_ramp[l];
+    if (look == LOOK_TH_PHOTO) return s_ramp[hx_th()->light ? 255 - l : l];      // a light theme's ramp runs light to dark
     if (hx_th()->night || look == LOOK_RED) return (uint16_t)(((l * 120u / 255u) >> 3) << 11);
     if (look == LOOK_NV) {                                         // phosphor green, a little extra contrast
         unsigned v = l * 5u / 4u; if (v > 255) v = 255;
@@ -312,8 +312,10 @@ extern "C" void map_set_mine(const uint8_t (*keys)[6], int n) {
 }
 
 // ---------------- drawing (LVGL lock held) ----------------
-// Night red theme: every map colour comes from the palette instead (nothing bright or non-red at night)
-#define MC(day, field) lv_color_hex(hx_th()->night ? hx_th()->field : (uint32_t)(day))
+// Night red: every map colour comes from the palette instead (nothing bright or non-red at night). MC is for the panels and
+// labels, which follow a light theme too; MM is for what is drawn on the map itself, whose ground is dark in every other theme
+#define MM(day, field) lv_color_hex(hx_th()->night ? hx_th()->field : (uint32_t)(day))
+#define MC(day, field) lv_color_hex(hx_th()->night || hx_th()->light ? hx_th()->field : (uint32_t)(day))
 static lv_color_t type_color(uint8_t t) {
     if (hx_th()->night) return lv_color_hex(t == 2 ? hx_th()->warn : t == 3 ? hx_th()->soft : t == 1 ? hx_th()->good : hx_th()->mute);
     switch (t) { case 2: return lv_color_hex(0xF59E0B); case 3: return lv_color_hex(0xA78BFA); case 1: return lv_color_hex(0x34D399); default: return lv_color_hex(0x7A8A9A); }
@@ -333,7 +335,7 @@ static void haz_build(void) {
         lv_obj_t *d = lv_obj_create(s_view); lv_obj_set_style_radius(d, LV_RADIUS_CIRCLE, 0); lv_obj_set_style_pad_all(d, 0, 0);
         lv_obj_remove_flag(d, (lv_obj_flag_t)(LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE)); lv_obj_add_flag(d, LV_OBJ_FLAG_HIDDEN);
         lv_obj_t *l = lv_label_create(s_view); lv_obj_set_style_text_font(l, &hx_mono12, 0);
-        lv_obj_set_style_bg_color(l, lv_color_hex(hx_th()->bg), 0); lv_obj_set_style_bg_opa(l, LV_OPA_70, 0); lv_obj_set_style_pad_hor(l, 3, 0);
+        lv_obj_set_style_bg_color(l, lv_color_hex(hx_th()->bg), 0); lv_obj_set_style_bg_opa(l, hx_th()->light ? LV_OPA_90 : LV_OPA_70, 0); lv_obj_set_style_pad_hor(l, 3, 0);
         lv_obj_remove_flag(l, LV_OBJ_FLAG_CLICKABLE); lv_obj_add_flag(l, LV_OBJ_FLAG_HIDDEN);
         s_hz[i] = {d, l};
     }
@@ -354,18 +356,18 @@ static void haz_place(double ox, double oy, int world) {
                 if (!pass) {                                       // quake: ring, 14..40 px by magnitude
                     float m = s_ar.q[i].mag; int sz = (int)(14 + (m > 0 ? m : 0) * 5); if (sz > 40) sz = 40;
                     lv_obj_set_size(d, sz, sz); lv_obj_set_pos(d, (int)px - sz / 2, (int)py - sz / 2);
-                    lv_obj_set_style_bg_opa(d, LV_OPA_20, 0); lv_obj_set_style_bg_color(d, MC(0xFFB13B, warn), 0);
-                    lv_obj_set_style_border_color(d, MC(0xFFB13B, warn), 0); lv_obj_set_style_border_width(d, 3, 0);
+                    lv_obj_set_style_bg_opa(d, LV_OPA_20, 0); lv_obj_set_style_bg_color(d, MM(0xFFB13B, warn), 0);
+                    lv_obj_set_style_border_color(d, MM(0xFFB13B, warn), 0); lv_obj_set_style_border_width(d, 3, 0);
                     snprintf(t, sizeof t, "M%.1f", (double)m);
-                    lv_obj_set_style_text_color(l, MC(0xFFD08A, warn), 0);
+                    lv_obj_set_style_text_color(l, MM(0xFFD08A, warn), 0);
                     lv_obj_set_pos(l, (int)px + sz / 2 + 2, (int)py - 8);
                 } else {                                           // fire: filled dot
                     lv_obj_set_size(d, 16, 16); lv_obj_set_pos(d, (int)px - 8, (int)py - 8);
-                    lv_obj_set_style_bg_opa(d, LV_OPA_COVER, 0); lv_obj_set_style_bg_color(d, MC(0xFF5A3C, bad), 0);
-                    lv_obj_set_style_border_color(d, MC(0xFFE0B0, text), 0); lv_obj_set_style_border_width(d, 2, 0);
+                    lv_obj_set_style_bg_opa(d, LV_OPA_COVER, 0); lv_obj_set_style_bg_color(d, MM(0xFF5A3C, bad), 0);
+                    lv_obj_set_style_border_color(d, MM(0xFFE0B0, text), 0); lv_obj_set_style_border_width(d, 2, 0);
                     char nm[18]; snprintf(nm, sizeof nm, "%s", s_ar.f[i].name); ft_utf8_trim(nm);
                     if (s_ar.f[i].pct >= 0) snprintf(t, sizeof t, "%s %d%%", nm, s_ar.f[i].pct); else snprintf(t, sizeof t, "%s", nm);
-                    lv_obj_set_style_text_color(l, MC(0xFFB49C, bad), 0);
+                    lv_obj_set_style_text_color(l, MM(0xFFB49C, bad), 0);
                     lv_obj_set_pos(l, (int)px + 11, (int)py - 8);
                 }
                 if (strcmp(lv_label_get_text(l), t)) lv_label_set_text(l, t);
@@ -381,16 +383,17 @@ static void haz_place(double ox, double oy, int world) {
 static struct { lv_obj_t *dot, *lbl; } s_cq[CQN];
 EXT_RAM_BSS_ATTR static chq_runner_t s_cqr[CHQ_RUNNERS];
 EXT_RAM_BSS_ATTR static chq_mark_t s_cqm[CHQ_MARKS];
+static uint32_t on_light(uint32_t c) { return hx_th()->light ? (c >> 1) & 0x7F7F7F : c; }      // pale words would not show on a light card
 static int s_cqrn, s_cqmn;
-extern "C" uint32_t chq_st_color(int st) { static const uint32_t C[ST_N] = {0x3BE38A, 0x4FC3FF, 0xFFC46B, 0xFF4D4D, 0x8A94A6, 0x6FA8FF, 0x6FA8FF, 0x6FA8FF}; return C[st < ST_N ? st : 0]; }
-extern "C" uint32_t chq_mk_color(int k) { static const uint32_t C[MK_N] = {0xFFC46B, 0xFF6A3D, 0x4FC3FF, 0xFF4D7A, 0xC79BFF, 0xE6EDF7}; return C[k < MK_N ? k : MK_N - 1]; }
+extern "C" uint32_t chq_st_color(int st) { static const uint32_t C[ST_N] = {0x3BE38A, 0x4FC3FF, 0xFFC46B, 0xFF4D4D, 0x8A94A6, 0x6FA8FF, 0x6FA8FF, 0x6FA8FF}; return on_light(C[st < ST_N ? st : 0]); }
+extern "C" uint32_t chq_mk_color(int k) { static const uint32_t C[MK_N] = {0xFFC46B, 0xFF6A3D, 0x4FC3FF, 0xFF4D7A, 0xC79BFF, 0xE6EDF7}; return on_light(C[k < MK_N ? k : MK_N - 1]); }
 extern "C" const char *chq_mk_letter(int k) { static const char *L[MK_N] = {"R", "!", "W", "+", "CP", "i"}; return L[k < MK_N ? k : MK_N - 1]; }
 static void cq_build(void) {
     for (int i = 0; i < CQN; i++) {
         lv_obj_t *d = lv_obj_create(s_view); lv_obj_set_style_pad_all(d, 0, 0);
         lv_obj_remove_flag(d, (lv_obj_flag_t)(LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE)); lv_obj_add_flag(d, LV_OBJ_FLAG_HIDDEN);
         lv_obj_t *l = lv_label_create(s_view); lv_obj_set_style_text_font(l, i < CHQ_RUNNERS ? &hx_f14 : &hx_mono12, 0);
-        lv_obj_set_style_bg_color(l, lv_color_hex(hx_th()->bg), 0); lv_obj_set_style_bg_opa(l, LV_OPA_80, 0); lv_obj_set_style_pad_hor(l, 4, 0);
+        lv_obj_set_style_bg_color(l, lv_color_hex(hx_th()->bg), 0); lv_obj_set_style_bg_opa(l, hx_th()->light ? LV_OPA_90 : LV_OPA_80, 0); lv_obj_set_style_pad_hor(l, 4, 0);
         lv_obj_set_style_radius(l, 3, 0); lv_obj_remove_flag(l, LV_OBJ_FLAG_CLICKABLE); lv_obj_add_flag(l, LV_OBJ_FLAG_HIDDEN);
         if (i >= CHQ_RUNNERS) {                                     // marker: a small tag with a letter in it
             lv_obj_t *t = lv_label_create(d); lv_obj_set_style_text_font(t, &hx_mono12, 0); lv_obj_center(t);
@@ -500,7 +503,7 @@ static void relayout(void) {
         }
         mark_t *k = &s_mk[m++];
         int sz = mine ? 16 : 12, x0 = (int)px - sz / 2, y0 = (int)py - sz / 2;
-        lv_color_t col = mine ? MC(0x5CC8F0, acc) : type_color(c->type);
+        lv_color_t col = mine ? MM(0x5CC8F0, acc) : type_color(c->type);
         bool resize = lv_obj_get_style_width(k->dot, 0) != sz, recol = !lv_color_eq(lv_obj_get_style_bg_color(k->dot, 0), col);
         if (!inv && (resize || recol || lv_obj_has_flag(k->dot, LV_OBJ_FLAG_HIDDEN) || lv_obj_get_style_x(k->dot, 0) != x0 || lv_obj_get_style_y(k->dot, 0) != y0)) {
             lv_obj_invalidate(s_view); inv = true;                 // markers reassigned (contact order changed): one redraw
@@ -735,7 +738,7 @@ extern "C" void map_build(lv_obj_t *page, int w, int h) {
 
     s_view = lv_obj_create(page);
     lv_obj_set_pos(s_view, 0, 0); lv_obj_set_size(s_view, w, h);
-    lv_obj_set_style_bg_color(s_view, MC(0x0E151D, bg), 0); lv_obj_set_style_border_width(s_view, 0, 0);
+    lv_obj_set_style_bg_color(s_view, MM(0x0E151D, bg), 0); lv_obj_set_style_border_width(s_view, 0, 0);
     lv_obj_set_style_radius(s_view, 0, 0); lv_obj_set_style_pad_all(s_view, 0, 0);
     lv_obj_remove_flag(s_view, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_add_event_cb(s_view, drag_cb, LV_EVENT_PRESSING, NULL);
@@ -744,11 +747,11 @@ extern "C" void map_build(lv_obj_t *page, int w, int h) {
     for (int i = 0; i < s_cols * s_rows; i++) { s_img[i] = lv_image_create(s_view); lv_obj_add_flag(s_img[i], LV_OBJ_FLAG_HIDDEN); }
     for (int i = 0; i < NGRID; i++) {                // MGRS grid: above the tiles, under everything else
         s_gl[i] = lv_line_create(s_view); lv_obj_set_style_line_width(s_gl[i], 1, 0);
-        lv_obj_set_style_line_color(s_gl[i], MC(0x9BE7FF, acc), 0); lv_obj_set_style_line_opa(s_gl[i], LV_OPA_70, 0);
+        lv_obj_set_style_line_color(s_gl[i], MM(0x9BE7FF, acc), 0); lv_obj_set_style_line_opa(s_gl[i], LV_OPA_70, 0);
         lv_obj_remove_flag(s_gl[i], (lv_obj_flag_t)(LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE)); lv_obj_add_flag(s_gl[i], LV_OBJ_FLAG_HIDDEN);
         s_glb[i] = lv_label_create(s_view); lv_obj_set_style_text_font(s_glb[i], &hx_mono12, 0);
         lv_obj_set_style_text_color(s_glb[i], MC(0xFFFFFF, text), 0); lv_obj_set_style_bg_color(s_glb[i], lv_color_hex(hx_th()->bg), 0);
-        lv_obj_set_style_bg_opa(s_glb[i], LV_OPA_60, 0); lv_obj_set_style_pad_hor(s_glb[i], 2, 0); lv_obj_add_flag(s_glb[i], LV_OBJ_FLAG_HIDDEN);
+        lv_obj_set_style_bg_opa(s_glb[i], hx_th()->light ? LV_OPA_90 : LV_OPA_60, 0); lv_obj_set_style_pad_hor(s_glb[i], 2, 0); lv_obj_add_flag(s_glb[i], LV_OBJ_FLAG_HIDDEN);
     }
     ft_map_attach(s_view);                           // [FT] field test points: above the tiles, under the markers
     haz_build();                                     // quakes and fires: under your nodes' markers
@@ -759,15 +762,15 @@ extern "C" void map_build(lv_obj_t *page, int w, int h) {
         lv_obj_remove_flag(d, (lv_obj_flag_t)(LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE)); lv_obj_add_flag(d, LV_OBJ_FLAG_HIDDEN);
         lv_obj_t *l = lv_label_create(s_view); lv_obj_set_style_text_font(l, &hx_f14, 0);
         lv_obj_set_style_text_color(l, MC(0xFFFFFF, text), 0); lv_obj_set_style_bg_color(l, lv_color_hex(hx_th()->bg), 0);
-        lv_obj_set_style_bg_opa(l, LV_OPA_60, 0); lv_obj_set_style_pad_hor(l, 3, 0);
+        lv_obj_set_style_bg_opa(l, hx_th()->light ? LV_OPA_90 : LV_OPA_60, 0); lv_obj_set_style_pad_hor(l, 3, 0);
         lv_obj_add_flag(l, LV_OBJ_FLAG_HIDDEN);
         s_mk[i] = {d, l};
     }
     s_cross = lv_label_create(s_view); lv_label_set_text(s_cross, LV_SYMBOL_PLUS);
-    lv_obj_set_style_text_font(s_cross, &hx_f24, 0); lv_obj_set_style_text_color(s_cross, MC(0xFF4D4D, bad), 0);
+    lv_obj_set_style_text_font(s_cross, &hx_f24, 0); lv_obj_set_style_text_color(s_cross, MM(0xFF4D4D, bad), 0);
     lv_obj_add_flag(s_cross, LV_OBJ_FLAG_HIDDEN);
     s_me = lv_obj_create(s_view); lv_obj_set_size(s_me, 18, 18); lv_obj_set_style_radius(s_me, 9, 0);
-    lv_obj_set_style_bg_color(s_me, MC(0x22D3EE, acc), 0); lv_obj_set_style_border_color(s_me, MC(0xFFFFFF, text), 0);
+    lv_obj_set_style_bg_color(s_me, MM(0x22D3EE, acc), 0); lv_obj_set_style_border_color(s_me, MM(0xFFFFFF, text), 0);
     lv_obj_set_style_border_width(s_me, 3, 0); lv_obj_remove_flag(s_me, (lv_obj_flag_t)(LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE));
     lv_obj_add_flag(s_me, LV_OBJ_FLAG_HIDDEN);
 
@@ -780,11 +783,11 @@ extern "C" void map_build(lv_obj_t *page, int w, int h) {
     lv_obj_set_style_text_font(lv_obj_get_child(rb, 0), &hx_f14, 0);
     lv_obj_t *a = lv_label_create(page); lv_label_set_text(a, SRC[s_src].credit); s_credit = a;
     lv_obj_set_style_text_font(a, &hx_f14, 0); lv_obj_set_style_text_color(a, MC(0x0B0F14, dim), 0);
-    lv_obj_set_style_bg_color(a, MC(0xFFFFFF, card), 0); lv_obj_set_style_bg_opa(a, LV_OPA_70, 0); lv_obj_set_style_pad_hor(a, 4, 0);
+    lv_obj_set_style_bg_color(a, MC(0xFFFFFF, card), 0); lv_obj_set_style_bg_opa(a, hx_th()->light ? LV_OPA_90 : LV_OPA_70, 0); lv_obj_set_style_pad_hor(a, 4, 0);
     lv_obj_align_to(a, s_view, LV_ALIGN_BOTTOM_RIGHT, -4, -4);     // stays on the map, not under a side panel
     s_status = lv_label_create(page); lv_obj_set_style_text_font(s_status, &hx_f16, 0);
     lv_obj_set_style_text_color(s_status, lv_color_hex(hx_th()->text), 0); lv_obj_set_style_bg_color(s_status, lv_color_hex(hx_th()->bg), 0);
-    lv_obj_set_style_bg_opa(s_status, LV_OPA_70, 0); lv_obj_set_style_pad_all(s_status, 6, 0); lv_obj_set_pos(s_status, 8, 8);
+    lv_obj_set_style_bg_opa(s_status, hx_th()->light ? LV_OPA_90 : LV_OPA_70, 0); lv_obj_set_style_pad_all(s_status, 6, 0); lv_obj_set_pos(s_status, 8, 8);
     lv_label_set_text(s_status, ""); lv_obj_add_flag(s_status, LV_OBJ_FLAG_HIDDEN);   // no empty dark box before the first tick
     s_mg = lv_label_create(page); lv_obj_set_style_text_font(s_mg, &hx_mono16, 0);   // grid reference (bottom left)
     lv_obj_set_style_text_color(s_mg, lv_color_hex(hx_th()->text), 0); lv_obj_set_style_bg_color(s_mg, lv_color_hex(hx_th()->bg), 0);

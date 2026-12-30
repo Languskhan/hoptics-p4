@@ -370,7 +370,7 @@ static void drawer_build(lv_obj_t *pg) {
     for (int i = 0; i < A_COUNT; i++) {
         d_btn[i] = button(d_box, 0, 196 + i * 54, W, 46, "", act_cb, (void *)(intptr_t)i, i == A_MAIN);
         d_bl[i] = lv_obj_get_child(d_btn[i], 0);
-        lv_obj_set_style_bg_color(d_btn[i], C_LINE, LV_STATE_DISABLED); lv_obj_set_style_bg_opa(d_btn[i], LV_OPA_COVER, LV_STATE_DISABLED);
+        lv_obj_set_style_bg_color(d_btn[i], C_FILL, LV_STATE_DISABLED); lv_obj_set_style_bg_opa(d_btn[i], LV_OPA_COVER, LV_STATE_DISABLED);
         lv_obj_set_style_border_color(d_btn[i], C_LINE, LV_STATE_DISABLED);
     }
     lv_obj_add_flag(d_box, LV_OBJ_FLAG_HIDDEN);

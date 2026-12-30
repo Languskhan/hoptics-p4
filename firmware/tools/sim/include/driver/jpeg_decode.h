@@ -1,4 +1,4 @@
-// Simulator stand-in: no JPEG hardware (tiles don't load in the simulator anyway).
+// Simulator stand-in for the JPEG hardware (src/sim_jpeg.cpp): it decodes the themes' pictures.
 #pragma once
 #include <stdint.h>
 #include <stddef.h>
@@ -12,7 +12,8 @@ typedef struct { jpeg_dec_output_format_t output_format; jpeg_dec_rgb_element_or
 typedef struct { int intr_priority; int timeout_ms; } jpeg_decode_engine_cfg_t;
 typedef struct { uint32_t width, height; int sample_method; } jpeg_decode_picture_info_t;
 typedef struct { jpeg_dec_buffer_alloc_direction_t buffer_direction; } jpeg_decode_memory_alloc_cfg_t;
-static inline esp_err_t jpeg_new_decoder_engine(const jpeg_decode_engine_cfg_t *, jpeg_decoder_handle_t *h) { *h = NULL; return ESP_FAIL; }
-static inline esp_err_t jpeg_decoder_get_info(const uint8_t *, uint32_t, jpeg_decode_picture_info_t *) { return ESP_FAIL; }
-static inline esp_err_t jpeg_decoder_process(jpeg_decoder_handle_t, const jpeg_decode_cfg_t *, const uint8_t *, uint32_t, uint8_t *, uint32_t, uint32_t *) { return ESP_FAIL; }
+esp_err_t jpeg_new_decoder_engine(const jpeg_decode_engine_cfg_t *, jpeg_decoder_handle_t *h);
+esp_err_t jpeg_del_decoder_engine(jpeg_decoder_handle_t);
+esp_err_t jpeg_decoder_get_info(const uint8_t *, uint32_t, jpeg_decode_picture_info_t *);
+esp_err_t jpeg_decoder_process(jpeg_decoder_handle_t, const jpeg_decode_cfg_t *, const uint8_t *, uint32_t, uint8_t *, uint32_t, uint32_t *);
 static inline void *jpeg_alloc_decoder_mem(size_t size, const jpeg_decode_memory_alloc_cfg_t *, size_t *got) { void *p = malloc(size); if (got) *got = p ? size : 0; return p; }

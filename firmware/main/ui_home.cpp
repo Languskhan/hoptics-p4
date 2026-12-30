@@ -38,6 +38,7 @@ static lv_obj_t *h_att, *h_att_btn[3], *h_att_bar[3], *h_att_tag[3], *h_att_titl
 // room pink, sensor lime. The night theme keeps everything in its own palette.
 static lv_color_t type_col(uint8_t type) {
     if (hx_th()->night) return C_ACC;
+    if (hx_th()->light) switch (type) { case 2: return C_ACC; case 3: return lv_color_hex(0xB0207A); case 4: return lv_color_hex(0x4D7A00); default: return lv_color_hex(0x6D3BE0); }
     switch (type) { case 2: return C_ACC; case 3: return lv_color_hex(0xFF7AD9); case 4: return lv_color_hex(0xC8F25C); default: return lv_color_hex(0xB98CFF); }
 }
 #define H_DOTS 80
@@ -501,7 +502,7 @@ void build_map_extras(lv_obj_t *pg) {
         m_tab[i] = button(d, i * 142, 58, 138, 44, i ? "PACKETS" : "FLEET", map_tab_cb, (void *)(intptr_t)i, false);
         lv_obj_set_style_bg_opa(m_tab[i], LV_OPA_TRANSP, 0); lv_obj_set_style_radius(m_tab[i], 0, 0);
         lv_obj_set_style_border_side(m_tab[i], LV_BORDER_SIDE_BOTTOM, 0); lv_obj_set_style_border_width(m_tab[i], 2, 0);
-        lv_obj_set_style_bg_color(m_tab[i], C_LINE, LV_STATE_PRESSED); lv_obj_set_style_bg_opa(m_tab[i], LV_OPA_COVER, LV_STATE_PRESSED);
+        lv_obj_set_style_bg_color(m_tab[i], C_FILL, LV_STATE_PRESSED); lv_obj_set_style_bg_opa(m_tab[i], LV_OPA_COVER, LV_STATE_PRESSED);
         lv_obj_t *l = lv_obj_get_child(m_tab[i], 0);
         lv_obj_set_style_text_font(l, &hx_ox14, 0); lv_obj_set_style_text_letter_space(l, 2, 0);
     }

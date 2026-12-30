@@ -59,7 +59,14 @@ $(BUILD)/dem.o: $(FW)/main/terrain/smf_dem.bin
 	cp $< $(BUILD)/dem/
 	cd $(BUILD)/dem && ld -r -b binary -z noexecstack -o ../dem.o smf_dem.bin
 
-$(BUILD)/hx_sim: $(FW_OBJ) $(SIM_OBJ) $(BUILD)/emoji.o $(BUILD)/dem.o $(BUILD)/liblvgl.a
+# the themes' pictures, the same way (one object each, so the names match the board's)
+ART := $(patsubst $(FW)/main/themes/%.jpg,$(BUILD)/art/%.o,$(wildcard $(FW)/main/themes/*.jpg))
+$(BUILD)/art/%.o: $(FW)/main/themes/%.jpg
+	@mkdir -p $(BUILD)/art/$*
+	cp $< $(BUILD)/art/$*/
+	cd $(BUILD)/art/$* && ld -r -b binary -z noexecstack -o ../$*.o $*.jpg
+
+$(BUILD)/hx_sim: $(FW_OBJ) $(SIM_OBJ) $(BUILD)/emoji.o $(BUILD)/dem.o $(ART) $(BUILD)/liblvgl.a
 	$(CXX) -o $@ $^ -lz -lm
 
 clean:

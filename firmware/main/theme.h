@@ -1,20 +1,11 @@
 // Colour themes for the Hoptics P4 Console. A theme is only a palette plus a few look flags, so themes cost a
-// few dozen bytes each. The theme is read once at boot (NVS "hxui"/"theme"); changing it asks for a restart,
+// few dozen bytes each, and a picture of 9 to 20 KB. The theme is read once at boot (NVS "hxui"/"theme2"); changing it asks for a restart,
 // which keeps every widget consistent without restyling hundreds of objects at runtime.
 #pragma once
 #include <stdint.h>
 #include <stdbool.h>
 #include "lvgl.h"
-
-typedef struct {
-    const char *name;
-    uint32_t bg, rail, card, line, text, dim, mute, soft, faint;
-    uint32_t acc, ok, good, warn, bad, mine, on_acc;
-    uint8_t card_opa;      // card fill opacity over the background (LV_OPA_*); 255 = solid
-    bool grid;             // draw the hex-grid / mesh background
-    bool hud;              // HUD details: corner brackets, Oxanium headings, glow accents
-    bool night;            // night vision: map tiles drawn in red and map markers in the palette (nothing bright)
-} hx_theme_t;
+#include "theme_list.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -25,7 +16,7 @@ const hx_theme_t *hx_theme_at(int i);
 int  hx_theme_saved(void);               // index stored in NVS (what will be used after a restart)
 void hx_theme_save(int i);               // store a new choice; takes effect at the next boot
 void hx_theme_load(void);                // read NVS once at boot, before any widget is created
-// Paint the screen background: a gradient, plus (if the theme has 'grid') a faint hex grid and mesh dots.
+// Paint the screen background: the theme's picture, or (if it has 'grid') a gradient with a faint hex grid and mesh dots.
 // Drawn once into a PSRAM buffer (1024x600 RGB565, about 1.2 MB). Falls back to a plain colour if PSRAM is short.
 void hx_theme_paint_bg(lv_obj_t *scr);
 // HUD corner brackets on a card (two small L shapes, top-left and bottom-right), drawn by the card itself.

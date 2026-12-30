@@ -281,7 +281,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--script") && i + 1 < argc) script = argv[++i];
         else { fprintf(stderr, "usage: %s --theme N --out DIR --script FILE\n", argv[0]); return 2; }
     }
-    sim_nvs_set_u8("hxui", "theme", (uint8_t)s_theme);
+    sim_nvs_set_u8("hxui", "theme2", (uint8_t)s_theme);
     tz_boot();                                                   // the firmware's own clock zone code
     sim_data_init();
 

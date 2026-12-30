@@ -11,7 +11,7 @@ Nothing in `main/` is changed for it: every ESP-IDF, FreeRTOS, NVS and node API 
 bash firmware/tools/sim/run.sh [outdir] [script ...]   # default outdir: /tmp/hx_sim_out; default: every scripts/*.txt
 ```
 
-Every script runs in all five themes unless its first lines say otherwise: `#@ themes 0` (only theme 0, for
+Every script runs in all 15 themes unless its first lines say otherwise: `#@ themes 0` (only theme 0, for
 time or tap checks that assume the default theme) and `#@ each RG_MODE 1 2 3 4` (once per value with that
 environment variable set; its shots get a `_<value>` suffix). The end of the output is one PASS/FAIL line per
 script; the exit code is non-zero if any script failed. The build dir is keyed on the firmware path, the LVGL
@@ -20,8 +20,8 @@ changes rebuild what they should.
 
 It builds (first time about 20 s on 2 cores, then only what changed), then writes to `outdir`:
 
-- `t<theme>_<shot>.png`: every shot from `scripts/pages.txt` in each theme (0 Hoptics HUD, 1 Night red,
-  2 Phosphor, 3 Amber ops, 4 Classic), plus the shots from the tap and power scripts (theme 0)
+- `t<theme>_<shot>.png`: every shot from `scripts/pages.txt` in each theme (0 to 14, in the
+  order of `main/theme_list.h`), plus the shots from the tap and power scripts (theme 0)
 - `contact_sheet.png` (rows = shots, columns = themes) and `contact_sheet_t<N>.png` (one theme)
 - `log_t<N>.txt`, `log_taps.txt`, `log_power.txt`: what each step did, PASS/FAIL lines, LVGL warnings
   (for example a missing glyph), and `[stub]` lines for every call the UI made into the node, Wi-Fi or web code
@@ -35,7 +35,7 @@ Options (environment variables):
 | `FW` | the `firmware/` this script sits in | firmware tree to render (point it at another worktree) |
 | `LVGL_DIR` | `/tmp/p4b/deps/lvgl__lvgl` | LVGL 9.3 source (read only, never modified) |
 | `BUILD` | `/tmp/hx_sim_build_<hash>` | object files (hash of FW, LVGL version, sim_kconfig.h, Makefile) |
-| `THEMES` | `0 1 2 3 4` | themes for scripts without a `#@ themes` line |
+| `THEMES` | `0 1 ... 14` | themes for scripts without a `#@ themes` line |
 | `JOBS` | `2` | compile jobs |
 | `SIM_TILES` | unset | `1`: run the map's real tile loader on tiles in `/sd/tiles` on this PC (`gen_tiles.py` draws stand-ins) |
 

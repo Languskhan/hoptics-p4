@@ -1,7 +1,6 @@
 # Field test round 4 (r4-fieldtest): the set-up face keeps the repeater the user picked while its list is
 # rebuilt every 5 s (repeaters heard meanwhile join it), and a shared 2-byte code names the other repeater
 # (copied when the list is built, not an index into the contact list that is re-sorted every second).
-#@ themes 0 1 2 3 4
 set ft 0
 fieldtest
 wait 400

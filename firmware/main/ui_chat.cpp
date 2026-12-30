@@ -462,7 +462,7 @@ static void section(const char *t) {
 static void row(const char *icon, const char *name, const char *preview, int unread, bool cur, lv_event_cb_t cb, intptr_t ud) {
     lv_obj_t *b = lv_obj_create(c_list);
     lv_obj_set_size(b, LV_PCT(100), 58);
-    lv_obj_set_style_bg_color(b, C_LINE, 0); lv_obj_set_style_bg_opa(b, cur ? LV_OPA_60 : LV_OPA_TRANSP, 0);
+    lv_obj_set_style_bg_color(b, C_FILL, 0); lv_obj_set_style_bg_opa(b, cur ? LV_OPA_60 : LV_OPA_TRANSP, 0);
     lv_obj_set_style_bg_opa(b, LV_OPA_COVER, LV_STATE_PRESSED);
     lv_obj_set_style_border_width(b, 0, 0); lv_obj_set_style_radius(b, 6, 0); lv_obj_set_style_pad_all(b, 0, 0);
     lv_obj_remove_flag(b, LV_OBJ_FLAG_SCROLLABLE);
