@@ -77,6 +77,10 @@ g++ -std=c++17 -g -fsanitize=address,undefined -fno-sanitize-recover=all -Wall -
 T=$(mktemp /tmp/hx_chq_test.XXXXXX)
 g++ -std=c++17 -g -fsanitize=address,undefined -fno-sanitize-recover=all -Wall -Wextra chq_test.cpp -o "$T"
 "$T"; rc=$?; rm -f "$T"; [ $rc -eq 0 ] || exit $rc
+# The command post itself, on a stand-in radio and clock (stub/)
+T=$(mktemp /tmp/hx_chasqui_test.XXXXXX)
+g++ -std=c++17 -g -fsanitize=address,undefined -fno-sanitize-recover=all -Wall -Wextra -Wno-missing-field-initializers -Istub -I../main -I$J chasqui_test.cpp /tmp/hx_cjson.o -o "$T"
+"$T"; rc=$?; rm -f "$T"; [ $rc -eq 0 ] || exit $rc
 # Time zones
 T=$(mktemp /tmp/hx_tz_test.XXXXXX)
 g++ -std=c++17 -g -fsanitize=address,undefined -fno-sanitize-recover=all -Wall -Wextra tz_test.cpp -o "$T"

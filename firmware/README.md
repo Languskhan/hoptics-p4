@@ -4,6 +4,11 @@ A native ESP-IDF MeshCore companion for the CrowPanel Advanced 10.1" (ESP32-P4 r
 
 **Status: beta.** Runs on boards V1.2 and V1.3 (ESP32-P4 chip revision v1.x).
 
+### New in 0.5.8
+- **Chasqui, NEED HELP:** a runner's call sounds the alarm whichever message brings it, so a lost first call no longer goes unheard. This console's own call never waits behind another message, repeats three times until someone answers, carries on after a restart, and **OK** goes twice more so a lost one doesn't leave you red.
+- **Honest places:** a position 15 minutes old or more is faded on the map, and shows its age in the runners list.
+- **Markers:** one busy runner can't push out yours or everyone else's. You can have 16 of your own.
+
 ### New in 0.5.7
 - **15 themes:** the same list as every Hoptics device, on the screen and on the web dashboard. The dashboard remembers its own pick in each browser.
 

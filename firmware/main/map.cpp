@@ -417,10 +417,11 @@ static void cq_place(double ox, double oy, int world) {
             const chq_runner_t *r = &s_cqr[k]; lv_color_t c = lv_color_hex(chq_st_color(r->st));
             int sz = r->help ? 26 : 18;
             lv_obj_set_size(d, sz, sz); lv_obj_set_pos(d, (int)px - sz / 2, (int)py - sz / 2); lv_obj_set_style_radius(d, LV_RADIUS_CIRCLE, 0);
-            lv_obj_set_style_bg_color(d, c, 0); lv_obj_set_style_bg_opa(d, LV_OPA_COVER, 0);
-            lv_obj_set_style_border_color(d, lv_color_white(), 0); lv_obj_set_style_border_width(d, r->help ? 4 : 2, 0);
-            lv_obj_set_style_shadow_color(d, c, 0); lv_obj_set_style_shadow_width(d, r->help ? 24 : 10, 0); lv_obj_set_style_shadow_opa(d, LV_OPA_70, 0);
+            lv_obj_set_style_bg_color(d, c, 0); lv_obj_set_style_border_color(d, lv_color_white(), 0); lv_obj_set_style_border_width(d, r->help ? 4 : 2, 0);
+            lv_obj_set_style_shadow_color(d, c, 0); lv_obj_set_style_shadow_width(d, r->help ? 24 : 10, 0);
             uint32_t age = now && r->t_pos && now >= r->t_pos ? (now - r->t_pos) / 60 : 0;
+            bool old = age >= 15 && !r->help;                               // where they were, not where they are: faded
+            lv_obj_set_style_bg_opa(d, old ? LV_OPA_40 : LV_OPA_COVER, 0); lv_obj_set_style_shadow_opa(d, old ? LV_OPA_TRANSP : LV_OPA_70, 0);
             if (age >= 60) snprintf(t, sizeof t, "%s  %luh", r->name, (unsigned long)(age / 60)); else snprintf(t, sizeof t, "%s  %lum", r->name, (unsigned long)age);
             lv_obj_set_style_text_color(l, c, 0);
             lv_obj_set_pos(l, (int)px + sz / 2 + 4, (int)py - 9);

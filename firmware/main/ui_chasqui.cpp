@@ -336,6 +336,9 @@ static void fill(void) {
         const chq_runner_t *h = &q_r[hk];
         char w[40] = "", a[24], b[320], nb[48], nm[48];
         if (h->has_pos) where(w, sizeof w, h->lat, h->lon);
+        if (w[0] && now && h->t_pos && now > h->t_pos && now - h->t_pos >= 900) {
+            char pa[24]; ago(pa, sizeof pa, now, h->t_pos); size_t k = strlen(w); snprintf(w + k, sizeof w - k, " (%s)", pa);
+        }
         ago(a, sizeof a, now, h->t_seen);
         nearest(h, CHR_NONE, nb, sizeof nb); nearest(h, CHR_MEDIC, nm, sizeof nm);
         snprintf(b, sizeof b, LV_SYMBOL_WARNING "  NEED HELP: %s%s%s%s  ·  %s%s%s\n%s%s%s%s%s%s%s", h->name, h->note[0] ? " (" : "", h->note, h->note[0] ? ")" : "",
@@ -360,6 +363,9 @@ static void fill(void) {
         set_text_if(lv_obj_get_child(r, 1), b);
         set_text_if(lv_obj_get_child(r, 2), chq_st_label(u->st)); text_color_if(lv_obj_get_child(r, 2), c);
         if (u->has_pos && !u->me) where(w, sizeof w, u->lat, u->lon);
+        if (w[0] && now && u->t_pos && now > u->t_pos && now - u->t_pos >= 900) {   // where they were: how long ago
+            char pa[24]; ago(pa, sizeof pa, now, u->t_pos); size_t k = strlen(w); snprintf(w + k, sizeof w - k, " (%s)", pa);
+        }
         ago(a, sizeof a, now, u->t_seen);
         if (!u->me && u->t_seen) snprintf(hp, sizeof hp, u->hops == 1 ? "1 hop" : u->hops ? "%u hops" : "direct", u->hops);
         snprintf(b, sizeof b, "%s%s%s%s%s%s%s%s%s", u->me ? "this console" : a, hp[0] ? "  ·  " : "", hp, w[0] ? "  ·  " : "", w,

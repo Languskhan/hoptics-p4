@@ -28,6 +28,7 @@ typedef struct {
     char note[CHQ_NOTE];
     uint8_t role;                // CHR_* (kept on this console only)
     bool acked;                  // this console answered their call for help (^K ACK)
+    uint32_t alarm_ms;           // when their call for help last sounded here (ms clock), 0 never
     char by[24];                 // a teammate on the way to them (^K ENRT), "" none
 } chq_runner_t;
 enum { CHR_NONE = 0, CHR_LEAD, CHR_MEDIC, CHR_SWEEP, CHR_DRIVER, CHR_N };   // roles: a label on the console, not sent
