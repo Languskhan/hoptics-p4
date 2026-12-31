@@ -4,6 +4,9 @@ A native ESP-IDF MeshCore companion for the CrowPanel Advanced 10.1" (ESP32-P4 r
 
 **Status: beta.** Runs on boards V1.2 and V1.3 (ESP32-P4 chip revision v1.x).
 
+### New in 0.5.7
+- **15 themes:** the same list as every Hoptics device, on the screen and on the web dashboard. The dashboard remembers its own pick in each browser.
+
 ### New in 0.5.6
 - **Reach, clearer:** a packet shows what this console heard at once, while the server is still being asked. **Trace a route** lists the repeaters this console hears directly first, since a trace has to start with one, and shows one repeater once even when the mesh mixes short and long path codes. A test of this console now counts its own saved position.
 
