@@ -70,7 +70,7 @@ lv_obj_t *button(lv_obj_t *p, int x, int y, int w, int h, const char *t, lv_even
         lv_obj_set_style_bg_color(b, lv_color_mix(C_ACC, C_BG, 60), LV_STATE_PRESSED); lv_obj_set_style_border_color(b, C_ACC, LV_STATE_PRESSED);
     }
     // disabled (lv_obj_add_state(b, LV_STATE_DISABLED)): flat line-coloured fill, muted text; say why next to it
-    lv_obj_set_style_bg_color(b, C_LINE, LV_STATE_DISABLED); lv_obj_set_style_border_color(b, C_LINE, LV_STATE_DISABLED);
+    lv_obj_set_style_bg_color(b, C_FILL, LV_STATE_DISABLED); lv_obj_set_style_border_color(b, C_LINE, LV_STATE_DISABLED);
     lv_obj_set_style_text_color(b, primary ? C_ON_ACC : C_TEXT, 0); lv_obj_set_style_text_color(b, C_MUTE, LV_STATE_DISABLED);
     lv_obj_t *l = lv_label_create(b); lv_label_set_text(l, t); lv_obj_center(l);   // label inherits the button's text colour
     lv_obj_set_style_text_font(l, &hx_f18, 0);

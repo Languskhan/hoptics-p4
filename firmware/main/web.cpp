@@ -42,6 +42,8 @@
 #include "net.h"
 #include "web.h"
 #include "web_assets.h"
+#include "theme.h"
+#include "theme_web.h"
 #include "mqtt_obs.h"
 #include "diag.h"
 #include "repstat.h"   // [R]
@@ -226,6 +228,27 @@ extern "C" void web_ota_confirm(bool install) {
 // ---------------- handlers ----------------
 static esp_err_t h_index(httpd_req_t *r) { sec_headers(r); httpd_resp_set_type(r, "text/html; charset=utf-8"); return httpd_resp_send(r, WEB_INDEX, sizeof WEB_INDEX - 1); }
 static esp_err_t h_css(httpd_req_t *r) { sec_headers(r); httpd_resp_set_type(r, "text/css"); return httpd_resp_send(r, WEB_CSS, sizeof WEB_CSS - 1); }
+// The themes: the screen's own list and pictures (theme_list.h, themes/), so nothing is stored twice.
+static esp_err_t h_theme_js(httpd_req_t *r) {
+    uint32_t pics = 0; size_t n;
+    for (int i = 0; i < TH_COUNT; i++) if (hx_theme_art(i, &n)) pics |= 1u << i;
+    char *b = (char *)malloc(HX_THEME_JS_MAX);
+    const int len = b ? hx_theme_js(b, HX_THEME_JS_MAX, pics) : -1;
+    if (len < 0) { free(b); return httpd_resp_send_err(r, HTTPD_500_INTERNAL_SERVER_ERROR, "Low on memory"); }
+    sec_headers(r); httpd_resp_set_type(r, "text/javascript");
+    esp_err_t e = httpd_resp_send_chunk(r, b, len);
+    free(b);
+    if (e == ESP_OK) e = httpd_resp_send_chunk(r, WEB_THEME_JS, sizeof WEB_THEME_JS - 1);
+    return e == ESP_OK ? httpd_resp_send_chunk(r, NULL, 0) : e;
+}
+static esp_err_t h_theme_jpg(httpd_req_t *r) {   // ?t= the theme's number
+    char q[8], v[3]; size_t n = 0; const uint8_t *a = NULL;
+    if (httpd_req_get_url_query_str(r, q, sizeof q) == ESP_OK && httpd_query_key_value(q, "t", v, sizeof v) == ESP_OK &&
+        v[0] >= '0' && v[0] <= '9' && (!v[1] || (v[1] >= '0' && v[1] <= '9'))) a = hx_theme_art(atoi(v), &n);
+    if (!a) return httpd_resp_send_404(r);
+    sec_headers(r); httpd_resp_set_type(r, "image/jpeg");
+    return httpd_resp_send(r, (const char *)a, (ssize_t)n);
+}
 static esp_err_t h_js(httpd_req_t *r) { sec_headers(r); httpd_resp_set_type(r, "text/javascript"); return httpd_resp_send(r, WEB_JS, sizeof WEB_JS - 1); }
 
 static esp_err_t h_login(httpd_req_t *r) {
@@ -1093,6 +1116,7 @@ extern "C" void web_start(void) {
     if (e != ESP_OK) { ESP_LOGE(TAG, "HTTPS start: %s", esp_err_to_name(e)); s_srv = NULL; return; }
     static const struct { const char *uri; httpd_method_t m; handler_t h; bool body; } U[] = {   // body: reads (and bounds) one
         {"/", HTTP_GET, h_index, false}, {"/app.css", HTTP_GET, h_css, false}, {"/app.js", HTTP_GET, h_js, false},
+        {"/theme.js", HTTP_GET, h_theme_js, false}, {"/theme.jpg", HTTP_GET, h_theme_jpg, false},
         {"/api/login", HTTP_POST, h_login, true}, {"/api/logout", HTTP_POST, h_logout, false},
         {"/api/status", HTTP_GET, h_status, false}, {"/api/ota", HTTP_POST, h_ota, true}, {"/api/ota/cancel", HTTP_POST, h_ota_cancel, false},
         {"/api/mqtt", HTTP_GET, h_mqtt_get, false}, {"/api/tile", HTTP_GET, h_tile, false}, {"/api/mqtt", HTTP_POST, h_mqtt_post, true},

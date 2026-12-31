@@ -93,3 +93,7 @@ g++ -std=c++17 -g -fsanitize=address,undefined -fno-sanitize-recover=all -Wall -
 T=$(mktemp /tmp/hx_prefs_test.XXXXXX)
 g++ -std=c++17 -g -fsanitize=address,undefined -fno-sanitize-recover=all -Wall -Wextra prefs_test.cpp -o "$T"
 "$T"; rc=$?; rm -f "$T"; [ $rc -eq 0 ] || exit $rc
+# The themes: contrast, and what a saved pick turns into
+T=$(mktemp /tmp/hx_theme_test.XXXXXX)
+g++ -std=c++17 -g -fsanitize=address,undefined -fno-sanitize-recover=all -Wall -Wextra theme_test.cpp -o "$T"
+"$T"; rc=$?; rm -f "$T"; [ $rc -eq 0 ] || exit $rc

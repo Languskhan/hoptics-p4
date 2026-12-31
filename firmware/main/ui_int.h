@@ -29,6 +29,7 @@
 #define C_RAIL  lv_color_hex(hx_th()->rail)
 #define C_CARD  lv_color_hex(hx_th()->card)
 #define C_LINE  lv_color_hex(hx_th()->line)
+#define C_FILL  (hx_th()->light ? lv_color_mix(C_ACC, C_CARD, 45) : C_LINE)   // a fill under words: a light theme's lines are too dark for it
 #define C_TEXT  lv_color_hex(hx_th()->text)
 #define C_DIM   lv_color_hex(hx_th()->dim)
 #define C_MUTE  lv_color_hex(hx_th()->mute)

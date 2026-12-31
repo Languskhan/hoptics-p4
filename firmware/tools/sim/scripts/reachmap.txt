@@ -1,5 +1,4 @@
 # The map behind Reach, and the Options page. With SIM_TILES=1 (after gen_tiles.py) the real loader draws the tiles.
-#@ themes 0 1 2 3 4 5
 page radio
 reachpg 0
 wait 6000

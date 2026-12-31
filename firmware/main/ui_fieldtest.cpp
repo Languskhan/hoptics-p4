@@ -432,7 +432,7 @@ static void build_setup(lv_obj_t *p) {
 
     s_why = text(p, &hx_f16, C_WARN, 0, 434, ""); lv_obj_set_width(s_why, 680); lv_label_set_long_mode(s_why, LV_LABEL_LONG_MODE_WRAP);
     s_start = button(p, FACE_W - 200, 426, 200, 56, LV_SYMBOL_PLAY "  Start test", start_cb, NULL, true);
-    lv_obj_set_style_bg_color(s_start, C_LINE, LV_STATE_DISABLED);           // label colour follows in setup_check
+    lv_obj_set_style_bg_color(s_start, C_FILL, LV_STATE_DISABLED);           // label colour follows in setup_check
 }
 
 // ---------- live face ----------

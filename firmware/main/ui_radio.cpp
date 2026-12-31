@@ -59,7 +59,7 @@ static act_t r_act[ACT_COLS]; static int r_act_head;              // ring, r_act
 static lv_obj_t *r_canvas; static uint16_t *r_px;                 // canvas buffer in PSRAM (64.8 KB)
 static uint16_t c565(lv_color_t c) { return lv_color_to_u16(c); }
 static void act_column(int col, const act_t *a) {                 // paint one column at screen column 'col'
-    uint16_t bg = c565(C_CARD), cell = c565(lv_color_mix(C_LINE, C_CARD, 140));
+    uint16_t bg = c565(C_CARD), cell = c565(hx_th()->light ? lv_color_mix(C_ACC, C_CARD, 28) : lv_color_mix(C_LINE, C_CARD, 140));
     uint16_t lvl[4] = {cell, c565(lv_color_mix(C_ACC, C_CARD, 120)), c565(lv_color_mix(C_ACC, C_CARD, 190)), c565(C_ACC)};
     uint16_t body[4] = {cell, c565(lv_color_mix(C_ACC, C_CARD, 55)), c565(lv_color_mix(C_ACC, C_CARD, 80)), c565(lv_color_mix(C_ACC, C_CARD, 110))};
     int top = -1, li = a->n >= 3 ? 3 : a->n;

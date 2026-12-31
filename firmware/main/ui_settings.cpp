@@ -50,7 +50,7 @@ void settings_sound_sync(void) {                         // changed on the Optio
     if (s_sound) lv_obj_add_state(s_sound_sw, LV_STATE_CHECKED); else lv_obj_remove_state(s_sound_sw, LV_STATE_CHECKED);
 }
 // ---- theme picker: saved now, used from the next start (restyling every widget live would cost far more) ----
-static lv_obj_t *s_th_chip[8], *s_th_note;
+static lv_obj_t *s_th_chip[TH_COUNT], *s_th_note;
 static void restart_timer_cb(lv_timer_t *) { esp_restart(); }
 // After a Wi-Fi update the new version checks itself (radio, screen, Wi-Fi) for up to a minute before it is kept.
 // A restart during that check counts as a failed start and the bootloader brings the old version back, so a theme
@@ -68,7 +68,7 @@ static void restart_do(void) {
 }
 static void theme_marks(void) {
     int sv = hx_theme_saved();
-    for (int i = 0; i < hx_theme_count() && i < 8; i++) {
+    for (int i = 0; i < hx_theme_count(); i++) {
         bool on = i == sv;
         lv_obj_set_style_border_color(s_th_chip[i], on ? C_ACC : C_LINE, 0);
         lv_obj_set_style_bg_opa(s_th_chip[i], on ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
@@ -188,25 +188,30 @@ void build_settings(lv_obj_t *pg) {
     hud_label(c5, 0, 0, "THEME");
     lv_obj_t *ob = button(c5, 412 - 128, -8, 128, 40, "Options " LV_SYMBOL_RIGHT, [](lv_event_t *) { options_open(); }, NULL, false);   // units, clock, maps, chime
     lv_obj_set_style_text_font(lv_obj_get_child(ob, 0), &hx_f16, 0); lv_obj_set_ext_click_area(ob, 4);
-    int n = hx_theme_count(); if (n > 8) n = 8;
+    lv_obj_t *tl = lv_obj_create(c5);                                // more themes than fit: this part scrolls
+    lv_obj_remove_style_all(tl); lv_obj_set_pos(tl, 0, 36); lv_obj_set_size(tl, 418, 94);
+    lv_obj_set_scroll_dir(tl, LV_DIR_VER); lv_obj_set_scrollbar_mode(tl, LV_SCROLLBAR_MODE_ON);
+    lv_obj_set_style_width(tl, 4, LV_PART_SCROLLBAR); lv_obj_set_style_bg_color(tl, C_MUTE, LV_PART_SCROLLBAR); lv_obj_set_style_bg_opa(tl, LV_OPA_COVER, LV_PART_SCROLLBAR);
+    int n = hx_theme_count();
     for (int i = 0; i < n; i++) {
         const hx_theme_t *t = hx_theme_at(i);
-        lv_obj_t *b = lv_button_create(c5);
-        lv_obj_set_pos(b, (i % 3) * 138, 36 + (i / 3) * 50); lv_obj_set_size(b, 130, 44);
+        lv_obj_t *b = lv_button_create(tl);
+        lv_obj_set_pos(b, (i % 3) * 136, (i / 3) * 42); lv_obj_set_size(b, 130, 38);
         lv_obj_set_style_radius(b, 6, 0); lv_obj_set_style_shadow_width(b, 0, 0); lv_obj_set_style_pad_all(b, 0, 0);
         lv_obj_set_style_border_width(b, 1, 0); lv_obj_set_style_bg_color(b, lv_color_mix(C_ACC, C_CARD, 50), 0);
         lv_obj_t *sw = lv_obj_create(b);                            // swatch: that theme's background with its accent
-        lv_obj_set_pos(sw, 10, 13); lv_obj_set_size(sw, 18, 18); no_click(sw);
-        lv_obj_set_style_bg_color(sw, lv_color_hex(t->bg), 0); lv_obj_set_style_bg_opa(sw, LV_OPA_COVER, 0);
+        lv_obj_set_pos(sw, 7, 10); lv_obj_set_size(sw, 18, 18); no_click(sw);
+        lv_obj_set_style_bg_color(sw, hx_th()->night ? C_BG : lv_color_hex(t->bg), 0); lv_obj_set_style_bg_opa(sw, LV_OPA_COVER, 0);
         lv_obj_set_style_border_width(sw, 3, 0); lv_obj_set_style_border_color(sw, hx_th()->night ? C_DIM : lv_color_hex(t->acc), 0); lv_obj_set_style_radius(sw, 3, 0);
         if (t != hx_th()) lv_obj_set_style_border_opa(sw, LV_OPA_40, 0);   // other themes dimmed (Night red shows no other accents)
-        lv_obj_t *l = text(b, &hx_f14, C_DIM, 36, 0, t->name); lv_obj_align(l, LV_ALIGN_LEFT_MID, 36, 0);
+        lv_obj_t *l = text(b, &hx_f14, C_DIM, 31, 0, t->name); lv_obj_align(l, LV_ALIGN_LEFT_MID, 31, 0);
         lv_obj_add_event_cb(b, theme_cb, LV_EVENT_CLICKED, (void *)(intptr_t)i);
         s_th_chip[i] = b;
     }
     s_th_note = text(c5, &hx_f14, C_MUTE, 0, 134, "");
     one_line(s_th_note, 412);
     theme_marks();
+    lv_obj_scroll_to_view(s_th_chip[hx_theme_saved()], LV_ANIM_OFF);
 
     lv_obj_t *c4 = box(pg, 464, 318, 440, 218, C_CARD);
     hud_label(c4, 0, 0, "ABOUT");

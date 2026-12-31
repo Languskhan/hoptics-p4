@@ -4,44 +4,28 @@
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "nvs.h"
+#include "driver/jpeg_decode.h"
 #include "theme.h"
 #include "src/themes/lv_theme_private.h"   // LVGL 9.2+: lv_theme_t is opaque; the child theme below copies one
 
-static const hx_theme_t THEMES[] = {
-    // name           bg        rail      card      line      text      dim       mute      soft      faint
-    //                acc       ok        good      warn      bad       mine      on_acc    opa  grid  hud   night
-    // Contrast (WCAG, on the card as drawn over the background): text >= 8:1, dim >= 5:1, mute >= 4.5:1,
-    // on_acc on acc >= 5:1. Night red keeps every colour red/orange (no white, blue or green) for dark-adapted eyes;
-    // its good / warn / bad step down in lightness as well as hue (pale amber 13.7:1, orange 7:1, red 5.2:1 on the
-    // card) so they stay apart when the hue differences are small.
-    {"Hoptics HUD",   0x050B13, 0x03080E, 0x0C1C2B, 0x1B3A52, 0xE6F4FF, 0x8FA6BB, 0x7790A6, 0xBFD6E6, 0x3D5366,
-                      0x43D9FF, 0x8FA6BB, 0x3DFFA8, 0xFFB23D, 0xFF4D6A, 0x0C3A52, 0x04121C, 200, true,  true,  false},
-    {"Night red",     0x080202, 0x050101, 0x1A0707, 0x3A1414, 0xFF8F80, 0xD06E62, 0xB06056, 0xEA8474, 0x5A2420,
-                      0xFF4433, 0xD06E62, 0xFFD27A, 0xF07A1E, 0xFF2A2A, 0x3A0F0B, 0x140302, 210, true,  true,  true},
-    {"Phosphor",      0x020A05, 0x010603, 0x081A0F, 0x16402A, 0xD8FFE6, 0x7FB894, 0x5F927A, 0xB4E8C6, 0x2E5A40,
-                      0x3DFF8C, 0x7FB894, 0x9DFF3D, 0xFFD23D, 0xFF5A5A, 0x0A3A20, 0x021208, 200, true,  true,  false},
-    {"Amber ops",     0x0B0803, 0x070502, 0x1C150A, 0x3F3018, 0xFFEFD6, 0xBFA582, 0x947E5F, 0xE6D2B0, 0x5C4B30,
-                      0xFFB23D, 0xBFA582, 0x9BE36B, 0xFF8A3D, 0xFF4D4D, 0x3F2A0A, 0x1A0F02, 200, true,  true,  false},
-    {"Classic",       0x15181C, 0x101316, 0x1F2328, 0x2E343B, 0xE8EAED, 0xA0A8B2, 0x8A939D, 0xC3C9D0, 0x5A636D,
-                      0x5CC8F0, 0xA0A8B2, 0x7FE3A5, 0xF2A93B, 0xF0616D, 0x0E3A4A, 0x15181C, 255, false, false, false},
-    {"Violet",        0x0A0714, 0x06040E, 0x17112B, 0x33285A, 0xF1EBFF, 0xA99FC4, 0x9186AE, 0xD5CAEE, 0x51476E,
-                      0xB79CFF, 0xA99FC4, 0x5DF2B0, 0xFFB84D, 0xFF5D78, 0x33246A, 0x0E0620, 200, true,  true,  false},   // new themes go at the end (the number is saved)
-};
-#define N_THEMES ((int)(sizeof THEMES / sizeof THEMES[0]))
+#define N_THEMES ((int)TH_COUNT)
 static int s_cur;
 
 extern "C" const hx_theme_t *hx_th(void) { return &THEMES[s_cur]; }
 extern "C" int hx_theme_count(void) { return N_THEMES; }
 extern "C" const hx_theme_t *hx_theme_at(int i) { return (i >= 0 && i < N_THEMES) ? &THEMES[i] : &THEMES[0]; }
 extern "C" int hx_theme_saved(void) {
-    nvs_handle_t h; uint8_t v = 0;
-    if (nvs_open("hxui", NVS_READONLY, &h) == ESP_OK) { nvs_get_u8(h, "theme", &v); nvs_close(h); }
-    return v < N_THEMES ? v : 0;                         // never trust a stored index
+    nvs_handle_t h; uint8_t v = 0, old = 0; bool have = false, have_old = false;
+    if (nvs_open("hxui", NVS_READONLY, &h) == ESP_OK) {
+        have = nvs_get_u8(h, "theme2", &v) == ESP_OK; have_old = nvs_get_u8(h, "theme", &old) == ESP_OK;
+        nvs_close(h);
+    }
+    return hx_theme_from(have, v, have_old, old);
 }
 extern "C" void hx_theme_save(int i) {
     if (i < 0 || i >= N_THEMES) return;
     nvs_handle_t h;
-    if (nvs_open("hxui", NVS_READWRITE, &h) == ESP_OK) { nvs_set_u8(h, "theme", (uint8_t)i); nvs_commit(h); nvs_close(h); }
+    if (nvs_open("hxui", NVS_READWRITE, &h) == ESP_OK) { nvs_set_u8(h, "theme2", (uint8_t)i); nvs_commit(h); nvs_close(h); }
 }
 extern "C" void hx_theme_load(void) { s_cur = hx_theme_saved(); }
 
@@ -64,16 +48,80 @@ static void line(uint16_t *px, float x0, float y0, float x1, float y1, uint32_t 
     float dx = x1 - x0, dy = y1 - y0; int n = (int)(fabsf(dx) > fabsf(dy) ? fabsf(dx) : fabsf(dy)) + 1;
     for (int i = 0; i <= n; i++) plot(px, (int)(x0 + dx * i / n + 0.5f), (int)(y0 + dy * i / n + 0.5f), 0, col, a);
 }
+// The themes' pictures: 640x368 JPEGs (themes/, made by tools/make_theme_art.py), decoded on the P4's JPEG hardware once at boot.
+#define ART(n) extern const uint8_t n##_a[] asm("_binary_" #n "_jpg_start"), n##_z[] asm("_binary_" #n "_jpg_end");
+ART(th_8bit) ART(th_containment) ART(th_terminal) ART(th_rainbow) ART(th_waifu) ART(th_fieldops) ART(th_bunker) ART(th_bluffman) ART(th_amber) ART(th_dracula) ART(th_waterfall)
+#define AW 640
+#define AH 368
+const uint8_t *hx_theme_art(int i, size_t *n) {   // a theme's picture (also for the web dashboard), or NULL
+    static const struct { const uint8_t *a, *z; } PIC[TH_COUNT] = {
+        {}, {}, {th_8bit_a, th_8bit_z}, {th_containment_a, th_containment_z}, {th_terminal_a, th_terminal_z}, {th_rainbow_a, th_rainbow_z},
+        {th_waifu_a, th_waifu_z}, {th_fieldops_a, th_fieldops_z}, {th_bunker_a, th_bunker_z}, {th_bluffman_a, th_bluffman_z}, {},
+        {th_amber_a, th_amber_z}, {th_dracula_a, th_dracula_z}, {th_waterfall_a, th_waterfall_z}, {}};
+    if (i < 0 || i >= TH_COUNT || !PIC[i].a) return NULL;
+    *n = (size_t)(PIC[i].z - PIC[i].a);
+    return PIC[i].a;
+}
+static bool paint_art(uint16_t *px) {
+    size_t n = 0;
+    const uint8_t *jpg = hx_theme_art(s_cur, &n);
+    if (!jpg) return false;
+    jpeg_decoder_handle_t dec = NULL; jpeg_decode_engine_cfg_t ec = {}; ec.timeout_ms = 200;
+    if (jpeg_new_decoder_engine(&ec, &dec) != ESP_OK) return false;
+    jpeg_decode_memory_alloc_cfg_t ic = {}, oc = {}; ic.buffer_direction = JPEG_DEC_ALLOC_INPUT_BUFFER; oc.buffer_direction = JPEG_DEC_ALLOC_OUTPUT_BUFFER;
+    size_t in_n = 0, out_n = 0; uint32_t got = 0;
+    uint8_t *in = (uint8_t *)jpeg_alloc_decoder_mem(n, &ic, &in_n), *out = (uint8_t *)jpeg_alloc_decoder_mem(AW * AH * 3, &oc, &out_n);
+    jpeg_decode_picture_info_t pi = {};
+    jpeg_decode_cfg_t dc = {}; dc.output_format = JPEG_DECODE_OUT_FORMAT_RGB888; dc.rgb_order = JPEG_DEC_RGB_ELEMENT_ORDER_RGB;
+    bool ok = in && out && jpeg_decoder_get_info(jpg, (uint32_t)n, &pi) == ESP_OK && pi.width == AW && pi.height == AH;
+    if (ok) {
+        memcpy(in, jpg, n);
+        ok = jpeg_decoder_process(dec, &dc, in, (uint32_t)n, out, (uint32_t)out_n, &got) == ESP_OK && got >= AW * AH * 3;
+    }
+    if (ok) {                                            // smoothly up to the screen, a quarter of the way to the theme's background (light: half, dark words sit right on it)
+        const int keep = hx_th()->light ? 2 : 3;
+        const uint32_t bg = hx_th()->bg; const int B[3] = {(int)(bg >> 16) & 255, (int)(bg >> 8) & 255, (int)bg & 255};
+        static const uint8_t bayer[4][4] = {{0, 8, 2, 10}, {12, 4, 14, 6}, {3, 11, 1, 9}, {15, 7, 13, 5}};   // no bands in 16-bit colour
+        for (int y = 0; y < 600; y++) {
+            const int v = y * (AH - 1) * 256 / 599, y0 = v >> 8, fy = v & 255; const uint8_t *r0 = out + (size_t)y0 * AW * 3, *r1 = y0 + 1 < AH ? r0 + AW * 3 : r0;
+            for (int x = 0; x < 1024; x++) {
+                const int u = x * (AW - 1) * 256 / 1023, x0 = u >> 8, fx = u & 255, a = x0 * 3, b = x0 + 1 < AW ? a + 3 : a, t = bayer[y & 3][x & 3];
+                int m[3];
+                for (int k = 0; k < 3; k++)
+                    m[k] = ((((r0[a + k] * (256 - fx) + r0[b + k] * fx) * (256 - fy) + (r1[a + k] * (256 - fx) + r1[b + k] * fx) * fy) >> 16) * keep + B[k] * (4 - keep)) / 4;
+                const int R = (m[0] * 2 + t) >> 4, G = (m[1] * 4 + t) >> 4, Bl = (m[2] * 2 + t) >> 4;
+                px[y * 1024 + x] = (uint16_t)((R > 31 ? 31 : R) << 11 | (G > 63 ? 63 : G) << 5 | (Bl > 31 ? 31 : Bl));
+            }
+        }
+    }
+    free(in); free(out); jpeg_del_decoder_engine(dec);
+    return ok;
+}
+static void paint_grid(uint16_t *px);
 static lv_image_dsc_t s_bg_dsc;
 extern "C" void hx_theme_paint_bg(lv_obj_t *scr) {
     const hx_theme_t *t = hx_th();
     lv_obj_set_style_bg_color(scr, lv_color_hex(t->bg), 0);
     lv_obj_set_style_bg_opa(scr, LV_OPA_COVER, 0);
-    if (!t->grid) return;
+    if (!t->grid && (s_cur == TH_PLAIN || s_cur == TH_NIGHTRED || s_cur == TH_EPAPER)) return;    // no picture
     const size_t sz = 1024 * 600 * 2;
     if (heap_caps_get_free_size(MALLOC_CAP_SPIRAM) < sz + 4 * 1024 * 1024) { ESP_LOGW("THEME", "PSRAM short, plain background"); return; }
     uint16_t *px = (uint16_t *)heap_caps_malloc(sz, MALLOC_CAP_SPIRAM);
     if (!px) return;
+    if (t->grid) paint_grid(px);
+    else if (!paint_art(px)) { heap_caps_free(px); return; }                  // no picture: the plain background
+    memset(&s_bg_dsc, 0, sizeof s_bg_dsc);
+    s_bg_dsc.header.magic = LV_IMAGE_HEADER_MAGIC; s_bg_dsc.header.cf = LV_COLOR_FORMAT_RGB565;
+    s_bg_dsc.header.w = 1024; s_bg_dsc.header.h = 600; s_bg_dsc.header.stride = 1024 * 2;
+    s_bg_dsc.data_size = sz; s_bg_dsc.data = (const uint8_t *)px;
+    lv_obj_t *img = lv_image_create(scr);
+    lv_image_set_src(img, &s_bg_dsc); lv_obj_set_pos(img, 0, 0);
+    lv_obj_remove_flag(img, (lv_obj_flag_t)(LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE));
+    lv_obj_move_to_index(img, 0);
+}
+
+static void paint_grid(uint16_t *px) {
+    const hx_theme_t *t = hx_th();
     // radial glow toward the upper right, fading to the theme background at the edges
     uint32_t glow = mix(t->bg, t->acc, 0.10f), edge = mix(t->bg, 0x000000, 0.35f);
     for (int y = 0; y < 600; y++)
@@ -101,15 +149,6 @@ extern "C" void hx_theme_paint_bg(lv_obj_t *scr) {
         if (dx * dx + dy * dy < 150 * 150) line(px, pt[i][0], pt[i][1], pt[j][0], pt[j][1], t->acc, 0.10f);
     }
     for (int i = 0; i < 26; i++) for (int dy = -1; dy <= 1; dy++) for (int dx = -1; dx <= 1; dx++) plot(px, (int)pt[i][0] + dx, (int)pt[i][1] + dy, 0, t->acc, 0.30f);
-
-    memset(&s_bg_dsc, 0, sizeof s_bg_dsc);
-    s_bg_dsc.header.magic = LV_IMAGE_HEADER_MAGIC; s_bg_dsc.header.cf = LV_COLOR_FORMAT_RGB565;
-    s_bg_dsc.header.w = 1024; s_bg_dsc.header.h = 600; s_bg_dsc.header.stride = 1024 * 2;
-    s_bg_dsc.data_size = sz; s_bg_dsc.data = (const uint8_t *)px;
-    lv_obj_t *img = lv_image_create(scr);
-    lv_image_set_src(img, &s_bg_dsc); lv_obj_set_pos(img, 0, 0);
-    lv_obj_remove_flag(img, (lv_obj_flag_t)(LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE));
-    lv_obj_move_to_index(img, 0);
 }
 
 // HUD corner brackets: drawn by the card itself after its children (two rectangles per corner), so there are no
@@ -189,7 +228,7 @@ extern "C" void hx_theme_lvgl(const lv_font_t *font, const lv_font_t *key_font) 
     lv_color_t acc_tint = lv_color_mix(acc, card, 64);             // about 25 % accent over the card colour
     lv_display_t *disp = lv_display_get_default();
     if (!disp) return;
-    lv_theme_t *base = lv_theme_default_init(disp, acc, lv_color_hex(t->warn), true, font);   // dark mode: no button shadows
+    lv_theme_t *base = lv_theme_default_init(disp, acc, lv_color_hex(t->warn), !t->light, font);
 
     lv_style_init(&st_txt); lv_style_set_text_color(&st_txt, tx);
     lv_style_init(&st_sb); lv_style_set_bg_color(&st_sb, ln); lv_style_set_bg_opa(&st_sb, LV_OPA_COVER);
@@ -210,9 +249,9 @@ extern "C" void hx_theme_lvgl(const lv_font_t *font, const lv_font_t *key_font) 
     lv_style_set_border_width(&st_mb, 1); lv_style_set_border_color(&st_mb, acc); lv_style_set_radius(&st_mb, 6);
     lv_style_set_shadow_width(&st_mb, 0); lv_style_set_text_color(&st_mb, tx); lv_style_set_pad_all(&st_mb, 8);
     lv_style_init(&st_mb_back); lv_style_set_bg_color(&st_mb_back, lv_color_black()); lv_style_set_bg_opa(&st_mb_back, LV_OPA_60);
-    lv_style_init(&st_track); lv_style_set_bg_color(&st_track, ln); lv_style_set_bg_opa(&st_track, LV_OPA_COVER);
+    lv_style_init(&st_track); lv_style_set_bg_color(&st_track, t->light ? lv_color_mix(mute, card, 110) : ln); lv_style_set_bg_opa(&st_track, LV_OPA_COVER);
     lv_style_init(&st_acc_bg); lv_style_set_bg_color(&st_acc_bg, acc); lv_style_set_bg_opa(&st_acc_bg, LV_OPA_COVER);
-    lv_style_init(&st_knob); lv_style_set_bg_color(&st_knob, tx); lv_style_set_bg_opa(&st_knob, LV_OPA_COVER); lv_style_set_shadow_width(&st_knob, 0);
+    lv_style_init(&st_knob); lv_style_set_bg_color(&st_knob, t->light ? card : tx); lv_style_set_bg_opa(&st_knob, LV_OPA_COVER); lv_style_set_shadow_width(&st_knob, 0);
     lv_style_init(&st_list); lv_style_set_bg_color(&st_list, card); lv_style_set_bg_opa(&st_list, LV_OPA_COVER);
     lv_style_set_border_width(&st_list, 1); lv_style_set_border_color(&st_list, ln); lv_style_set_radius(&st_list, 6);
     lv_style_set_text_color(&st_list, tx);
