@@ -21,8 +21,8 @@ enum { TH_HOPTICS, TH_PLAIN, TH_8BIT, TH_CONTAINMENT, TH_TERMINAL, TH_RAINBOW, T
 // The pick is kept as "theme2". "theme" is the older list's number: read once, when there is no "theme2" yet.
 static inline int hx_theme_from(bool have, uint8_t saved, bool have_old, uint8_t old) {
     static const uint8_t WAS[] = {TH_HOPTICS, TH_NIGHTRED, TH_TERMINAL, TH_AMBER, TH_PLAIN, TH_DRACULA};  // HUD, Night red, Phosphor, Amber ops, Classic, Violet
-    if (have) return saved < TH_COUNT ? saved : TH_HOPTICS;                                              // never trust a stored index
-    return have_old && old < sizeof WAS ? WAS[old] : TH_HOPTICS;
+    if (have) return saved < TH_COUNT ? saved : (int)TH_HOPTICS;                                              // never trust a stored index
+    return have_old && old < sizeof WAS ? WAS[old] : (int)TH_HOPTICS;
 }
 
 static const hx_theme_t THEMES[] = {

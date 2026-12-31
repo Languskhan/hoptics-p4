@@ -12,7 +12,7 @@ static double con(uint32_t a, uint32_t b) { double x = lum(a), y = lum(b); retur
 
 int main(int argc, char **argv) {
     static char js[HX_THEME_JS_MAX];
-    const int len = hx_theme_js(js, sizeof js, 0x7BFC & ~(1u << TH_NIGHTRED));   // every theme with a picture (theme.cpp PIC)
+    const int len = hx_theme_js(js, sizeof js, 0x7FFC & ~(1u << TH_NIGHTRED | 1u << TH_EPAPER));   // every theme with a picture (theme.cpp PIC)
     if (argc > 1 && !strcmp(argv[1], "--js")) { fputs(js, stdout); return len < 0; }     // for tools/sim/powerweb_dash_mock.py
     static const char *NAMES[TH_COUNT] = {"Hoptics", "Plain", "8-Bit", "Containment", "Terminal", "Rainbow", "Waifu", "Field Ops", "Bunker", "Bluffman",
                                           "Night red", "Amber CRT", "Dracula", "Waterfall", "E-paper"};

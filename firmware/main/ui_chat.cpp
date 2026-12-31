@@ -285,6 +285,8 @@ static lv_obj_t *meta_row(lv_obj_t *b) {
 }
 static lv_obj_t *mono(lv_obj_t *p, lv_color_t c, const char *t) { return text(p, &hx_mono12, c, 0, 0, t); }
 #define BUBBLE_MAX 470
+// a small word on your own bubble: its colour moved towards the text, or the text itself on a light theme, so it reads
+static lv_color_t on_mine(lv_color_t c) { return lv_color_mix(C_TEXT, c, hx_th()->light ? LV_OPA_COVER : 110); }
 static void bubble(const hx_msg_t *m, const hx_status_t *st, uint32_t now_ms) {
     lv_obj_t *parent = c_view;
     if (m->outgoing) {                                          // full-width row, bubble pushed to the right
@@ -339,11 +341,11 @@ static void bubble(const hx_msg_t *m, const hx_status_t *st, uint32_t now_ms) {
         if (when[0]) mono(r, C_MUTE, when);
         return;
     }
-    if (when[0]) mono(r, C_MUTE, when);
-    if (m->resent) mono(r, C_MUTE, "resent");
-    else if (m->state == HX_ST_ACKED) mono(r, C_GOOD, LV_SYMBOL_OK " delivered");
-    else if (m->state == HX_ST_FAILED) mono(r, C_BAD, !m->pk.tx ? "not sent: too fast" : m->kind == HX_MSG_DM ? "not confirmed" : "not sent");
-    else mono(r, C_DIM, m->kind == HX_MSG_DM ? "sent, waiting" : "sent");
+    if (when[0]) mono(r, on_mine(C_MUTE), when);
+    if (m->resent) mono(r, on_mine(C_MUTE), "resent");
+    else if (m->state == HX_ST_ACKED) mono(r, on_mine(C_GOOD), LV_SYMBOL_OK " delivered");
+    else if (m->state == HX_ST_FAILED) mono(r, on_mine(C_BAD), !m->pk.tx ? "not sent: too fast" : m->kind == HX_MSG_DM ? "not confirmed" : "not sent");
+    else mono(r, on_mine(C_DIM), m->kind == HX_MSG_DM ? "sent, waiting" : "sent");
     if (m->heard) {                                             // repeaters we heard passing it on
         int o = snprintf(t, sizeof t, LV_SYMBOL_OK " heard by %u", m->heard_n ? m->heard_n : 1);
         int nb = m->heard_n < 3 ? m->heard_n : 3;
@@ -355,9 +357,9 @@ static void bubble(const hx_msg_t *m, const hx_status_t *st, uint32_t now_ms) {
             else o += snprintf(t + o, sizeof t - o, "%s%02X%02X", i ? ", " : " (", m->heard_by[i][0], m->heard_by[i][1]);
         }
         if (nb && o > 0 && o < (int)sizeof t) snprintf(t + o, sizeof t - o, "%s)", m->heard_n > nb ? ", \xE2\x80\xA6" : "");
-        mono(nb ? meta_row(b) : r, C_GOOD, t);                  // with names it's up to ~380 px: own line, or the bubble clips it
+        mono(nb ? meta_row(b) : r, on_mine(C_GOOD), t);                  // with names it's up to ~380 px: own line, or the bubble clips it
     }
-    if (int vn = verified(m)) { snprintf(t, sizeof t, LV_SYMBOL_OK " Verified: %d%s observers heard it", vn, vn >= RX_REPORTS_MAX ? "+" : ""); if (vn == 1) snprintf(t, sizeof t, LV_SYMBOL_OK " Verified: 1 observer heard it"); mono(meta_row(b), C_ACC, t); }
+    if (int vn = verified(m)) { snprintf(t, sizeof t, LV_SYMBOL_OK " Verified: %d%s observers heard it", vn, vn >= RX_REPORTS_MAX ? "+" : ""); if (vn == 1) snprintf(t, sizeof t, LV_SYMBOL_OK " Verified: 1 observer heard it"); mono(meta_row(b), on_mine(C_ACC), t); }
     if (m->state == HX_ST_FAILED && !m->resent) {                // offer to send it again (DM not confirmed, or never sent)
         lv_obj_t *br = meta_row(b);
         lv_obj_t *rb = button(br, 0, 0, 120, 44, LV_SYMBOL_REFRESH " Resend", resend_btn_cb, (void *)(uintptr_t)((uintptr_t)m->id << 1), true);

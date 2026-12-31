@@ -108,7 +108,7 @@ function set(i){cur=i;const[n,lt,pic,c]=HXT[i],own=n==='Hoptics'||n==='Plain';R.
 let saved=null;try{saved=localStorage.getItem('hx.theme');}catch(e){}   // storage blocked: Hoptics
 set(Math.max(0,HXT.findIndex(t=>t[0]===saved)));
 document.addEventListener('DOMContentLoaded',()=>{const s=document.getElementById('theme');HXT.forEach((t,i)=>s.add(new Option(t[0],String(i))));
- s.value=String(cur);s.hidden=false;s.addEventListener('change',()=>{set(Number(s.value));try{localStorage.setItem('hx.theme',HXT[cur][0]);}catch(e){}document.dispatchEvent(new Event('hxtheme'));});});
+ s.value=String(cur);s.hidden=false;s.addEventListener('change',()=>{set(Number(s.value));try{localStorage.setItem('hx.theme',HXT[cur][0]);}catch(e){}});});
 })();
 )HX";
 static const char WEB_CSS[] = R"HX([hidden]{display:none!important}td,pre,#hname,.kv .v{unicode-bidi:isolate}
@@ -203,7 +203,7 @@ h3.fh::after{content:"";margin-left:auto;width:7px;height:7px;border-right:1.5px
 .th header,.th #jump{background:color-mix(in srgb,var(--bg) 94%,transparent)}.th .card{background:color-mix(in srgb,var(--card) 92%,transparent);box-shadow:none}
 .th input,.th select,.th pre,.th #cq_map{background-color:var(--bg)}.th button{box-shadow:none}.th .b2,.th .st,.th header button{box-shadow:inset 0 0 0 1px var(--ln)}.th .st.on{box-shadow:inset 0 0 0 1.5px var(--cy)}
 .th #jump a.on,.th .st.on,.th code{color:var(--tx)}.th header svg{filter:none}.th header stop{stop-color:var(--cy)}.th header circle[fill^="#"]{fill:var(--cy)}
-.th #rx{--st:color-mix(in srgb,var(--bg) 88%,transparent);--ink:var(--tx);--stmu:var(--tx2);--ring:var(--ln)}
+.th #rx{--st:color-mix(in srgb,var(--bg) 88%,transparent);--ink:var(--tx);--stmu:var(--tx2);--ring:var(--ln);--opb:var(--bg)}
 )HX";
 
 static const char WEB_JS[] = R"HX('use strict';
@@ -530,6 +530,5 @@ function rxstart(){if(RX||typeof HxReach==='undefined')return;
  rxload().then(()=>RX.show());RXT=setInterval(rxload,3000);}
 if('IntersectionObserver' in window)new IntersectionObserver((E,io)=>{if(E.some(e=>e.isIntersecting)){io.disconnect();rxstart();}}).observe($('rx'));else rxstart();
 setInterval(cload,3000);
-document.addEventListener('hxtheme',()=>{if(RX){RX.hide();RX.show();}});   // its map is drawn in the theme's colours
 fetch('/api/status',{cache:'no-store'}).then(r=>{show(r.ok);if(r.ok)cload();}).catch(()=>show(false));
 )HX";
