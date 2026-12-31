@@ -11,6 +11,7 @@
 extern "C" {
 #endif
 const hx_theme_t *hx_th(void);           // active theme (never NULL)
+const uint8_t *hx_theme_art(int i, size_t *n);   // its picture (a 640x368 JPEG in flash) and the size, or NULL
 int  hx_theme_count(void);
 const hx_theme_t *hx_theme_at(int i);
 int  hx_theme_saved(void);               // index stored in NVS (what will be used after a restart)

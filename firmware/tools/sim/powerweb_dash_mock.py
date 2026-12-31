@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 # Dashboard check: serves main/web_assets.h (page, CSS, JS) with the device's security headers and a fake API on
 # http://127.0.0.1:PORT, so the page can be rendered in headless Chrome against normal or hostile data.
-#   python3 -I powerweb_dash_mock.py <firmware dir> <port> <mode>
+#   python3 -I powerweb_dash_mock.py <firmware dir> <port> <mode> [theme.js list: the output of test/theme_test.cpp --js]
 #   mode: normal | hostile (long/HTML/emoji names, huge numbers) | missing (fields left out) | garbage (not JSON)
 # Any script the page manages to run from the data would set window.pwned or call /pwned (logged as PWNED).
-import http.server, json, re, sys
+import glob, http.server, json, re, sys
 
 FW, PORT, MODE = sys.argv[1], int(sys.argv[2]), sys.argv[3]
 src = open(FW + "/main/web_assets.h", encoding="utf-8").read()
@@ -12,7 +12,9 @@ def asset(name):
     m = re.search(r'static const char ' + name + r'\[\] = R"HX\((.*?)\)HX";', src, re.S)
     return m.group(1).encode()
 FILES = {"/": (asset("WEB_INDEX"), "text/html; charset=utf-8"), "/app.css": (asset("WEB_CSS"), "text/css"),
-         "/app.js": (asset("WEB_JS"), "text/javascript")}
+         "/app.js": (asset("WEB_JS"), "text/javascript"), "/reach.js": (open(FW + "/main/web/reach.js", "rb").read(), "text/javascript")}
+if len(sys.argv) > 4: FILES["/theme.js"] = (open(sys.argv[4], "rb").read() + asset("WEB_THEME_JS"), "text/javascript")
+NAMES = [re.sub(r"\W", "", n.lower()).replace("ambercrt", "amber") for n in re.findall(r'^    \{"([^"]+)"', open(FW + "/main/theme_list.h", encoding="utf-8").read(), re.M)]
 CSP = ("default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; "
        "frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
 XSS = '<img src=x onerror="window.pwned=1;fetch(\'/pwned\')"><script>window.pwned=2</script>'
@@ -90,6 +92,9 @@ class H(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         p = self.path.split("?")[0]
         if p == "/pwned": print("PWNED", flush=True); return self.send(404, b"", "text/plain")
+        if p == "/theme.jpg":
+            f = glob.glob(f"{FW}/main/themes/th_{NAMES[int(self.path.split('t=')[1])]}.jpg")
+            return self.send(200, open(f[0], "rb").read(), "image/jpeg") if f else self.send(404, b"", "text/plain")
         if p in FILES: return self.send(200, *FILES[p])
         if p == "/api/status":
             if MODE == "garbage": return self.send(200, b"{\"ver\":\"0.4.8\",<<garbage", "application/json")

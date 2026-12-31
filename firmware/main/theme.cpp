@@ -53,14 +53,19 @@ static void line(uint16_t *px, float x0, float y0, float x1, float y1, uint32_t 
 ART(th_8bit) ART(th_containment) ART(th_terminal) ART(th_rainbow) ART(th_waifu) ART(th_fieldops) ART(th_bunker) ART(th_bluffman) ART(th_amber) ART(th_dracula) ART(th_waterfall)
 #define AW 640
 #define AH 368
-static bool paint_art(uint16_t *px) {
+const uint8_t *hx_theme_art(int i, size_t *n) {   // a theme's picture (also for the web dashboard), or NULL
     static const struct { const uint8_t *a, *z; } PIC[TH_COUNT] = {
         {}, {}, {th_8bit_a, th_8bit_z}, {th_containment_a, th_containment_z}, {th_terminal_a, th_terminal_z}, {th_rainbow_a, th_rainbow_z},
         {th_waifu_a, th_waifu_z}, {th_fieldops_a, th_fieldops_z}, {th_bunker_a, th_bunker_z}, {th_bluffman_a, th_bluffman_z}, {},
         {th_amber_a, th_amber_z}, {th_dracula_a, th_dracula_z}, {th_waterfall_a, th_waterfall_z}, {}};
-    const uint8_t *jpg = PIC[s_cur].a;
-    const size_t n = jpg ? (size_t)(PIC[s_cur].z - jpg) : 0;
-    if (!n) return false;
+    if (i < 0 || i >= TH_COUNT || !PIC[i].a) return NULL;
+    *n = (size_t)(PIC[i].z - PIC[i].a);
+    return PIC[i].a;
+}
+static bool paint_art(uint16_t *px) {
+    size_t n = 0;
+    const uint8_t *jpg = hx_theme_art(s_cur, &n);
+    if (!jpg) return false;
     jpeg_decoder_handle_t dec = NULL; jpeg_decode_engine_cfg_t ec = {}; ec.timeout_ms = 200;
     if (jpeg_new_decoder_engine(&ec, &dec) != ESP_OK) return false;
     jpeg_decode_memory_alloc_cfg_t ic = {}, oc = {}; ic.buffer_direction = JPEG_DEC_ALLOC_INPUT_BUFFER; oc.buffer_direction = JPEG_DEC_ALLOC_OUTPUT_BUFFER;
