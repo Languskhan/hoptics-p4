@@ -226,8 +226,15 @@ extern "C" void web_ota_confirm(bool install) {
 }
 
 // ---------------- handlers ----------------
-static esp_err_t h_index(httpd_req_t *r) { sec_headers(r); httpd_resp_set_type(r, "text/html; charset=utf-8"); return httpd_resp_send(r, WEB_INDEX, sizeof WEB_INDEX - 1); }
-static esp_err_t h_css(httpd_req_t *r) { sec_headers(r); httpd_resp_set_type(r, "text/css"); return httpd_resp_send(r, WEB_CSS, sizeof WEB_CSS - 1); }
+// The page's files are stored gzipped (tools/gz_web.py) and sent as they are: every browser unpacks them.
+#define WEB_GZ(name) extern const char name##_s[] asm("_binary_" #name "_gz_start"), name##_e[] asm("_binary_" #name "_gz_end")
+WEB_GZ(index_html); WEB_GZ(app_css); WEB_GZ(app_js); WEB_GZ(reach_js);
+static esp_err_t send_gz(httpd_req_t *r, const char *type, const char *s, const char *e) {
+    sec_headers(r); httpd_resp_set_type(r, type); httpd_resp_set_hdr(r, "Content-Encoding", "gzip");
+    return httpd_resp_send(r, s, e - s);
+}
+static esp_err_t h_index(httpd_req_t *r) { return send_gz(r, "text/html; charset=utf-8", index_html_s, index_html_e); }
+static esp_err_t h_css(httpd_req_t *r) { return send_gz(r, "text/css", app_css_s, app_css_e); }
 // The themes: the screen's own list and pictures (theme_list.h, themes/), so nothing is stored twice.
 static esp_err_t h_theme_js(httpd_req_t *r) {
     uint32_t pics = 0; size_t n;
@@ -249,7 +256,7 @@ static esp_err_t h_theme_jpg(httpd_req_t *r) {   // ?t= the theme's number
     sec_headers(r); httpd_resp_set_type(r, "image/jpeg");
     return httpd_resp_send(r, (const char *)a, (ssize_t)n);
 }
-static esp_err_t h_js(httpd_req_t *r) { sec_headers(r); httpd_resp_set_type(r, "text/javascript"); return httpd_resp_send(r, WEB_JS, sizeof WEB_JS - 1); }
+static esp_err_t h_js(httpd_req_t *r) { return send_gz(r, "text/javascript", app_js_s, app_js_e); }
 
 static esp_err_t h_login(httpd_req_t *r) {
     if (!post_ok(r)) return deny(r);
@@ -500,12 +507,7 @@ static esp_err_t h_radio_post(httpd_req_t *r) {
 // page's server one question, GET /api/reach?id= hands over its reply once; POST /api/trace and GET /api/trace. The page
 // never gives an address: it names a lookup, and the path is built from checked values (reach_path.h). The server's reply
 // goes on as it came, as JSON with nosniff; the page checks every field.
-extern const uint8_t reach_js_start[] asm("_binary_reach_js_start");
-extern const uint8_t reach_js_end[] asm("_binary_reach_js_end");
-static esp_err_t h_reach_js(httpd_req_t *r) {
-    sec_headers(r); httpd_resp_set_type(r, "text/javascript");
-    return httpd_resp_send(r, (const char *)reach_js_start, reach_js_end - reach_js_start - 1);   // EMBED_TXTFILES adds a NUL
-}
+static esp_err_t h_reach_js(httpd_req_t *r) { return send_gz(r, "text/javascript", reach_js_s, reach_js_e); }
 static void jhex(jb_t *j, const uint8_t *b, int n) { for (int i = 0; i < n; i++) jp(j, "%02x", b[i]); }
 static esp_err_t h_reach_data(httpd_req_t *r) {
     if (!session_ok(r)) return deny(r);

@@ -1,9 +1,12 @@
 // Text font chain: Montserrat -> check/cross marks -> extra glyphs -> emoji.
-// Emoji: Noto Emoji (Apache-2.0, see fonts/LICENSE.noto-emoji), 20 px RGB565A8, embedded in the app (tools/gen_emoji.py).
+// Emoji: Noto Emoji (Apache-2.0, see fonts/LICENSE.noto-emoji), 20 px, packed in the app (tools/gen_emoji.py) and
+// unpacked to RGB565A8 one at a time, when first shown.
 #include <string.h>
 #include "esp_log.h"
 #include "esp_heap_caps.h"
 #include "fonts.h"
+#define LODEPNG_NO_COMPILE_CPP                // its C++ half does not compile inside its own extern "C"
+#include "src/libs/lodepng/lodepng.h"         // LVGL's own, already in for the map tiles
 
 LV_FONT_DECLARE(hx_extra_14) LV_FONT_DECLARE(hx_extra_16) LV_FONT_DECLARE(hx_extra_18)
 LV_FONT_DECLARE(hx_extra_20) LV_FONT_DECLARE(hx_extra_24) LV_FONT_DECLARE(hx_extra_36)
@@ -16,15 +19,42 @@ LV_FONT_DECLARE(hx_mono_12) LV_FONT_DECLARE(hx_mono_14) LV_FONT_DECLARE(hx_mono_
 lv_font_t hx_ox14, hx_ox18, hx_ox24, hx_ox32, hx_mono12, hx_mono14, hx_mono16;
 static lv_font_t s_extra[6], s_marks[6];
 static const uint8_t *s_cp;          // codepoints, u32 LE, sorted
+static const uint8_t *s_off;         // where each picture starts in s_data, u32 LE, one more than there are emoji
+static const uint8_t *s_data;
 static uint32_t s_n;
 static uint16_t s_sz;
-static lv_image_dsc_t *s_dsc;
+static lv_image_dsc_t *s_dsc;        // .data is NULL until that emoji is first shown
 
-static uint32_t cp_at(uint32_t i) { const uint8_t *p = s_cp + 4 * i; return p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24; }
+static uint32_t rd32(const uint8_t *p) { return p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24; }
+// Unpack one emoji: the alpha plane, then the RGB565 of the pixels that show. Kept from then on, as LVGL draws from it.
+static bool emoji_load(uint32_t i) {
+    const size_t px = (size_t)s_sz * s_sz;
+    const uint32_t a = rd32(s_off + 4 * i), b = rd32(s_off + 4 * (i + 1));
+    LodePNGDecompressSettings st = {};
+    st.max_output_size = px * 3;
+    unsigned char *in = NULL; size_t n = 0;
+    uint8_t *out = NULL;
+    if (!lodepng_inflate(&in, &n, s_data + a, b - a, &st) && n >= px) {
+        size_t show = 0;
+        for (size_t p = 0; p < px; p++) show += in[p] != 0;
+        if (n == px + 2 * show && (out = (uint8_t *)heap_caps_calloc(3, px, MALLOC_CAP_SPIRAM))) {
+            memcpy(out + 2 * px, in, px);
+            const uint8_t *c = in + px;
+            for (size_t p = 0; p < px; p++) if (in[p]) { out[2 * p] = *c++; out[2 * p + 1] = *c++; }
+        }
+    }
+    lv_free(in);
+    s_dsc[i].data = out;
+    return out;
+}
 static const void *emoji_cb(const lv_font_t *, uint32_t u, uint32_t, int32_t *ofs_y, void *) {
     if (u < 0x203C) return NULL;
     uint32_t lo = 0, hi = s_n;
-    while (lo < hi) { uint32_t m = (lo + hi) / 2, c = cp_at(m); if (c == u) { *ofs_y = -3; return &s_dsc[m]; } if (c < u) lo = m + 1; else hi = m; }
+    while (lo < hi) {
+        uint32_t m = (lo + hi) / 2, c = rd32(s_cp + 4 * m);
+        if (c == u) { *ofs_y = -3; return s_dsc[m].data || emoji_load(m) ? &s_dsc[m] : NULL; }
+        if (c < u) lo = m + 1; else hi = m;
+    }
     return NULL;
 }
 
@@ -50,20 +80,21 @@ static bool marks_dsc(const lv_font_t *f, lv_font_glyph_dsc_t *d, uint32_t u, ui
 
 static lv_font_t *emoji_font(void) {
     size_t len = (size_t)(emoji_end - emoji_start);
-    if (len < 12 || memcmp(emoji_start, "HXEM", 4)) return NULL;
-    uint32_t n = emoji_start[4] | emoji_start[5] << 8 | emoji_start[6] << 16 | (uint32_t)emoji_start[7] << 24;
+    if (len < 12 || memcmp(emoji_start, "HXEZ", 4)) return NULL;
+    uint32_t n = rd32(emoji_start + 4);
     uint16_t sz = emoji_start[8] | emoji_start[9] << 8;
-    size_t img = (size_t)sz * sz * 3;
-    if (!n || n > 4000 || sz < 8 || sz > 64 || 12 + (size_t)n * (4 + img) > len) return NULL;   // never trust sizes
+    if (!n || n > 4000 || sz < 8 || sz > 64 || 12 + 4 * (2 * (size_t)n + 1) > len) return NULL;   // never trust sizes
+    s_cp = emoji_start + 12; s_off = s_cp + 4 * n; s_data = s_off + 4 * (n + 1);
+    for (uint32_t i = 0; i < n; i++) if (rd32(s_off + 4 * i) > rd32(s_off + 4 * (i + 1))) return NULL;
+    if (rd32(s_off + 4 * n) != (size_t)(emoji_end - s_data)) return NULL;
     s_dsc = (lv_image_dsc_t *)heap_caps_calloc(n, sizeof(lv_image_dsc_t), MALLOC_CAP_SPIRAM);
     if (!s_dsc) return NULL;
-    s_n = n; s_sz = sz; s_cp = emoji_start + 12;
-    const uint8_t *px = s_cp + 4 * n;
+    s_n = n; s_sz = sz;
     for (uint32_t i = 0; i < n; i++) {
         lv_image_dsc_t *d = &s_dsc[i];
         d->header.magic = LV_IMAGE_HEADER_MAGIC; d->header.cf = LV_COLOR_FORMAT_RGB565A8;
         d->header.w = sz; d->header.h = sz; d->header.stride = sz * 2;
-        d->data_size = img; d->data = px + i * img;
+        d->data_size = (uint32_t)sz * sz * 3;
     }
     return lv_imgfont_create(sz, emoji_cb, NULL);
 }
