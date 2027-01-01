@@ -9,6 +9,7 @@
 #include "tz.h"
 #include "backup.h"
 #include "ui.h"
+#include "splash.h"
 #include "net.h"
 #include "mqtt_obs.h"
 #include "diag.h"
@@ -34,7 +35,7 @@ extern "C" void app_main(void) {
     tm_start();                                                    // Mesh Time Machine (packet history for replay)
     bool radio = hx_node_start();                                  // mesh task on core 1
     bool display_ok = hw_display_init() == ESP_OK;
-    if (display_ok) { ui_start(); hw_backlight(ui_saved_brightness()); devices_start(); diag_watch_start(); }   // screen watchdog last   // add-ons share the touch bus
+    if (display_ok) { splash_start(); ui_start(); splash_ui_ready(!radio); hw_backlight(ui_saved_brightness()); devices_start(); diag_watch_start(); }   // screen watchdog last   // add-ons share the touch bus
     hw_sound_init();
     hw_gps_start();
     net_start();

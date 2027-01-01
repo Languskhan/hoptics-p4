@@ -1,6 +1,6 @@
 idf_component_register(EMBED_FILES "fonts/emoji20.bin" "terrain/smf_dem.bin"
                                    "themes/th_8bit.jpg" "themes/th_containment.jpg" "themes/th_terminal.jpg" "themes/th_rainbow.jpg" "themes/th_waifu.jpg" "themes/th_fieldops.jpg" "themes/th_bunker.jpg" "themes/th_bluffman.jpg" "themes/th_amber.jpg" "themes/th_dracula.jpg" "themes/th_waterfall.jpg"
-                       SRCS "main.cpp" "diag.cpp" "lv_mem_psram.cpp" "node.cpp" "hw.cpp" "ui.cpp" "ui_chrome.cpp" "ui_home.cpp" "ui_radio.cpp" "ui_chat.cpp" "ui_fleet.cpp" "ui_alerts.cpp" "ui_settings.cpp" "theme.cpp" "hx_logo.c" "net.cpp" "web.cpp" "mqtt_obs.cpp" "map.cpp" "reach_net.cpp" "reach_store.cpp" "ui_reachpg.cpp" "fonts.cpp" "fonts/hx_extra_14.c" "fonts/hx_extra_16.c" "fonts/hx_extra_18.c" "fonts/hx_extra_20.c" "fonts/hx_extra_24.c" "fonts/hx_extra_36.c" "fonts/hx_ox_14.c" "fonts/hx_ox_18.c" "fonts/hx_ox_24.c" "fonts/hx_ox_32.c" "fonts/hx_mono_12.c" "fonts/hx_mono_14.c" "fonts/hx_mono_16.c"
+                       SRCS "main.cpp" "splash.cpp" "splash_draw.cpp" "diag.cpp" "lv_mem_psram.cpp" "node.cpp" "hw.cpp" "ui.cpp" "ui_chrome.cpp" "ui_home.cpp" "ui_radio.cpp" "ui_chat.cpp" "ui_fleet.cpp" "ui_alerts.cpp" "ui_settings.cpp" "theme.cpp" "hx_logo.c" "net.cpp" "web.cpp" "mqtt_obs.cpp" "map.cpp" "reach_net.cpp" "reach_store.cpp" "ui_reachpg.cpp" "fonts.cpp" "fonts/hx_extra_14.c" "fonts/hx_extra_16.c" "fonts/hx_extra_18.c" "fonts/hx_extra_20.c" "fonts/hx_extra_24.c" "fonts/hx_extra_36.c" "fonts/hx_ox_14.c" "fonts/hx_ox_18.c" "fonts/hx_ox_24.c" "fonts/hx_ox_32.c" "fonts/hx_mono_12.c" "fonts/hx_mono_14.c" "fonts/hx_mono_16.c"
                             "ui_reach.cpp"   # [B]
                             "region.cpp" "ui_region.cpp"   # [R]
                             "repstat.cpp" "ui_repstat.cpp"   # [RS]
@@ -11,7 +11,7 @@ idf_component_register(EMBED_FILES "fonts/emoji20.bin" "terrain/smf_dem.bin"
                        INCLUDE_DIRS "."
                        WHOLE_ARCHIVE                     # lv_mem_psram.cpp is only referenced from inside LVGL
                        REQUIRES meshcore compat rweather_crypto jgromes__radiolib esp_driver_gpio esp_driver_spi esp_driver_jpeg
-                                esp_timer nvs_flash esp_system esp_lcd esp_driver_ledc esp_driver_i2c esp_driver_i2s esp_driver_uart esp_psram
+                                esp_timer nvs_flash esp_system esp_lcd esp_driver_ledc esp_driver_i2c esp_driver_i2s esp_driver_uart esp_psram esp_mm
                                 espressif__esp_lcd_ek79007 espressif__esp_lvgl_port lvgl__lvgl espressif__esp_lcd_touch espressif__esp_lcd_touch_gt911
                                 esp_wifi esp_netif esp_event espressif__esp_hosted espressif__esp_wifi_remote
                                 esp_https_server esp_http_server app_update bootloader_support esp_app_format mbedtls mqtt json lwip esp_http_client fatfs sdmmc esp_driver_sdmmc vfs)

@@ -49,6 +49,12 @@ bool hw_touch_two(int *x0, int *y0, int *x1, int *y1) {
 }
 void *hw_i2c_bus(void) { return s_i2c; }                 // devices.cpp (the bus is thread-safe in ESP-IDF 5)
 
+static esp_lcd_panel_handle_t s_panel;
+void *hw_frame_buffer(void) {
+    void *fb = NULL;
+    return s_panel && esp_lcd_dpi_panel_get_frame_buffer(s_panel, 1, &fb) == ESP_OK ? fb : NULL;
+}
+
 void hw_backlight(uint8_t pct) {
     if (pct > 100) pct = 100;
     ledc_set_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0, pct ? pct * 18 + 200 : 0);
@@ -104,6 +110,7 @@ esp_err_t hw_display_init(void) {
     s_disp = lvgl_port_add_disp_dsi(&d, &ddsi);
     esp_log_level_set("lcd_panel", ESP_LOG_WARN);
     if (!s_disp) return ESP_FAIL;
+    s_panel = panel;
 
     // touch (GT911 on the P4-side I2C bus)
     i2c_master_bus_config_t ib = {};

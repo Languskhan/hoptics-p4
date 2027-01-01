@@ -8,7 +8,7 @@ typedef struct { const char *name, *note; const char *c[4]; } opt_t;
 static const opt_t OPT[O_N] = {
     { "Distance",            "every page, and the radar's rings",                   { "Miles", "Kilometres" } },
     { "Clock",               "the time zone is under Settings > Clock",             { "12-hour", "24-hour" } },
-    { "Animations",          "Reduced stops the sweep on Home's radar",             { "On", "Reduced" } },
+    { "Animations",          "Reduced: no radar sweep, and a still start-up picture",             { "On", "Reduced" } },
     { "Map pictures",        "Saved only: nothing new is downloaded",               { "Download", "Saved only" } },
     { "Map in Reach",        "behind the routes, in the theme's colours",           { "Show", "Hide" } },
     { "Message chime",       "Direct: only messages sent to you. Off is for alerts too",               { "All", "Direct", "Off" } },
