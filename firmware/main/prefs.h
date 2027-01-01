@@ -7,7 +7,7 @@
 typedef struct {
     uint8_t km;          // distances: 0 miles, 1 kilometres
     uint8_t h12;         // clock: 0 24-hour, 1 12-hour
-    uint8_t calm;        // animations: 0 on, 1 reduced (no radar sweep)
+    uint8_t calm;        // animations: 0 on, 1 reduced (no radar sweep, a still start-up splash)
     uint8_t maps;        // map pictures: 1 downloaded when needed, 0 only those already on the card
     uint8_t rmap;        // Reach: 1 map behind the routes, 0 plain rings
     uint8_t dm_only;     // message chime: 0 all messages, 1 direct messages only (the chime switch itself is "snd")
