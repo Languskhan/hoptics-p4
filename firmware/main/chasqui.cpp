@@ -32,6 +32,8 @@
 #define ROLL_GAP_MS 60000
 #define POS_GAP_MS 20000
 #define MSG_BATCH 24
+#define ALARM_GAP_MS 60000                                 // the same call for help sounds again a minute on, not with each repeat
+#define MY_MARKS 16
 
 static chq_state_t s;
 static uint8_t s_key[16];
@@ -42,6 +44,10 @@ static uint32_t s_last_id, s_last_send_ms, s_last_roll_ms, s_last_pos_ms, s_last
 static bool s_marks_dirty;
 static char s_left[24];                                    // a team left since the restart (its channel is still there)
 static hx_msg_t *s_mb;
+// This console's own call for help: tried until it goes (tries 0), then again 30, 60 and 90 s on, until someone answers or
+// the status changes. After it, the new status goes twice more: nobody confirms it, and a lost one leaves us red.
+static bool s_help_on, s_help_ans; static int s_help_tries, s_ok_left; static uint32_t s_help_at, s_ok_at, s_ok_wait;
+static char s_help_note[CHQ_NOTE];
 // v2: the team's status button names and quick reports (this console sets them for the team), roles, the runners
 // already told HEARD, and lines waiting for the 3 s gap (HEARD, and the team's settings after it)
 static char s_lbl[CHQ_LABELS][CHQ_LABEL + 1];
@@ -160,6 +166,7 @@ static void load(void) {
     }
     if (s.on) load_v2(h);
     my_st_check();
+    if (s.on && s.my_st == ST_HELP) { s_help_on = true; s_help_tries = 1; s_help_at = ms(); }   // restarted during the call: it goes on
     nvs_close(h);
 }
 
@@ -188,7 +195,14 @@ static void mark_put(const char *owner, const char *id, int kind, double la, dou
     for (int i = 0; i < s_nm; i++) if (!strcmp(s_m[i].owner, owner) && !strcmp(s_m[i].id, id)) k = i;
     if (k < 0) {
         if (s_nm < CHQ_MARKS) k = s_nm++;
-        else { uint32_t old = UINT32_MAX; for (int i = 0; i < s_nm; i++) if (s_m[i].t < old) { old = s_m[i].t; k = i; } }   // full: oldest goes
+        else {                                                           // full: the oldest of whoever has the most goes, so one
+            uint32_t old = UINT32_MAX; int most = 0;                     // busy runner can't push out the others'. Never our own:
+            for (int i = 0; i < s_nm; i++) {                             // the team would keep it with nobody to remove it
+                int c = 0; for (int j = 0; j < s_nm; j++) c += !strcmp(s_m[i].owner, s_m[j].owner);
+                if (!s_m[i].mine && (c > most || (c == most && s_m[i].t < old))) { most = c; old = s_m[i].t; k = i; }
+            }
+            if (k < 0) return;
+        }
     }
     chq_mark_t *m = &s_m[k]; memset(m, 0, sizeof *m);
     strlcpy(m->owner, owner, sizeof m->owner); strlcpy(m->id, id, sizeof m->id); strlcpy(m->label, label ? label : "", sizeof m->label);
@@ -239,9 +253,10 @@ static void apply(const char *who, const hx_msg_t *msg, const chq_msg_t *m) {
         log_add(LG_STAT, who, "Status %s%s%s", chq_st_label(m->st), m->note[0] ? ": " : "", m->note); break;
     case CQ_HELP:
         if (!was_help) { r->acked = false; r->by[0] = 0; }               // a new call; a repeat of one answered stays answered
-        r->st = ST_HELP; r->help = true; strlcpy(r->note, m->note, sizeof r->note); s.help_n++;
+        r->st = ST_HELP; r->help = true;
+        if (!was_help || m->note[0]) strlcpy(r->note, m->note, sizeof r->note);   // a repeat without the words: what happened stays
         log_add(LG_HELP, who, "NEEDS HELP%s%s%s%s", ll[0] ? " at " : " (no position)", ll, m->note[0] ? ": " : "", m->note);
-        tone_event(TE_ALERT); break;
+        break;
     case CQ_ROLL:                                                        // another command post (a console, Hoptics Scope): its roll call
         r->post = true;                                                  // is the one runners answer now, and ours go on from it
         if (m->seq != s.roll_seq) { s.roll_seq = m->seq; s.roll_t = t; } // "again (names)" keeps the number, so nothing resets
@@ -268,6 +283,7 @@ static void apply(const char *who, const hx_msg_t *msg, const chq_msg_t *m) {
         break;
     }
     case CQ_KNOW:
+        if (s_help_on && m->kind != KW_HEARD) { chq_runner_t *w = me(); if (w && !strcmp(w->name, m->names)) s_help_ans = true; }   // our call is answered
         if (m->kind == KW_ENRT) {
             chq_runner_t *v = runner(m->names, false);
             if (v) strlcpy(v->by, who, sizeof v->by);
@@ -292,6 +308,10 @@ static void apply(const char *who, const hx_msg_t *msg, const chq_msg_t *m) {
     }
     }
     if (!r->help) { r->acked = false; r->by[0] = 0; }
+    // whichever line brings it: the call itself can be lost, and a position or an answer that says HELP be the first heard
+    else if (!was_help || (m->type == CQ_HELP && (!r->alarm_ms || ms() - r->alarm_ms >= ALARM_GAP_MS))) {
+        s.help_n++; r->alarm_ms = ms() | 1; tone_event(TE_ALERT);
+    }
     if (!r->me && !r->post && (m->type <= CQ_REPORT || m->type == CQ_QUICK)) greet(who);
     bump();
 }
@@ -319,11 +339,11 @@ static void poll_msgs(void) {
 }
 
 // ---------------- outgoing ----------------
-static bool can_send(char *err, size_t en) {
+static bool can_send(char *err, size_t en, bool urgent = false) {          // urgent (help): our own 3 s gap doesn't hold it
     if (!s.on) { say(err, en, "Join or create a team first"); return false; }
     if (s.chan < 0) { say(err, en, "The team channel is still being set up: try again in a moment"); return false; }
     uint32_t w = hx_chat_wait_ms(), g = ms() - s_last_send_ms;
-    if (s_last_send_ms && !s_last_was_auto && g < GAP_MS && GAP_MS - g > w) w = GAP_MS - g;
+    if (!urgent && s_last_send_ms && !s_last_was_auto && g < GAP_MS && GAP_MS - g > w) w = GAP_MS - g;
     if (w) { char b[48]; snprintf(b, sizeof b, "Slow down: %lu s", (unsigned long)((w + 999) / 1000)); say(err, en, b); return false; }
     return true;
 }
@@ -349,18 +369,39 @@ extern "C" bool chq_set_status(int st, const char *note, char *err, size_t en) {
     if (!can_send(err, en)) return false;
     char b[96]; chq_make_stat(b, sizeof b, st, note);
     if (!send(b, err, en)) return false;
+    if (s.my_st == ST_HELP) s_ok_left = 2;
+    s_ok_at = ms(); s_ok_wait = 15000 + esp_random() % 10000; s_help_on = false;
     s.my_st = (uint8_t)st; save_team();
     chq_runner_t *r = me(); if (r) { r->st = (uint8_t)st; r->help = st == ST_HELP; r->t_seen = now_unix(); }
     log_add(LG_STAT, "You", "Status %s", chq_st_label(st)); return true;
 }
+static bool help_out(char *err, size_t en) {
+    if (!can_send(err, en, true)) return false;
+    double la = 0, lo = 0; bool has = my_pos(&la, &lo);
+    char b[120]; chq_make_help(b, sizeof b, has, la, lo, s_help_note);
+    return send(b, err, en);
+}
 extern "C" bool chq_help(const char *note, char *err, size_t en) {
-    if (!can_send(err, en)) return false;
-    double la, lo; bool has = my_pos(&la, &lo);
-    char b[120]; chq_make_help(b, sizeof b, has, la, lo, note);
-    if (!send(b, err, en)) return false;
+    if (!s.on) return can_send(err, en);
+    if (s_help_on && s_help_tries && !can_send(err, en)) return false;   // the same again at once: the call that went out stands
+    chq_clean(note ? note : "", s_help_note, sizeof s_help_note);
+    bool ok = help_out(NULL, 0);
+    s_help_on = true; s_help_ans = false; s_help_tries = ok; s_help_at = ms(); s_ok_left = 0;
     s.my_st = ST_HELP; save_team();
     chq_runner_t *r = me(); if (r) { r->st = ST_HELP; r->help = true; r->t_seen = now_unix(); }
+    bump();
+    if (!ok) { say(err, en, "NEED HELP goes out as soon as the radio can"); return false; }   // chq_tick keeps at it
     log_add(LG_HELP, "You", "Sent NEED HELP"); return true;
+}
+static void help_tick(void) {
+    if (s.chan < 0) return;
+    if (s_help_on && s.my_st == ST_HELP && !s_help_ans && s_help_tries < 4 && ms() - s_help_at >= 30000u * (uint32_t)s_help_tries && help_out(NULL, 0)) {
+        if (!s_help_tries++) { s_help_at = ms(); log_add(LG_HELP, "You", "Sent NEED HELP"); }
+    }
+    if (s_ok_left && s.my_st != ST_HELP && ms() - s_ok_at >= s_ok_wait && can_send(NULL, 0)) {
+        char b[96]; chq_make_stat(b, sizeof b, s.my_st, "");
+        if (send(b, NULL, 0)) { s_ok_left--; s_ok_at = ms(); s_ok_wait = 35000 + esp_random() % 20000; }
+    }
 }
 extern "C" bool chq_roll(char *err, size_t en) {
     if (s_last_roll_ms && ms() - s_last_roll_ms < ROLL_GAP_MS) { say(err, en, "One roll call a minute"); return false; }
@@ -374,10 +415,13 @@ extern "C" bool chq_roll(char *err, size_t en) {
 }
 extern "C" bool chq_mark(int kind, double la, double lo, const char *label, char *err, size_t en) {
     if (kind < 0 || kind >= MK_N || !(la >= -90 && la <= 90 && lo >= -180 && lo <= 180)) { say(err, en, "Bad marker"); return false; }
+    int own = 0; for (int i = 0; i < s_nm; i++) own += s_m[i].mine;
+    if (own >= MY_MARKS) { say(err, en, "Remove one of your markers first (16 at most)"); return false; }
     if (!can_send(err, en)) return false;
     char id[4]; static const char A[] = "0123456789abcdefghijklmnopqrstuvwxyz";
     for (int tries = 0;; tries++) {                                       // a fresh id among our own markers
         uint32_t r = esp_random(); for (int i = 0; i < 3; i++) { id[i] = A[r % 36]; r /= 36; } id[3] = 0;
+        if (id[0] == 'q') id[0] = 'm';                                    // q: the quick reports' own
         bool used = false; for (int i = 0; i < s_nm; i++) if (s_m[i].mine && !strcmp(s_m[i].id, id)) used = true;
         if (!used || tries > 20) break;
     }
@@ -410,7 +454,7 @@ extern "C" const char *chq_st_label(int st) { return chq_st_name(s_lbl, st); }
 extern "C" bool chq_ack(const char *name, char *err, size_t en) {
     chq_runner_t *r = name ? runner(name, false) : NULL;
     if (!r || !r->help) { say(err, en, "They aren't calling for help"); return false; }
-    if (!can_send(err, en)) return false;
+    if (!can_send(err, en, true)) return false;
     char b[64]; chq_make_know(b, sizeof b, KW_ACK, r->name);
     if (!send(b, err, en)) return false;
     r->acked = true; log_add(LG_HELP, "You", "Answered %s's call for help", r->name); bump(); return true;
@@ -620,6 +664,7 @@ extern "C" void chq_leave(void) {
     hx_cmd_remove_channel(s.team); strlcpy(s_left, s.team, sizeof s_left);
     log_add(LG_TEAM, "You", "Left team \"%s\"", s.team);
     mbedtls_platform_zeroize(s_key, sizeof s_key);
+    s_help_on = false; s_ok_left = 0;
     s.on = false; s.team[0] = 0; s.chan = -1; s_nr = 0; s_nm = 0; s.beacon_min = 0;
     defaults(); save_team(); save_v2(); bump();
 }
@@ -660,6 +705,7 @@ extern "C" void chq_tick(void) {
     hx_block_exempt_chan(s.on ? s.chan : -1);             // the team channel is never filtered by Block sender
     poll_msgs();
     if (s_marks_dirty) save_marks();
+    if (s.on) help_tick();                                // before anything that waits in the queue
     if (s.on && s_oqn && s.chan >= 0 && (!s_last_send_ms || ms() - s_last_send_ms >= GAP_MS) && (!s_last_auto_ms || ms() - s_last_auto_ms >= AUTO_GAP_MS)
         && can_send(NULL, 0) && send(s_oq[s_oqh], NULL, 0)) {
         s_oqh = (s_oqh + 1) % OUTQ; s_oqn--; s_last_auto_ms = ms() | 1; s_last_was_auto = true;
@@ -673,6 +719,8 @@ extern "C" void chq_tick(void) {
         hx_status_t st; hx_get_status(&st);
         uint32_t gap = s.beacon_min * 60000u;
         if (st.chan_window_ms && st.chan_busy_ms * 100 / st.chan_window_ms > 25) gap *= 2;
-        if (ms() - s_last_beacon_ms >= gap) { s_last_beacon_ms = ms(); char e[8]; chq_send_pos(e, sizeof e); }
+        if (ms() - s_last_beacon_ms >= gap) {                          // refused (no fix, or too soon after another line): again in 10 s
+            char e[8]; if (!chq_send_pos(e, sizeof e)) s_last_beacon_ms = ms() - gap + 10000;
+        }
     }
 }

@@ -345,8 +345,9 @@ const HxReach = (() => {
         nums.replaceChildren(...[[hp.length, `${f.mine ? 'other ' : ''}${hp.length === 1 ? 'repeater' : 'repeaters'}`], [ob.length, ob.length === 1 ? 'observer' : 'observers'], [far ? Math.round(mi ? far * 0.621371 : far) : '–', `${mi ? 'miles' : 'km'}, farthest`], [Math.max(0, ...f.hops.filter((n) => time >= n.d).map((n) => n.d)), 'hops']].map(([b, s]) => el('div', null, el('b', { text: String(b) }), el('span', { text: s }))));
         range.value = (time / last) * 1000; play.textContent = on ? 'Pause' : time >= last ? 'Replay' : 'Play';
       }
-      const tick = (t) => { if (!on || dead) return; time = Math.min(last, time + Math.min(0.05, (t - prev) / 1000) * Math.max(1.15, last / 14)); prev = t; if (time >= last) on = false; draw(); if (on) requestAnimationFrame(tick); };
-      const start = () => { if (time >= last) time = 0; if (still) { time = last; draw(); return; } on = true; prev = performance.now(); requestAnimationFrame(tick); };
+      const tick = (t) => { if (!on || dead) return; if (still && t - prev < 700) { requestAnimationFrame(tick); return; } time = Math.min(last, still ? Math.floor(time) + 1 : time + Math.min(0.05, (t - prev) / 1000) * Math.max(1.15, last / 14)); prev = t; if (time >= last) on = false; draw(); if (on) requestAnimationFrame(tick); };
+      // with "reduce motion" on, a press still plays: hop by hop, with nothing gliding
+      const start = () => { if (time >= last) time = 0; on = true; prev = performance.now(); draw(); requestAnimationFrame(tick); };
       const zoom = (k) => { z *= k; draw(); };
       const wrap = el('div', { class: 'st' }, cv, nums, el('div', { class: 'zm' }, el('button', { type: 'button', text: '+', 'aria-label': 'Zoom in', onclick: () => zoom(1.4) }), el('button', { type: 'button', text: '−', 'aria-label': 'Zoom out', onclick: () => zoom(1 / 1.4) }), el('button', { type: 'button', text: 'Fit', 'aria-label': 'Fit the whole trip', onclick: () => { fit(); draw(); } })));
       let drag = null;
