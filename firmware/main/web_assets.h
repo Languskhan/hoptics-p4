@@ -80,6 +80,11 @@ static const char WEB_INDEX[] = R"HX(<!doctype html>
    <label>TX dBm <input id="r_tx" type="number" size="4"></label> <label>Path hash <select id="r_ph"><option value="1">1 byte</option><option value="2">2 bytes</option><option value="3">3 bytes</option></select></label></div>
   <button id="r_save">Apply</button> <span id="r_msg" class="msg"></span>
  </div>
+ <div class="card" id="s_cl"><h3>Command line</h3>
+  <p>Reads this console and changes its radio settings. Type <code>help</code> for the commands.</p>
+  <pre id="cl_o" role="log" tabindex="0" aria-label="Answers"></pre>
+  <form id="cl_f" class="row"><input id="cl_i" maxlength="120" placeholder="Type a command, or help" aria-label="Command" autocomplete="off" autocapitalize="off" spellcheck="false"> <button>Send</button></form>
+ </div>
  <div class="card" id="s_ft"><h3>Field tests</h3>
   <p>Coverage tests saved on the device's SD card. They hold GPS positions: they never leave the device unless you download them here.</p>
   <button id="ft_r">Refresh</button> <span id="ft_m" class="msg"></span>
@@ -138,7 +143,7 @@ p{color:var(--tx2);margin:0 0 12px}p b,li b{color:var(--tx)}
 .hero.ok{color:var(--gr)}.hero.warn{color:var(--am)}.hero.bad{color:var(--rd)}.hero.warn::before{animation:pl 1.6s ease-in-out infinite}
 @keyframes pl{50%{opacity:.25}}@media(prefers-reduced-motion:reduce){.hero.warn::before{animation:none}}
 .v.ok{color:var(--gr)!important}.v.warn{color:var(--am)!important}.v.bad{color:var(--rd)!important}.v.mute{color:var(--tx3)!important}
-pre{margin:6px 0 12px;padding:10px 12px;font:12.5px/1.6 var(--mono);color:var(--tx2);white-space:pre-wrap;overflow-wrap:anywhere;background:rgba(0,0,0,.28);border:1px solid var(--ln);border-radius:10px}pre:empty{display:none}
+pre{margin:6px 0 12px;padding:10px 12px;font:12.5px/1.6 var(--mono);color:var(--tx2);white-space:pre-wrap;overflow-wrap:anywhere;background:rgba(0,0,0,.28);border:1px solid var(--ln);border-radius:10px}pre:empty{display:none}#cl_o{max-height:280px;overflow:auto}#cl_i{flex:1;min-width:0}
 table{width:100%;border-collapse:collapse;font:12.5px var(--mono)}
 th{text-align:left;padding:8px 10px;color:var(--tx3);font:600 11px system-ui,sans-serif;letter-spacing:.08em;text-transform:uppercase;border-bottom:1px solid var(--ln2);white-space:nowrap}
 td{text-align:left;padding:8px 10px;border-bottom:1px solid var(--ln);overflow-wrap:anywhere;color:var(--tx)}td:first-child{max-width:28ch}
@@ -280,6 +285,51 @@ $('r_save').addEventListener('click',async()=>{const i=Number($('r_pre').value);
  if(!confirm('Change the radio settings? Nodes on other settings will not hear this console.'))return;
  const r=await fetch('/api/radio',{method:'POST',headers:{'X-Hoptics':'1','Content-Type':'application/json'},body:JSON.stringify(b)});
  const j=await r.json().catch(()=>({}));$('r_msg').textContent=j.msg||('Error '+r.status);if(r.ok)setTimeout(rload,1500);});
+// The command line runs in this page, on the same requests as the cards: the console checks every change as it does theirs.
+// The name, channels, team and keys stay on the touch screen.
+const CLH=[];let CLA=0,CLB=false;
+const CLT=`get radio            frequency,bandwidth,SF,CR
+set radio 910.525,62.5,7,5
+get tx / set tx 20   power, dBm
+get path.hash.mode / set path.hash.mode 1    0, 1 or 2: 1, 2 or 3 bytes
+presets / set preset <number>
+advert               tell the mesh this node is here (one a minute)
+neighbors            repeaters heard directly
+contacts [text]      name, type, hops, last heard
+packets              the last ones heard and sent
+ver  name  stats  gps  wifi  mqtt  memory
+clear                empty this window`;
+function clsay(t){const o=$('cl_o');o.append(t+'\n');while(o.childNodes.length>300)o.firstChild.remove();o.scrollTop=o.scrollHeight;}
+async function clget(u){const r=await fetch(u,{cache:'no-store'});if(r.status===401){show(false);throw Error('signed out');}const j=r.ok?await r.json().catch(()=>null):null;if(!j||typeof j!=='object')throw Error('the console is busy, try again');return j;}
+async function clradio(x,ask){const C=(await clget('/api/radio')).cur,b=Object.assign({preset:-1,freq:C.freq,bw:C.bw,sf:C.sf,cr:C.cr,band:C.band,tx:C.tx,ph:C.ph},x);
+ if(x.preset===undefined&&x.freq===undefined)b.preset=C.preset;   // only the power or the hash size: still that preset
+ if(ask&&!confirm('Change the radio settings? Nodes on other settings will not hear this console.'))return'Not changed';
+ const r=await fetch('/api/radio',{method:'POST',headers:{'X-Hoptics':'1','Content-Type':'application/json'},body:JSON.stringify(b)}),j=await r.json().catch(()=>({}));
+ if(r.ok)setTimeout(rload,1500);return(r.ok?'OK - ':'Error: ')+(j.msg||r.status);}
+async function clrun(t){const[a,b,...m]=t.split(/\s+/),k=[a,b].filter(Boolean).join(' ').toLowerCase(),c=a.toLowerCase(),v=m.join(' '),N=x=>/^-?\d+(\.\d+)?$/.test(x)?Number(x):NaN;
+ if(c==='help'||c==='?')return CLT;
+ if(k==='get radio'){const C=(await clget('/api/radio')).cur;return`> ${Number(C.freq).toFixed(3)},${C.bw},${C.sf},${C.cr}`;}
+ if(k==='get tx')return'> '+(await clget('/api/radio')).cur.tx;
+ if(k==='get path.hash.mode')return'> '+((await clget('/api/radio')).cur.ph-1);
+ if(c==='presets'||k==='get preset'){const R=await clget('/api/radio');return R.presets.map((p,i)=>`${i===R.cur.preset?'*':' '} ${i}  ${p.name}  ${Number(p.freq).toFixed(3)},${p.bw},${p.sf},${p.cr}`).join('\n')+(R.cur.preset<0?'\n* Custom':'');}
+ if(k==='set radio'){const p=v.split(/[\s,]+/).map(N);if(p.length!==4||p.some(Number.isNaN))return'Error: set radio <MHz>,<kHz>,<SF>,<CR>, e.g. set radio 910.525,62.5,7,5';return clradio({freq:p[0],bw:p[1],sf:p[2],cr:p[3]},true);}
+ if(k==='set tx'){const n=N(v),R=await clget('/api/radio');if(!Number.isInteger(n)||n<R.tx_min||n>R.tx_max)return`Error: a whole number, ${R.tx_min} to ${R.tx_max}`;return clradio({tx:n});}
+ if(k==='set path.hash.mode'){const n=N(v);return[0,1,2].includes(n)?clradio({ph:n+1}):'Error: 0, 1 or 2';}
+ if(k==='set preset'){const n=N(v),R=await clget('/api/radio');return Number.isInteger(n)&&R.presets[n]?clradio({preset:n},true):'Error: a number from: presets';}
+ if(c==='advert'){const r=await fetch('/api/advert',{method:'POST',headers:H}),j=await r.json().catch(()=>({}));return r.ok?'OK - Advert sent':'Error: '+(j.error||r.status);}
+ if(['ver','name','stats','gps','wifi','mqtt','memory','neighbors','contacts','packets'].includes(c)){const s=await clget('/api/status'),R=s.radio,G=s.gps,W=s.wifi,K=x=>Math.round(x/1024)+' KB';
+  if(c==='ver')return'Hoptics P4 '+s.ver;if(c==='name')return(s.name||'(unnamed)')+'\n'+s.id;
+  if(c==='stats')return`Up ${upt(s.up)}\nHeard ${R.rx}, sent ${R.tx}, errors ${R.err}\nNoise floor ${R.noise?R.noise+' dBm':'not measured yet'}\nAirtime ${R.air.toFixed(2)}%`;
+  if(c==='gps')return G.fix?`Fix, ${G.sats} of ${G.view} satellites\n${G.lat.toFixed(5)}, ${G.lon.toFixed(5)}\nIn adverts: ${G.share?'yes':'no'}`:G.data?`Searching, ${G.view} satellites in view`:'No GPS data';
+  if(c==='wifi')return`${W.ssid}\n${W.ip}\n${W.rssi} dBm`;if(c==='memory')return`Free RAM ${K(s.heap.int)} (lowest ${K(s.heap.int_min)})\nFree PSRAM ${K(s.heap.ps)}`;
+  if(c==='mqtt')return s.mqtt.slots.map((x,i)=>`${i?'Custom':'LetsMesh'}: ${x.on?x.up?'connected, '+x.sent+' sent':x.note||'connecting':'off'}`).join('\n');
+  if(c==='packets')return s.packets.map(p=>`${ago(p.age)} ${p.tx?'sent':'heard'} ${p.type} ${p.hops} hops${p.via?' via '+p.via:''}${p.tx?'':` ${p.rssi} dBm, SNR ${p.snr}`}`).join('\n')||'None yet';
+  const q=c==='contacts'?[b,...m].filter(Boolean).join(' ').toLowerCase():'',L=s.contacts.filter(x=>c==='contacts'?x.name.toLowerCase().includes(q):x.hops===0&&/^rep/i.test(x.type));
+  return L.map(x=>`${x.name}  ${x.type}  ${x.hops===255?'-':x.hops+' hops'}  ${ago(x.heard)}`).join('\n')||'None';}
+ return'Error: unknown command. Type help.';}
+$('cl_f').addEventListener('submit',async e=>{e.preventDefault();const i=$('cl_i'),t=i.value.trim();if(!t||CLB)return;i.value='';if(CLH[CLH.length-1]!==t)CLH.push(t);if(CLH.length>50)CLH.shift();CLA=CLH.length;
+ if(t==='clear'){$('cl_o').replaceChildren();return;}clsay('> '+t);CLB=true;try{clsay(await clrun(t));}catch(x){clsay('Error: '+(x instanceof TypeError?'no answer from the console':x.message));}CLB=false;});
+$('cl_i').addEventListener('keydown',e=>{if(e.key!=='ArrowUp'&&e.key!=='ArrowDown')return;e.preventDefault();CLA=Math.max(0,Math.min(CLH.length,CLA+(e.key==='ArrowUp'?-1:1)));$('cl_i').value=CLH[CLA]||'';});
 function ban(cls,t,sub){const b=$('ob');b.hidden=!cls;if(!cls)return;b.className='ban '+cls;$('obt').textContent=t;$('obs').textContent=sub||'';$('obs').hidden=!sub;}
 function ota(s){const o=s.ota,m=$('omsg'),c=$('cancel');c.hidden=true;
  if(!o)return;
